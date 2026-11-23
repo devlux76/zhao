@@ -1,0 +1,9 @@
+[
+  {
+    "tool": "replace_body",
+    "target": "missing_fn",
+    "new_body": "return 0",
+    "indent": "    ",
+    "ok": false
+  }
+]

@@ -1,0 +1,16 @@
+[
+  {
+    "tool": "replace_body",
+    "target": "first",
+    "new_body": "return x + 10",
+    "indent": "    ",
+    "ok": true
+  },
+  {
+    "tool": "replace_body",
+    "target": "second",
+    "new_body": "return x + 20",
+    "indent": "    ",
+    "ok": true
+  }
+]

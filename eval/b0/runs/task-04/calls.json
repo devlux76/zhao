@@ -1,0 +1,9 @@
+[
+  {
+    "tool": "replace_body",
+    "target": "total",
+    "new_body": "acc = 0\nfor i in range(n):\n    acc += i",
+    "indent": "    ",
+    "ok": true
+  }
+]

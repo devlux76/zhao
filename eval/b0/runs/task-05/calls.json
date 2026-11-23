@@ -1,0 +1,9 @@
+[
+  {
+    "tool": "replace_body",
+    "target": "classify",
+    "new_body": "if x > 0:\n    if x > 10:\n        return 2\n    else:\n        return 1\nelse:\n    return 0",
+    "indent": "    ",
+    "ok": true
+  }
+]

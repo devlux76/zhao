@@ -1,0 +1,9 @@
+[
+  {
+    "tool": "replace_body",
+    "target": "tally",
+    "new_body": "if x:\n\treturn 2\nreturn 0",
+    "indent": "\t",
+    "ok": true
+  }
+]

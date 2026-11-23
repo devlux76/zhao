@@ -1,0 +1,9 @@
+[
+  {
+    "tool": "replace_body",
+    "target": "add",
+    "new_body": "return a - b",
+    "indent": "    ",
+    "ok": true
+  }
+]

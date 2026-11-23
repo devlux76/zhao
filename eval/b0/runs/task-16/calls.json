@@ -1,0 +1,9 @@
+[
+  {
+    "tool": "replace_body",
+    "target": "noop",
+    "new_body": "pass",
+    "indent": "    ",
+    "ok": true
+  }
+]

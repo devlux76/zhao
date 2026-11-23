@@ -1,0 +1,9 @@
+[
+  {
+    "tool": "replace_body",
+    "target": "parse_int",
+    "new_body": "try:\n    return int(text)\nexcept ValueError:\n    return 0",
+    "indent": "    ",
+    "ok": true
+  }
+]

@@ -1,0 +1,9 @@
+[
+  {
+    "tool": "replace_body",
+    "target": "greet",
+    "new_body": "return \"HI \" + name.upper()",
+    "indent": "    ",
+    "ok": true
+  }
+]

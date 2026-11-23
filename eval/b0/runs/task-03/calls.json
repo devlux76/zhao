@@ -1,0 +1,9 @@
+[
+  {
+    "tool": "replace_body",
+    "target": "scale",
+    "new_body": "\"\"\"Return x scaled by a fixed factor.\"\"\"\nreturn x * 3",
+    "indent": "    ",
+    "ok": true
+  }
+]

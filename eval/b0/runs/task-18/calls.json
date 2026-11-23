@@ -1,0 +1,9 @@
+[
+  {
+    "tool": "replace_body",
+    "target": "fib",
+    "new_body": "if n < 2:\n    return n\nreturn fib(n - 1) + fib(n - 2)",
+    "indent": "    ",
+    "ok": true
+  }
+]
