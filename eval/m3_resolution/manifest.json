@@ -1,0 +1,25 @@
+{
+  "python": {
+    "root": "corpus/py",
+    "refs": [
+      {"file": "top_user.py", "target_name": "add", "in_symbol": "caller", "expected": {"file": "arith.py", "name_path": "add"}, "pattern": "plain top-level from-import (M1 control, unchanged)"},
+      {"file": "top_user.py", "target_name": "add", "in_symbol": "caller2", "expected": {"file": "arith.py", "name_path": "add"}, "pattern": "plain top-level from-import (M1 control, unchanged)"},
+
+      {"file": "src/deep/importer.py", "target_name": "fn", "in_symbol": "caller", "expected": {"file": "src/pkgsrc/mod.py", "name_path": "fn"}, "pattern": "src-layout package import; src/ is an ANCESTOR root, not the importer's own dir"},
+      {"file": "src/deep/importer.py", "target_name": "leaf", "in_symbol": "caller", "expected": {"file": "src/pkgsrc/sub/leaf.py", "name_path": "leaf"}, "pattern": "src-layout sub-package module via ancestor root"},
+      {"file": "src/deep/importer.py", "target_name": "helper", "in_symbol": "caller2", "expected": {"file": "src/pkgsrc/mod.py", "name_path": "helper"}, "pattern": "src-layout package import, second symbol"},
+      {"file": "src/deep/nested_importer.py", "target_name": "g", "in_symbol": "caller", "expected": {"file": "src/a/b/c.py", "name_path": "g"}, "pattern": "nested package a.b.c under ancestor root src/"},
+      {"file": "src/reexport_user.py", "target_name": "fn", "in_symbol": "caller", "expected": {"file": "src/pkgsrc/mod.py", "name_path": "fn"}, "pattern": "one-hop __init__ re-export (pkg.__init__: from .mod import fn)"},
+      {"file": "src/alias_user.py", "target_name": "f", "in_symbol": "caller", "expected": {"file": "src/pkgsrc/mod.py", "name_path": "fn"}, "pattern": "aliased src-layout import (bound name -> original symbol)"},
+      {"file": "src/alias_user.py", "target_name": "f", "in_symbol": "caller2", "expected": {"file": "src/pkgsrc/mod.py", "name_path": "fn"}, "pattern": "aliased src-layout import, second call site"},
+      {"file": "src/pkgsrc/__init__.py", "target_name": "fn", "in_symbol": "wrapper", "expected": {"file": "src/pkgsrc/mod.py", "name_path": "fn"}, "pattern": "single-dot relative import resolves inside own package dir (one hop)"},
+      {"file": "src/pkgsrc/sub/__init__.py", "target_name": "leaf", "in_symbol": "wrap", "expected": {"file": "src/pkgsrc/sub/leaf.py", "name_path": "leaf"}, "pattern": "single-dot relative import in nested package __init__"},
+      {"file": "src/shadow_local_user.py", "target_name": "fn", "in_symbol": "caller", "expected": {"file": "src/shadow_local_user.py", "name_path": "fn"}, "pattern": "local def wins over an import visible only in a sibling function scope (M1 rules unchanged)"},
+
+      {"file": "src/shadow_ambig_user.py", "target_name": "fn", "in_symbol": "caller", "expected": null, "pattern": "module-level import + module-level def of same name => ambiguous (M1 rules unchanged)"},
+      {"file": "src/amb_user.py", "target_name": "fn", "in_symbol": "caller", "expected": null, "pattern": "ambiguous multi-root (amb/mod.py under two roots) => zero-FP refusal (I2)"},
+      {"file": "src/deepchain_user.py", "target_name": "fn", "in_symbol": "caller", "expected": null, "pattern": "re-export chain deeper than one hop (__init__ -> mod -> base) => unresolved"},
+      {"file": "src/multi/sub/x.py", "target_name": "fn", "in_symbol": "caller", "expected": null, "pattern": "multi-dot relative import (..mod) never maps (conservative)"}
+    ]
+  }
+}
