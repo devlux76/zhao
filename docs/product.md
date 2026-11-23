@@ -66,11 +66,12 @@ wrapper.
 
 ## 4. Licensing
 
-Public domain (operator decision; IP cleared; the name **Glyphon** is locked).
-All code is AI-generated; no copyright is claimed and no license file is
-applied. The operator's position: public domain is viral — improvements cannot
-be closed off — yielding GPL-like "giving back" without the hassle. This is the
-operator's legal call and is not relitigated in these docs.
+Glyphon is dedicated to the **public domain**: no copyright is claimed and no
+license file is applied. The rationale is adoption: a public-domain core is
+viral — improvements cannot be closed off — giving GPL-like "giving back"
+without license friction, which maximizes the installed base the blades sell
+into. Monetization is therefore services and subscriptions, not licensing
+(§3). The name **Glyphon** is fixed.
 
 **Third-party dependency licenses still apply** to the dependencies themselves
 regardless of our code's status. The dependency audit gate stands
@@ -89,4 +90,3 @@ regardless of our code's status. The dependency audit gate stands
 - [design.md](design.md) — thesis and invariants.
 - [embeddings.md](embeddings.md) — the primary blade's contract and funnel.
 - [supply-chain.md](supply-chain.md) — packaging and distribution mechanics.
-- [decisions.md](decisions.md) — decision log (D2, D3, D6, D10–D12, D16).

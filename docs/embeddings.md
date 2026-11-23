@@ -27,7 +27,7 @@ collections within a version, no silent hosted/local divergence.
   semantic features gracefully absent. This is the razor; it is never held
   hostage by a subscription.
 
-## 3. Development & testing default (D17)
+## 3. Development & testing default
 
 For development and testing we use the **dockerized embedder container** (vLLM /
 Ollama / Model Runner serving EmbeddingGemma2) — even though a local
@@ -119,4 +119,3 @@ deliberate product migration with a re-embed event, never a user choice.
 - [supply-chain.md](supply-chain.md) — embedder container, dev default.
 - [tool-surface.md](tool-surface.md) — setup_embeddings / reembed / status.
 - [roadmap.md](roadmap.md) — hosted service at M5.
-- [decisions.md](decisions.md) — D10–D12, D17.

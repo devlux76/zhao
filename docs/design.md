@@ -139,7 +139,7 @@ attributions:
 
 **The gap none fill:** a persistent cross-file code graph fused with the write
 surface, distributed as a supply-chain-hardened container, with a fixed
-embedding contract. See [decisions.md](decisions.md).
+embedding contract.
 
 ## 8. Glossary
 

@@ -41,7 +41,6 @@ greenfield, supply-chain-hardened.
 | [supply-chain.md](docs/supply-chain.md) | Nix build, pinning, dependency policy, packaging, distribution |
 | [evaluation.md](docs/evaluation.md) | Hypotheses, benchmarks, acceptance gates |
 | [roadmap.md](docs/roadmap.md) | Milestones M0–M5, risks, open decisions |
-| [decisions.md](docs/decisions.md) | Decision log (the "why" behind the design) |
 
 ## Planned quickstart (M3)
 
@@ -54,6 +53,6 @@ glyphon mcp                 # serve the tool surface over MCP
 ## License
 
 Public domain. No copyright is claimed on the code in this repository; it is
-dedicated to the public domain (operator decision, IP cleared). Third-party
+dedicated to the public domain. Third-party
 dependencies retain their own licenses. See [product.md](docs/product.md) and
 [supply-chain.md](docs/supply-chain.md).

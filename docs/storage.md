@@ -1,7 +1,6 @@
 # Glyphon — Storage
 
-Status: draft v0.2 · The graph, vectors, and indexer. Engine choice rationale:
-[decisions.md](decisions.md) D4, D20.
+Status: draft v0.2 · The graph, vectors, and indexer.
 
 ## 1. Graph engine: LadybugDB (embedded)
 
@@ -9,14 +8,14 @@ We do not hand-roll a graph or vector store. The **graph** engine is
 **LadybugDB** — the active, MIT-licensed community successor to Kuzu (Kuzu was
 archived in October 2025 when its team was acqui-hired; Ladybug continues the
 embedded/columnar/typed-Cypher design with native full-text search). **Vectors
-live in Qdrant**, not Ladybug's newer NaviX index (D20).
+live in Qdrant**, not Ladybug's embedded NaviX index (§4).
 
 Properties that matter here:
 - **Embedded, in-process** (like SQLite) — no server, no service container.
 - **Cypher** property-graph queries — `where`/`uses`/`impact` are native
   traversals, not recursive SQL CTEs.
-- **Native FTS** — identifier search. Ladybug also ships a vector index (NaviX),
-  but we do not rely on it at current maturity; **vectors live in Qdrant** (D20).
+- **Native FTS** — identifier search. Ladybug also ships an embedded vector index
+  (NaviX); **vectors live in Qdrant** instead, for resource isolation (§4).
 - **MIT**, single-file/dir storage, serializable ACID, multi-core reads.
 
 Cautions (accepted with eyes open):
@@ -48,7 +47,7 @@ class Repository(Protocol):
     def import_(self, bundle) -> None: ...
 ```
 
-Ladybug backs the graph + FTS; **Qdrant backs `vector_*` by default** (D20);
+Ladybug backs the graph + FTS; **Qdrant backs `vector_*` by default**;
 export/import is the migration escape hatch.
 
 ## 3. Property graph schema (Cypher sketch)
@@ -101,8 +100,11 @@ with `resolved: false` (never silently dropped).
   version, one collection; during a model migration's one-year runway, two
   coexist (the managed exception).
 - **Qdrant is the default vector store** (a standard compose block); vector
-  collections live there. Ladybug's NaviX index is not relied upon at current
-  maturity (D20).
+  collections live there. Rationale: an embedded Ladybug vector index runs on
+  the same core as the graph engine, competing for CPU and cache. A separate
+  Qdrant container can be pinned to its own core — or a GPU — isolating and
+  independently scaling the vector workload. Qdrant is also mature and proven;
+  Ladybug's NaviX index is newer and shares the graph's resources.
 - FTS index on `Symbol.name_path` for identifier search.
 
 ## 5. Indexer
@@ -137,4 +139,3 @@ tests before the schema is committed.
 - [embeddings.md](embeddings.md) — model contract and collection versioning.
 - [language-packs.md](language-packs.md) — extraction queries and resolution.
 - [evaluation.md](evaluation.md) — B4 round-trip, B5 performance.
-- [decisions.md](decisions.md) — D4 (Ladybug graph), D20 (Qdrant default vectors).

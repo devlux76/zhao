@@ -46,8 +46,7 @@ story). Instead, LSP is an **optional backend behind `scope_model()` /
 
 Accuracy becomes a spectrum, not a ceiling. The LSP client is an optional extra
 that degrades gracefully; the core never imports it. This upgrades the earlier
-"diagnostics enrichment" idea to a resolution/rename backend
-([decisions.md](decisions.md) D14).
+"diagnostics enrichment" idea to a resolution/rename backend.
 
 ## 4. Rename rules and uncertainty
 
@@ -69,4 +68,3 @@ Java are candidates post-v1 ([roadmap.md](roadmap.md)).
 - [storage.md](storage.md) — extraction queries feed the graph.
 - [edit-engine.md](edit-engine.md) — resolution, rename, scope checks.
 - [tool-surface.md](tool-surface.md) — `where`/`uses`/`rename` semantics.
-- [decisions.md](decisions.md) — D14 (optional LSP backend).

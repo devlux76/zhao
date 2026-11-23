@@ -1,7 +1,7 @@
 # Glyphon — Roadmap
 
 Status: draft v0.2 · Milestones, risks, open decisions. Gates:
-[evaluation.md](evaluation.md). Decision rationale: [decisions.md](decisions.md).
+[evaluation.md](evaluation.md).
 
 ## 1. Milestones (spike-first)
 
@@ -32,7 +32,7 @@ stdio + streamable-HTTP servers; surface versioning. First reference adapter
 
 ### M4 — Semantic layer + published evidence
 Embeddings contract + setup flow + verify + `reembed`, exercised against the
-**dockerized embedder** (D17). `trail` (deterministic ranking; optional rerank).
+**dockerized embedder**. `trail` (deterministic ranking; optional rerank).
 Design-node indexing. Isolated-checkout task-run mode with check gates. B3
 evaluation published.
 **Exit:** M4 gate. Hosted service NOT yet built.
@@ -49,12 +49,12 @@ negotiation + one-year sunset mechanics tested.
 | Risk | Sev | Mitigation |
 |---|---|---|
 | Model can't drive the surface | high | M0 spike tests this first, before graph investment (B0). |
-| Ladybug youth / churn | med | Vectors on Qdrant, Ladybug for graph+FTS only (D20); pin version; repository interface + export/import escape; B5 + smoke test. |
+| Ladybug youth / churn | med | Vectors on Qdrant, Ladybug for graph+FTS only; pin version; repository interface + export/import escape; B5 + smoke test. |
 | Scope accuracy (dynamic langs) | high | Conservative resolution + explicit uncertainty; strict refusal; optional LSP backend (M3). |
 | Grammar coverage gaps | med | ERROR-node reporting; text_edit escape; per-pack fixtures. |
 | Agent mis-use (skip nav, force apply) | med | Tool descriptions encode the loop; actionable refusals; B3 measures real behavior. |
 | Embedding endpoint wrong model | med | Verify model id/dims/normalization/contract; refuse, never degrade. |
-| Hosted inference cost during dev | med | Dockerized embedder for dev/test; hosted built M5 (D17). |
+| Hosted inference cost during dev | med | Dockerized embedder for dev/test; hosted built M5. |
 | License contamination | high | Clean-room concepts only; dependency audit gate; permissive fixtures. |
 
 ## 3. Open decisions
@@ -62,11 +62,10 @@ negotiation + one-year sunset mechanics tested.
 1. **Task-run isolation:** git worktrees (requires git) vs copy-based (works
    anywhere) — lean worktrees with copy fallback.
 2. **Ladybug PyPI name:** `ladybug` vs `ladybugdb` — verify at implementation.
-3. **Pricing:** ~$10/seat is a placeholder; operator's call.
+3. **Pricing:** ~$10/seat is a placeholder, to be finalized.
 
 ## 4. Related
 
 - [evaluation.md](evaluation.md) — the gates that close each milestone.
 - [embeddings.md](embeddings.md) — semantic layer (M4) and hosted blade (M5).
 - [supply-chain.md](supply-chain.md) — packaging and distribution (M5).
-- [decisions.md](decisions.md) — why the milestones are ordered this way.

@@ -1,8 +1,7 @@
 # Glyphon — Supply Chain & Packaging
 
 Status: draft v0.2 · The goal is to **defeat supply-chain attacks**. Build,
-pinning, dependency policy, and distribution. Rationale: [decisions.md](decisions.md)
-D6–D9, D16.
+pinning, dependency policy, and distribution.
 
 ## 1. Nix as the build system (not the guest OS)
 
@@ -36,7 +35,7 @@ version + hash. The pin is the newest release for which our native engines
 ## 3. Dependency policy
 
 Avoid the node_modules nightmare: thousands of unexplained, unremovable
-transitive deps. The policy (converged, [decisions.md](decisions.md) D9):
+transitive deps. The policy:
 
 - **Justify every direct dependency** in a manifest: what it does, why it
   exists, license, pin.
@@ -80,7 +79,7 @@ services:
   glyphon:        # our code + embedded Ladybug graph (NOT a separate DB service)
     image: glyphon: pinned-digest
     volumes: [ "<repo>:/repo", "glyphon-state:/state" ]
-  qdrant:         # vectors — standard block (D20)
+  qdrant:         # vectors — standard block
     image: qdrant/qdrant: pinned-digest
   embedder:       # dev/test default: dockerized EmbeddingGemma2 (embeddings.md)
     image: <vLLM or Ollama or Model Runner>: pinned-digest
@@ -89,7 +88,7 @@ services:
 Ladybug is embedded in the `glyphon` container — it is a library, not a
 microservice. The dev compose stack runs the **dockerized embedder** by default
 so we test the real containerized path without a hosted inference bill
-([embeddings.md](embeddings.md), [decisions.md](decisions.md) D17).
+([embeddings.md](embeddings.md)).
 
 ## 6. Distribution: Docker MCP Catalog/Toolkit
 
@@ -107,5 +106,3 @@ image. Constraints that become design requirements:
 - [architecture.md](architecture.md) — runtime and core deps.
 - [embeddings.md](embeddings.md) — embedder container and hosted service.
 - [product.md](product.md) — distribution channels and blades.
-- [decisions.md](decisions.md) — D6 (Nix image), D7 (compose), D8 (pinning),
-  D9 (dependency policy), D16 (channels), D17 (dev embedder).
