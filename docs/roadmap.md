@@ -26,8 +26,10 @@ text_edit, apply_batch (single-file).
 
 ### M3 — Cross-file + servers + first adapter
 Graph-checked rename, cross-file transactions, scope-uncertainty policy. MCP
-stdio + streamable-HTTP servers; surface versioning. First reference adapter
-(OpenCode, dogfooded). Optional LSP resolution backend begins.
+stdio + streamable-HTTP servers; surface versioning. First reference adapter:
+**OpenCode**, dogfooded — the engine's own agent runs in it, so it is the
+easiest harness to test end-to-end. Claude Code / Codex adapters follow, owned
+by their harness teams. Optional LSP resolution backend begins.
 **Exit:** M3 gate (0 missed callers, B2 token win, transport parity).
 
 ### M4 — Semantic layer + published evidence

@@ -32,9 +32,12 @@ Two packagings, one codebase ([supply-chain.md](supply-chain.md)):
   service. Ladybug is embedded, never a separate service; Qdrant is a standard
   compose block.
 
-Reference adapters (free): OpenCode, Claude Code, Cursor. An **adapter spec +
-conformance suite** lets third parties build their own. The tool surface is
-versioned (`surface: 1`) so adapters have a stable contract
+Reference adapters (free): **OpenCode first** — it is the harness this engine
+is built and tested in, so the adapter can be dogfooded end-to-end by the same
+agent that develops the core. Claude Code and Codex adapters are built by
+their respective harness teams against the published adapter spec. An
+**adapter spec + conformance suite** lets third parties build their own. The
+tool surface is versioned (`surface: 1`) so adapters have a stable contract
 ([tool-surface.md](tool-surface.md)).
 
 ## 3. Monetization: razors and blades
