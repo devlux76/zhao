@@ -30,11 +30,17 @@ def test_snippet_valid_json_with_mcp_local_glyphon_entry():
     assert isinstance(data, dict) and "mcp" in data
     mcp = data["mcp"]
     assert isinstance(mcp, dict) and mcp
+    # opencode formats: flat mcp.<name> OR nested mcp.servers.<name> (the
+    # fork's live config uses servers; verified during adoption).
+    entries = list(mcp.values())
+    servers = mcp.get("servers")
+    if isinstance(servers, dict):
+        entries += list(servers.values())
     found = any(
         isinstance(entry, dict)
         and entry.get("type") == "local"
         and "glyphon-mcp" in _command_text(entry)
-        for entry in mcp.values()
+        for entry in entries
     )
     assert found, "no mcp local command entry invoking glyphon-mcp"
 

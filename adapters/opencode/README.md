@@ -36,14 +36,21 @@ command is `glyphon-mcp`:
 ```json
 {
   "mcp": {
-    "glyphon": {
-      "type": "local",
-      "command": ["glyphon-mcp"],
-      "enabled": true
+    "servers": {
+      "glyphon": {
+        "type": "local",
+        "command": ["glyphon-mcp"],
+        "enabled": true
+      }
     }
   }
 }
 ```
+
+Config shapes vary by OpenCode version/fork: entries may sit directly under
+`mcp` or nested under `mcp.servers` (the snippet uses `servers`, verified
+against the live fork during adoption). Some builds hot-load MCP config —
+the tools appeared without a restart; if yours does not, restart OpenCode.
 
 If `glyphon-mcp` is not on OpenCode's PATH, point `command` at the interpreter
 explicitly, e.g. `["uv", "run", "glyphon-mcp"]` or
@@ -52,8 +59,8 @@ explicitly, e.g. `["uv", "run", "glyphon-mcp"]` or
 
 ## 3. Verify via tools/list
 
-Restart OpenCode so it spawns the server, then confirm the handshake and the
-tool set. With the official `mcp` SDK client:
+Confirm the handshake and the tool set (restart first if your build does not
+hot-load MCP config). With the official `mcp` SDK client:
 
 ```python
 import asyncio
