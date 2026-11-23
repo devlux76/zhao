@@ -17,7 +17,7 @@ Performance numbers on the dev machine are characterization, not gates.
 | Design set | done | 11 docs, decisions on merits |
 | M0 thesis spike | done | B0 agent gate 20/20 (100%); `eval/b0/results.md` |
 | M1 read side | done | 175 tests; resolution 100%/100%; B4 green; B5 cold+queries pass, incremental documented deviation; `eval/b5/`, `eval/m1_resolution/` |
-| M2 write surface + MCP + dogfooding | in progress | M2.1+M2.2 done (238 tests: write API, undo journal, search fix, MCP stdio server surface:1, OpenCode adapter); M2.3 dogfooding in progress |
+| M2 write surface + MCP + dogfooding | exit review | M2.1+M2.2 done (238 tests); M2.3 dogfood PASS 12/12 (all gates); independent exit review in flight |
 | M3 cross-file + full write engine | pending | |
 | M4 semantic layer | pending | |
 | M5 distribution + hosted blade | pending | |
@@ -61,6 +61,14 @@ Performance numbers on the dev machine are characterization, not gates.
   243 tests green; cold activation of a full clone now works through MCP).
   The dogfood run is live on a throwaway clone, exercising the real cold
   path — agent edits via the MCP surface only, deterministic scoring next.
+- **M2.3 dogfooding PASSED: 12/12 real tasks, all gates green** (0% apply
+  failure, 0 fidelity violations, 0 wrong-targets, navigation used on every
+  gated task). The run surfaced three more engine findings, now filed:
+  package-import resolution recall gap (conservative — misses callers, never
+  guesses; the top priority for M3), store-lock contention under concurrent
+  clients, and a blank-line whitespace artifact in splices. A scorer
+  false-positive (method edits change the enclosing class's bytes) was fixed
+  red→green with regression guards. Independent exit review in flight.
 - **Halt lifted.** The Trailblazer subagent-grounding report closed as a
   misdiagnosis (verified in the server log): the grounding hook fires for
   child sessions too; early workers saw the honest "repo not watched"
