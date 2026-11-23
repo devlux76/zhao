@@ -26,6 +26,7 @@ cross-file uses survive. Glyphon is graph + resolution + AST editing.
 
 from __future__ import annotations
 
+import argparse
 import asyncio
 import json
 import os
@@ -36,7 +37,9 @@ from mcp_types import CallToolResult, TextContent
 
 from glyphon import read, write
 from glyphon.indexer import index_repo
-from glyphon.journal import open_journal, peek_last, undo_last
+from glyphon.journal import (
+    UndoResult, open_journal, peek_last, recover, undo_batch, undo_last,
+)
 from glyphon.state import default_state_dir
 
 SURFACE = 1
@@ -104,10 +107,30 @@ def _val(v: write.Validation) -> dict:
     }
 
 
-def _err(code: str, candidates=None, validation=None) -> CallToolResult:
+def _err(
+    code: str,
+    candidates=None,
+    validation=None,
+    *,
+    callers=None,
+    occurrences=None,
+    uncertainty=None,
+) -> CallToolResult:
+    """Structured refusal; actionable attachments live INSIDE ``error``.
+
+    ``candidates`` (frozen M2 shape), plus the M3.2/M3.3 attachments callers,
+    occurrences and uncertainty, are siblings of code/message. syntax_rejected
+    keeps its top-level ``validation`` sibling (frozen M2 envelope).
+    """
     envelope: dict = {"error": {"code": code, "message": _MESSAGES.get(code, code)}}
     if candidates:
         envelope["error"]["candidates"] = candidates
+    if callers:
+        envelope["error"]["callers"] = callers
+    if occurrences:
+        envelope["error"]["occurrences"] = occurrences
+    if uncertainty:
+        envelope["error"]["uncertainty"] = uncertainty
     if validation is not None:  # syntax_rejected: top-level sibling of error
         envelope["validation"] = _val(validation)
     return CallToolResult(
@@ -121,7 +144,10 @@ def _no_active() -> CallToolResult:
 
 def _write_refusal(res) -> CallToolResult:
     validation = res.validation if res.error_code == "syntax_rejected" else None
-    return _err(res.error_code, candidates=res.candidates or None, validation=validation)
+    return _err(
+        res.error_code, candidates=res.candidates or None, validation=validation,
+        callers=res.callers or None, occurrences=res.occurrences or None,
+    )
 
 
 def _disk_revision(repo: read.Repo, path: str) -> str | None:
@@ -146,6 +172,7 @@ def activate_repo(path: str) -> CallToolResult:
     global _active
     _close_active()
     repo = read.activate_repo(Path(path), state_dir=_state_dir())
+    recover(repo)  # m3.md §3.6: reconcile interrupted writes BEFORE indexing
     index_repo(repo.root, repo.graph)
     _active = repo
     return _ok({"repo": str(repo.root), **read.status(repo)})
@@ -336,24 +363,51 @@ def replace_body(
     )
 
 
+def _peek_batch(j, repo, batch_id: str) -> UndoResult:
+    """Read-only preview of undo_batch: the same all-or-nothing gate, no writes."""
+    rows = j.conn.execute(
+        "SELECT path, post_revision FROM undo_entries WHERE batch_id = ? ORDER BY id",
+        (batch_id,),
+    ).fetchall()
+    if not rows:
+        return UndoResult(ok=False, revision=None, error_code="unknown_target")
+    for path, post_revision in rows:
+        target = repo.root / path
+        if not target.is_file() or write._sha(target.read_bytes()) != post_revision:
+            return UndoResult(ok=False, revision=None, error_code="stale_revision")
+    return UndoResult(ok=True, revision=None, error_code=None)
+
+
 @server.tool(
     name="undo",
     description=(
-        "Undo the most recent applied edit to a file. apply=false (default) "
-        "previews: peeks the journal and returns {ok, revision, error_code} with "
-        "the pre_revision that WOULD be restored, mutating nothing. apply=true "
-        "restores the pre-image atomically and reindexes. Refuses unknown_target "
-        "(no history) or stale_revision (changed since the batch). Roll back an "
-        "applied edit that validated but was wrong."
+        "Undo an applied edit. Two forms: {path} restores the most recent edit to "
+        "one file; {batch_id} restores EVERY file of a cross-file rename batch "
+        "(all-or-nothing). apply=false (the default) previews — peeks the journal "
+        "and returns {ok, revision, error_code} with the pre_revision that WOULD "
+        "be restored, mutating nothing. apply=true restores the pre-image(s) "
+        "atomically and reindexes. Refuses unknown_target (no history) or "
+        "stale_revision (changed since the batch). Roll back an applied edit "
+        "that validated but was wrong."
     ),
     structured_output=False,
 )
-def undo(path: str, apply: bool = False) -> CallToolResult:
+def undo(
+    path: str | None = None, batch_id: str | None = None, apply: bool = False
+) -> CallToolResult:
     if _active is None:
         return _no_active()
     j = open_journal(_store_dir(_active))
     try:
-        res = undo_last(j, _active, path) if apply else peek_last(j, _active, path)
+        if batch_id:
+            res = (
+                undo_batch(j, _active, batch_id)
+                if apply else _peek_batch(j, _active, batch_id)
+            )
+        elif path:
+            res = undo_last(j, _active, path) if apply else peek_last(j, _active, path)
+        else:
+            return _err("unknown_target")
     finally:
         j.conn.close()
     if not res.ok:
@@ -378,8 +432,48 @@ def reindex() -> CallToolResult:
     return _ok(read.status(_active))
 
 
+# M3.4: the five additive tools register on this SAME server instance, so the
+# stdio and streamable-HTTP transports expose identical tool sets/schemas.
+from glyphon.mcp_surface import register_surface  # noqa: E402
+
+register_surface(
+    server,
+    get_active=lambda: _active,
+    no_active=_no_active,
+    ok=_ok,
+    err=_err,
+    val=_val,
+    write_refusal=_write_refusal,
+)
+
+_DEFAULT_HTTP_HOST = "127.0.0.1"
+_DEFAULT_HTTP_PORT = 8765
+
+
 def main() -> None:
-    asyncio.run(server.run_stdio_async())
+    """stdio by default (console script unchanged); --http serves /mcp."""
+    parser = argparse.ArgumentParser(
+        prog="glyphon-mcp",
+        description="Glyphon MCP server (stdio by default, or --http transport)",
+    )
+    parser.add_argument(
+        "--http", action="store_true",
+        help="serve streamable-HTTP at /mcp instead of stdio",
+    )
+    parser.add_argument(
+        "--host", default=os.environ.get("GLYPHON_HTTP_HOST", _DEFAULT_HTTP_HOST),
+        help="loopback host for --http (env GLYPHON_HTTP_HOST)",
+    )
+    parser.add_argument(
+        "--port", type=int,
+        default=int(os.environ.get("GLYPHON_HTTP_PORT", str(_DEFAULT_HTTP_PORT))),
+        help="port for --http (env GLYPHON_HTTP_PORT)",
+    )
+    args = parser.parse_args()
+    if args.http:
+        asyncio.run(server.run_streamable_http_async(host=args.host, port=args.port))
+    else:
+        asyncio.run(server.run_stdio_async())
 
 
 if __name__ == "__main__":
