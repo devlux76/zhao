@@ -1,0 +1,178 @@
+{
+  "simple_cross_file": {
+    "root": "corpus/simple_cross_file",
+    "path": "arith.py",
+    "name_path": "add",
+    "new_name": "triple",
+    "mode": "clean",
+    "affected_files": ["arith.py", "caller.py"],
+    "whole_word": true,
+    "resolved_callers": [
+      {"file": "caller.py", "target_name": "add", "in_symbol": "use_add", "start_byte": 49, "target_file": "arith.py", "target_name_path": "add"}
+    ],
+    "sites": [
+      {"file": "arith.py", "start_byte": 4, "end_byte": 7, "kind": "definition"},
+      {"file": "caller.py", "start_byte": 18, "end_byte": 21, "kind": "import"},
+      {"file": "caller.py", "start_byte": 49, "end_byte": 52, "kind": "use"}
+    ]
+  },
+  "package_layout": {
+    "root": "corpus/package_layout",
+    "path": "src/pkg/mod.py",
+    "name_path": "fn",
+    "new_name": "increment",
+    "mode": "clean",
+    "affected_files": ["src/pkg/mod.py", "src/deep/importer.py"],
+    "whole_word": true,
+    "resolved_callers": [
+      {"file": "src/deep/importer.py", "target_name": "fn", "in_symbol": "caller", "start_byte": 50, "target_file": "src/pkg/mod.py", "target_name_path": "fn"}
+    ],
+    "sites": [
+      {"file": "src/pkg/mod.py", "start_byte": 4, "end_byte": 6, "kind": "definition"},
+      {"file": "src/deep/importer.py", "start_byte": 20, "end_byte": 22, "kind": "import"},
+      {"file": "src/deep/importer.py", "start_byte": 50, "end_byte": 52, "kind": "use"}
+    ]
+  },
+  "method_rename": {
+    "root": "corpus/method_rename",
+    "path": "core.py",
+    "name_path": "Calc/double",
+    "new_name": "triple",
+    "mode": "clean",
+    "affected_files": ["core.py"],
+    "whole_word": true,
+    "resolved_callers": [
+      {"file": "core.py", "target_name": "double", "in_symbol": "Calc/quad", "start_byte": 97, "target_file": "core.py", "target_name_path": "Calc/double"},
+      {"file": "core.py", "target_name": "double", "in_symbol": "Calc/quad", "start_byte": 104, "target_file": "core.py", "target_name_path": "Calc/double"}
+    ],
+    "sites": [
+      {"file": "core.py", "start_byte": 20, "end_byte": 26, "kind": "definition"},
+      {"file": "core.py", "start_byte": 97, "end_byte": 103, "kind": "use"},
+      {"file": "core.py", "start_byte": 104, "end_byte": 110, "kind": "use"}
+    ]
+  },
+  "collision": {
+    "root": "corpus/collision",
+    "path": "arith.py",
+    "name_path": "add",
+    "new_name": "sub",
+    "mode": "collision",
+    "affected_files": ["arith.py", "caller.py"],
+    "whole_word": false,
+    "resolved_callers": [
+      {"file": "caller.py", "target_name": "add", "in_symbol": "use_add", "start_byte": 49, "target_file": "arith.py", "target_name_path": "add"}
+    ],
+    "sites": []
+  },
+  "getattr_uncertainty": {
+    "root": "corpus/getattr_uncertainty",
+    "path": "arith.py",
+    "name_path": "add",
+    "new_name": "triple",
+    "mode": "uncertain",
+    "affected_files": ["arith.py", "caller.py"],
+    "whole_word": false,
+    "uncertainty_files": ["caller.py"],
+    "resolved_callers": [
+      {"file": "caller.py", "target_name": "add", "in_symbol": "use_add", "start_byte": 49, "target_file": "arith.py", "target_name_path": "add"}
+    ],
+    "sites": [
+      {"file": "arith.py", "start_byte": 4, "end_byte": 7, "kind": "definition"},
+      {"file": "caller.py", "start_byte": 18, "end_byte": 21, "kind": "import"},
+      {"file": "caller.py", "start_byte": 49, "end_byte": 52, "kind": "use"}
+    ]
+  },
+  "attribute_uncertainty": {
+    "root": "corpus/attribute_uncertainty",
+    "path": "arith.py",
+    "name_path": "add",
+    "new_name": "triple",
+    "mode": "uncertain",
+    "affected_files": ["arith.py", "caller.py"],
+    "whole_word": false,
+    "uncertainty_files": ["caller.py"],
+    "resolved_callers": [
+      {"file": "caller.py", "target_name": "add", "in_symbol": "use_add", "start_byte": 49, "target_file": "arith.py", "target_name_path": "add"}
+    ],
+    "sites": [
+      {"file": "arith.py", "start_byte": 4, "end_byte": 7, "kind": "definition"},
+      {"file": "caller.py", "start_byte": 18, "end_byte": 21, "kind": "import"},
+      {"file": "caller.py", "start_byte": 49, "end_byte": 52, "kind": "use"}
+    ]
+  },
+  "reexport_uncertainty": {
+    "root": "corpus/reexport_uncertainty",
+    "path": "pkg/mod.py",
+    "name_path": "fn",
+    "new_name": "increment",
+    "mode": "uncertain",
+    "affected_files": ["pkg/mod.py", "pkg/__init__.py", "user.py"],
+    "whole_word": false,
+    "uncertainty_files": ["pkg/__init__.py"],
+    "resolved_callers": [
+      {"file": "user.py", "target_name": "fn", "in_symbol": "caller", "start_byte": 46, "target_file": "pkg/mod.py", "target_name_path": "fn"}
+    ],
+    "sites": [
+      {"file": "pkg/mod.py", "start_byte": 4, "end_byte": 6, "kind": "definition"},
+      {"file": "pkg/__init__.py", "start_byte": 17, "end_byte": 19, "kind": "import"},
+      {"file": "user.py", "start_byte": 16, "end_byte": 18, "kind": "import"},
+      {"file": "user.py", "start_byte": 46, "end_byte": 48, "kind": "use"}
+    ]
+  },
+  "shadow_uncertainty": {
+    "root": "corpus/shadow_uncertainty",
+    "path": "arith.py",
+    "name_path": "add",
+    "new_name": "triple",
+    "mode": "uncertain",
+    "affected_files": ["arith.py", "caller.py"],
+    "whole_word": false,
+    "uncertainty_files": ["caller.py"],
+    "resolved_callers": [
+      {"file": "caller.py", "target_name": "add", "in_symbol": "use_add", "start_byte": 49, "target_file": "arith.py", "target_name_path": "add"}
+    ],
+    "sites": [
+      {"file": "arith.py", "start_byte": 4, "end_byte": 7, "kind": "definition"},
+      {"file": "caller.py", "start_byte": 18, "end_byte": 21, "kind": "import"},
+      {"file": "caller.py", "start_byte": 49, "end_byte": 52, "kind": "use"}
+    ]
+  },
+  "aliased_import": {
+    "root": "corpus/aliased_import",
+    "path": "arith.py",
+    "name_path": "add",
+    "new_name": "triple",
+    "mode": "clean",
+    "affected_files": ["arith.py", "caller.py"],
+    "whole_word": false,
+    "resolved_callers": [
+      {"file": "caller.py", "target_name": "plus", "in_symbol": "use", "start_byte": 57, "target_file": "arith.py", "target_name_path": "add"}
+    ],
+    "sites": [
+      {"file": "arith.py", "start_byte": 4, "end_byte": 7, "kind": "definition"},
+      {"file": "caller.py", "start_byte": 18, "end_byte": 21, "kind": "import"}
+    ]
+  },
+  "multi_caller": {
+    "root": "corpus/multi_caller",
+    "path": "lib.py",
+    "name_path": "add",
+    "new_name": "triple",
+    "mode": "clean",
+    "affected_files": ["lib.py", "user_a.py", "user_b.py"],
+    "whole_word": true,
+    "resolved_callers": [
+      {"file": "user_a.py", "target_name": "add", "in_symbol": "use_a", "start_byte": 45, "target_file": "lib.py", "target_name_path": "add"},
+      {"file": "user_b.py", "target_name": "add", "in_symbol": "use_b", "start_byte": 45, "target_file": "lib.py", "target_name_path": "add"},
+      {"file": "user_b.py", "target_name": "add", "in_symbol": "use_b", "start_byte": 57, "target_file": "lib.py", "target_name_path": "add"}
+    ],
+    "sites": [
+      {"file": "lib.py", "start_byte": 4, "end_byte": 7, "kind": "definition"},
+      {"file": "user_a.py", "start_byte": 16, "end_byte": 19, "kind": "import"},
+      {"file": "user_a.py", "start_byte": 45, "end_byte": 48, "kind": "use"},
+      {"file": "user_b.py", "start_byte": 16, "end_byte": 19, "kind": "import"},
+      {"file": "user_b.py", "start_byte": 45, "end_byte": 48, "kind": "use"},
+      {"file": "user_b.py", "start_byte": 57, "end_byte": 60, "kind": "use"}
+    ]
+  }
+}
