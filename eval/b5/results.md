@@ -1,5 +1,10 @@
 # B5 Index Performance — Results
 
+> **SUPERSEDED for cold/incremental/query verdicts by M1.4** — see
+> [results-m14.md](results-m14.md). The MISS verdicts below are the M1.3
+> baseline that M1.4's write-path fixes addressed (cold + queries now PASS;
+> incremental remains a documented deviation with M2 carryover).
+
 Spec: [../../docs/specs/m1.3.md](../../docs/specs/m1.3.md) §2 · Targets
 ([../../docs/evaluation.md](../../docs/evaluation.md) B5): cold **≥500
 files/s/core**, incremental single-file **<50 ms**, where/uses/impact
