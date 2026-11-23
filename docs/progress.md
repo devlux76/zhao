@@ -18,7 +18,7 @@ Performance numbers on the dev machine are characterization, not gates.
 | M0 thesis spike | done | B0 agent gate 20/20 (100%); `eval/b0/results.md` |
 | M1 read side | done | 175 tests; resolution 100%/100%; B4 green; B5 cold+queries pass, incremental documented deviation; `eval/b5/`, `eval/m1_resolution/` |
 | M2 write surface + MCP + dogfooding | **done** | 243 tests; dogfood 12/12 all gates; independent exit review APPROVE; merged to main |
-| M3 cross-file + full write engine | in progress | M3.1 recall done (gates 100%); M3.2 write toolset + transactions done (294 tests); M3.3 graph-checked rename in flight |
+| M3 cross-file + full write engine | in progress | M3.1 recall + M3.2 toolset done (294 tests); write-path hardening in flight (independent-review remediation); rename red committed, queued behind hardening |
 | M4 semantic layer | pending | |
 | M5 distribution + hosted blade | pending | |
 | M6 TypeScript-port review meeting | pending (final) | |
@@ -69,6 +69,14 @@ Performance numbers on the dev machine are characterization, not gates.
   clients, and a blank-line whitespace artifact in splices. A scorer
   false-positive (method edits change the enclosing class's bytes) was fixed
   red→green with regression guards. Independent exit review in flight.
+- **Personal adoption achieved:** Glyphon registered as an MCP server in
+  OpenCode and hot-loaded without a restart; the orchestrator now edits
+  through its own surface (first real self-edit applied, journaled, and
+  validated). An independent code review (issue #4) surfaced four
+  findings — preview-to-apply race, crash recovery, permission preservation,
+  and language-branch abstraction. The first three are being remediated
+  red-first BEFORE cross-file rename lands; the abstraction refactor
+  follows rename/HTTP and precedes language expansion.
 - **M2 CLOSED — exit review APPROVE** (independent, all evidence reproduced:
   243 tests, selftest, re-score byte-identical, cold index, log audit).
   Review complaints reconciled before merge: mandatory task-stamp attribution
