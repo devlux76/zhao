@@ -53,6 +53,13 @@ Performance numbers on the dev machine are characterization, not gates.
 - **Language coverage target added:** TIOBE top 20 without core redesign
   (language-packs.md §5 matrix + waves; roadmap §4). Core verified
   language-neutral; coverage is staged pack work post-dogfooding.
+- **M2.3 dogfooding harness built and verified** (12 real tasks, 6
+  navigation-gated; independent tree-sitter scorer; selftest green). It
+  immediately found a real engine defect: the bulk cold-index path fails on
+  multiline attribute references (CSV quoted-newline limitation), blocking
+  cold activation on real repositories. Filed as a high-severity bug; a fix
+  is in flight before the dogfood run, so the exit gate exercises the real
+  cold path rather than a workaround.
 - **Halt lifted.** The Trailblazer subagent-grounding report closed as a
   misdiagnosis (verified in the server log): the grounding hook fires for
   child sessions too; early workers saw the honest "repo not watched"
