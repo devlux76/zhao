@@ -24,6 +24,7 @@ from glyphon.packs import (
     ExtractedRef,
     ExtractedSymbol,
     Extraction,
+    canonical_target,
     remember_source,
 )
 
@@ -98,7 +99,9 @@ class PythonPack:
                 if fn is not None and fn.type in ("identifier", "attribute"):
                     refs.append(
                         ExtractedRef(
-                            target_name=_text(fn),
+                            # attribute chains may span lines: canonicalize so
+                            # the stored name is single-line (bug e82ec42)
+                            target_name=canonical_target(_text(fn)),
                             kind="call" if fn.type == "identifier" else "attribute_call",
                             start_byte=node.start_byte,
                             end_byte=node.end_byte,

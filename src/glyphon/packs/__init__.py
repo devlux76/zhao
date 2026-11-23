@@ -31,7 +31,7 @@ class ExtractedSymbol:
 
 @dataclass(frozen=True)
 class ExtractedRef:
-    target_name: str  # identifier text, or dotted text for attribute calls
+    target_name: str  # canonical_target() of identifier/dotted text (single-line)
     kind: str  # "call" | "attribute_call"
     start_byte: int
     end_byte: int
@@ -48,6 +48,20 @@ class ExtractedImport:
 
 
 Extraction = tuple[list[ExtractedSymbol], list[ExtractedRef], list[ExtractedImport]]
+
+
+def canonical_target(text: str) -> str:
+    """Single-line canonical form of a ref target name (bug e82ec42).
+
+    Attribute/member chains can span lines; the raw node text then carries
+    newlines + indentation, which ladybug's parallel COPY CSV reader rejects
+    ("Quoted newlines are not supported"). Collapsing every whitespace run to
+    one space makes the stored name single-line and layout-independent, so
+    the bulk (CSV) and incremental (per-file) paths store IDENTICAL names.
+    Resolution is unchanged: identifiers have no whitespace (no-op), and
+    dotted targets stay dotted — resolve.py rejects "." targets by design.
+    """
+    return " ".join(text.split())
 
 
 class LanguagePack(Protocol):

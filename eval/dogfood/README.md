@@ -45,18 +45,19 @@ pgrep -af "[g]lyphon.mcp_server" || echo clean
 - Guards: client and scorer **refuse** the live worktree (this checkout) and
   any path inside it; the clone must differ from the setup `--repo` root.
 
-### Known engine defect + setup workaround (FOUND BY THIS HARNESS)
+### Engine defect FOUND BY THIS HARNESS — FIXED (bug e82ec42)
 
-`activate_repo` on a full clone of THIS repo fails in the bulk cold-index
-COPY path: multiline attribute refs (`journal.py`'s
-`j.conn.execute(...).fetchone()` chains, `tests/m1/test_b4_fuzz.py`) produce
+`activate_repo` on a full clone of THIS repo originally failed in the bulk
+cold-index COPY path: multiline attribute refs (`journal.py`'s
+`j.conn.execute(...).fetchone()` chains, `tests/m1/test_b4_fuzz.py`) produced
 `target_name` values with embedded newlines, and ladybug's parallel CSV
-reader rejects quoted newlines (`bulk.py:_copy_load`). **This is an engine
-bug, not a harness bug** — it needs a `src/glyphon/bulk.py` fix (out of this
-sprint's scope). Until then, `setup` pre-warms the clone's state store
-(1-file bulk seed + normal per-file incremental index, engine used as a
-library in setup plumbing only), so the agent's `activate_repo` is a warm
-reindex through MCP. `setup --no-warm` reproduces the raw defect. Scoring
+reader rejects quoted newlines. **Fixed at extraction**: `canonical_target`
+(packs/__init__.py) collapses whitespace runs in both packs, so bulk and
+incremental store identical single-line names; regression tests in
+`tests/m2/test_multiline_refs.py` (cold bulk, canonical names, shape
+identity, resolution unchanged, real-repo clone repro). **Dogfood runs use
+`setup --no-warm`** so the agent's first `activate_repo` exercises the real
+COLD path through MCP. The default pre-warm remains as an option; scoring
 never imports the engine.
 
 ## Agent briefing template
@@ -136,5 +137,5 @@ never imports the engine.
    no git and works on synthetic selftest repos identically.
 4. Navigation is reported as a fourth gate line (m2-tests §6 calls it "part
    of the gate"); m2.md §5's three hard gates are unchanged.
-5. The pre-warm workaround above is setup plumbing; the agent's surface
-   experience (warm activate) is what M2 ships until the bulk bug is fixed.
+5. The pre-warm is optional setup plumbing; with bug e82ec42 fixed, dogfood
+   runs use `--no-warm` so the agent exercises the real cold activate.

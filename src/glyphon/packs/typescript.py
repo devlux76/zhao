@@ -27,6 +27,7 @@ from glyphon.packs import (
     ExtractedRef,
     ExtractedSymbol,
     Extraction,
+    canonical_target,
     remember_source,
 )
 
@@ -156,7 +157,9 @@ class TypeScriptPack:
                 if fn is not None and fn.type in ("identifier", "member_expression"):
                     refs.append(
                         ExtractedRef(
-                            target_name=_text(fn),
+                            # member chains may span lines: canonicalize so
+                            # the stored name is single-line (bug e82ec42)
+                            target_name=canonical_target(_text(fn)),
                             kind="call" if fn.type == "identifier" else "attribute_call",
                             start_byte=node.start_byte,
                             end_byte=node.end_byte,
@@ -171,7 +174,7 @@ class TypeScriptPack:
                 if ctor is not None and ctor.type == "identifier":
                     refs.append(
                         ExtractedRef(
-                            target_name=_text(ctor),
+                            target_name=canonical_target(_text(ctor)),
                             kind="call",  # constructor use
                             start_byte=node.start_byte,
                             end_byte=node.end_byte,
