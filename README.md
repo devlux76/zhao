@@ -41,6 +41,7 @@ greenfield, supply-chain-hardened.
 | [supply-chain.md](docs/supply-chain.md) | Nix build, pinning, dependency policy, packaging, distribution |
 | [evaluation.md](docs/evaluation.md) | Hypotheses, benchmarks, acceptance gates |
 | [roadmap.md](docs/roadmap.md) | Milestones M0–M6, risks, open decisions |
+| [progress.md](docs/progress.md) | Living build checkpoint (updated hourly) |
 
 ## Planned quickstart (M3)
 
