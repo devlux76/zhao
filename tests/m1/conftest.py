@@ -189,3 +189,98 @@ def live_definitions(source: bytes) -> dict:
 
     visit(tree.root_node, [])
     return {path: sorted(ranges) for path, ranges in out.items()}
+
+
+# --- M1.2 canonical TS fixture (m1.2.md §6) ---------------------------------
+# The three canonical files are byte-exact from the spec block (4-space
+# markdown presentation indent removed, LF endings, one trailing newline).
+# misc.ts is a documented EXTENSION: §6 also requires attribute_call,
+# bare-"lodash" and same-name-ambiguity cases, which the canonical three
+# files do not contain (flagged in the tester report). It adds no symbol
+# that any canonical ref could resolve to, so the canonical ground truth
+# is unaffected.
+
+TS_UTIL_BYTES = (
+    b"export function helper(x: number): number { return x + 1; }\n"
+    b"export class Calc { double(x: number) { return helper(x) * 2; } }\n"
+)
+
+TS_APP_BYTES = (
+    b'import { helper } from "./util";\n'
+    b"export function main(): number { return helper(1); }\n"
+    b"export const run = (x: number) => helper(x);\n"
+    b"export function shadow(helper: number) { return helper; }\n"
+)
+
+TS_TYPES_BYTES = (
+    b"export interface Shape { area(): number; }\n"
+    b"export type Id = string;\n"
+)
+
+TS_MISC_BYTES = (
+    b'import lodash from "lodash";\n'
+    b"export function attr(obj: any) { return obj.method(); }\n"
+    b"export function made() { return new Calc(); }\n"
+    b"export function uses_lodash() { return lodash(); }\n"
+    b"export function twin() { return 1; }\n"
+    b"export function twin() { return 2; }\n"
+    b"export function caller() { return twin(); }\n"
+)
+
+TS_FIXTURE_SOURCES = {
+    "util.ts": TS_UTIL_BYTES,
+    "app.ts": TS_APP_BYTES,
+    "types.ts": TS_TYPES_BYTES,
+    "misc.ts": TS_MISC_BYTES,
+}
+
+# Ground truth for the TS corpus (m1.2.md §4/§6). Resolvable refs:
+# (ref_file, target_name, in_symbol, target_file, target_name_path)
+#   util.ts Calc/double -> helper: rule 0 clean, rule 1 unique same-file.
+#   app.ts main/run -> helper: rule 0 clean (from-import names are step-2
+#     material, not rule-0 bindings; shadow's param is scope-limited to
+#     shadow), rule 1 zero, rule 2 relative "./util" -> util.ts, unique.
+TS_RESOLVABLE_REFS = [
+    ("util.ts", "helper", "Calc/double", "util.ts", "helper"),
+    ("app.ts", "helper", "main", "util.ts", "helper"),
+    ("app.ts", "helper", "run", "util.ts", "helper"),
+]
+
+# Refs that must stay unresolved: (ref_file, target_name, in_symbol)
+TS_UNRESOLVED_REFS = [
+    ("misc.ts", "obj.method", "attr"),   # attribute_call: never resolved
+    ("misc.ts", "Calc", "made"),         # new-expression call; no import, no guess
+    ("misc.ts", "lodash", "uses_lodash"),  # bare specifier, no repo-root file
+    ("misc.ts", "twin", "caller"),       # two module-level defs of twin
+]
+# NB: canonical app.ts `shadow` only RETURNS its param (no call), so it
+# contributes no ref; the param-shadow resolution case uses a synthetic
+# call variant in test_ts_resolve.py (flagged in the tester report).
+
+# Hand-verified totals for the pristine TS corpus (incl. misc.ts).
+TS_CORPUS_TOTALS = {"files": 4, "symbols": 14, "refs": 7, "resolved": 3, "unresolved": 4}
+
+
+@pytest.fixture
+def ts_fixture_sources() -> dict:
+    """The canonical tsproj file bytes, keyed by repo-relative posix path."""
+    return dict(TS_FIXTURE_SOURCES)
+
+
+@pytest.fixture
+def ts_ground_truth() -> dict:
+    """TS resolution ground truth + corpus totals for the §6 cases."""
+    return {
+        "resolvable": list(TS_RESOLVABLE_REFS),
+        "unresolved": list(TS_UNRESOLVED_REFS),
+        "totals": dict(TS_CORPUS_TOTALS),
+    }
+
+
+@pytest.fixture
+def tsproj(tmp_path):
+    """Canonical tsproj repo WITHOUT .git (os.walk branch; the walk's
+    node_modules exclude is load-bearing for the bare-lodash case)."""
+    root = tmp_path / "tsproj"
+    _write_proj(root, TS_FIXTURE_SOURCES)
+    return root
