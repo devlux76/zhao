@@ -13,9 +13,12 @@ module targets the EXISTING read.search and fails on behavior.
 
 import sqlite3
 import subprocess
+import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
+from mcp import StdioServerParameters
 
 from glyphon.indexer import index_repo
 from glyphon.read import activate_repo
@@ -139,3 +142,30 @@ def journal_entries(root: Path) -> int:
         finally:
             con.close()
     return total
+
+
+# --- M2.2 MCP conformance fixture (m2-tests.md §4) ---------------------------
+
+
+@pytest.fixture
+def mcp_env(tmp_path):
+    """Tmp repo corpus + a hermetic stdio server parameter set.
+
+    Only writes files; the SERVER opens + indexes on activate_repo. root is
+    the git-initialized write-suite proj (6 files); root2 is a distinct
+    one-file repo (os.walk branch) for the re-activation switch case.
+    """
+    root = tmp_path / "proj"
+    _write_proj(root, WRITE_SOURCES)
+    subprocess.run(["git", "init", "-q", "."], cwd=root, check=True, capture_output=True)
+    subprocess.run(["git", "add", "-A"], cwd=root, check=True, capture_output=True)
+    root2 = tmp_path / "proj2"
+    _write_proj(root2, {"solo.py": b"def solo():\n    return 0\n"})
+    state = tmp_path / "state"
+    params = StdioServerParameters(
+        command=sys.executable,
+        args=["-m", "glyphon.mcp_server"],
+        env={"GLYPHON_STATE_DIR": str(state)},
+        cwd=str(tmp_path),
+    )
+    return SimpleNamespace(root=root, root2=root2, state=state, params=params)
