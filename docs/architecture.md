@@ -4,41 +4,41 @@ Status: draft v0.2 · Components and runtime. Storage details: [storage.md](stor
 
 ## 1. Components
 
-```
-                    ┌──────────────────────────────────────────────────┐
-                    │              Agent interfaces                    │
-                    │  MCP server (stdio)  ·  MCP streamable-HTTP/SSE  │
-                    └─────────────────────┬────────────────────────────┘
-                                          │ tool calls
-                    ┌─────────────────────▼────────────────────────────┐
-                    │                 Tool surface                     │
-                    │   read tools              write tools            │
-                    └────────┬──────────────────────────┬──────────────┘
-                             │                          │
-             ┌───────────────▼──────────┐    ┌──────────▼─────────────┐
-             │      Query engine        │    │      Edit engine       │
-             │ where/uses/impact/trail  │    │ resolve → splice →     │
-             │ outline/inspect/search   │    │ validate → apply       │
-             └───────────────┬──────────┘    └──────────┬─────────────┘
-                             │                          │
-             ┌───────────────▼──────────────────────────▼─────────────┐
-             │            Repository interface (storage.md)           │
-             │   Ladybug (embedded, in-process: graph + FTS + vector) │
-             │   optional Qdrant client (scale-out vectors)           │
-             └───────────────▲────────────────────────────────────────┘
-                             │ upsert
-             ┌───────────────┴────────────────────────────────────────┐
-             │                      Indexer                           │
-             │   walk → hash → parse → extract → store (incremental)  │
-             └───────────────▲────────────────────────────────────────┘
-                             │ trees
-             ┌───────────────┴────────────────────────────────────────┐
-             │   Parser pool + Language packs (language-packs.md)     │
-             │   optional LSP resolution backend (behind pack iface)  │
-             └────────────────────────────────────────────────────────┘
+```mermaid
+flowchart TB
+    subgraph IF["Agent interfaces"]
+        STDIO["MCP stdio"]
+        HTTP["MCP streamable-HTTP / SSE"]
+    end
+    subgraph TS["Tool surface"]
+        RT["read tools"]
+        WT["write tools"]
+    end
+    QE["Query engine<br/>where · uses · impact · trail<br/>outline · inspect · search"]
+    EE["Edit engine<br/>resolve → splice → validate → apply"]
+    subgraph STORE["Repository interface"]
+        LB["Ladybug — embedded, in-process<br/>graph + FTS + vector"]
+        QD["optional Qdrant client<br/>scale-out vectors"]
+    end
+    IDX["Indexer<br/>walk → hash → parse → extract → store"]
+    PP["Parser pool + Language packs"]
+    LSP["optional LSP resolution backend"]
+    EMB["Embedding provider client<br/>hosted · local · none"]
+    LOCAL["dockerized embedder (dev) / user endpoint"]
+    CLOUD["Cloudflare hosted (M5)"]
 
-   Embedding provider client (embeddings.md): hosted | local | none
-     local → dockerized embedder (dev) / user endpoint;  hosted → Cloudflare (M5)
+    IF --> TS
+    RT --> QE
+    WT --> EE
+    QE --> STORE
+    EE --> STORE
+    IDX --> STORE
+    IDX --> PP
+    LSP -. optional .-> PP
+    TS --> EMB
+    EMB --> LOCAL
+    EMB --> CLOUD
+    QE -. semantic rerank .-> EMB
 ```
 
 One Python process. Ladybug is embedded (in-process, like SQLite) — **not a

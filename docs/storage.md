@@ -77,6 +77,19 @@ CREATE REL TABLE IMPORTS(FROM File TO File);
 CREATE REL TABLE GOVERNS(FROM DesignNode TO Symbol);
 ```
 
+```mermaid
+flowchart LR
+    F["File<br/>path · lang · sha256"]
+    S["Symbol<br/>name_path · kind · byte ranges"]
+    R["Ref<br/>target_name · kind · resolved"]
+    D["DesignNode<br/>doc_path · section"]
+    F -->|DEFINES| S
+    R -->|USES| S
+    R -->|IN_SYMBOL| S
+    F -->|IMPORTS| F
+    D -->|GOVERNS| S
+```
+
 `impact` is a bounded BFS over `USES`/`IN_SYMBOL` reversed; `uses` is a direct
 traversal; `where` uses FTS + exact match. Unresolved refs are kept and surfaced
 with `resolved: false` (never silently dropped).

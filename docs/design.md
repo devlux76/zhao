@@ -38,15 +38,22 @@ Three explicit rejections:
 
 ## 3. The loop
 
-```
- navigate            address             edit                validate            gate
-┌──────────┐      ┌────────────┐      ┌────────────┐      ┌──────────────┐    ┌──────────┐
-│ outline  │ ───▶ │ name-path  │ ───▶ │ code       │ ───▶ │ re-parse     │───▶│ compile/ │
-│ inspect  │      │ or node    │      │ snippet at │      │ ERROR scan   │    │ test cmd │
-│ where    │      │ handle +   │      │ address    │      │ scope checks │    │ (config) │
-│ uses     │      │ revision   │      │ (batch)    │      │              │    │          │
-│ impact   │      └────────────┘      └────────────┘      └──────────────┘    └──────────┘
-└──────────┘        read side             write side            engine             engine
+```mermaid
+flowchart LR
+    N["Navigate<br/>outline · inspect<br/>where · uses · impact"]
+    A["Address<br/>name-path / handle<br/>+ revision"]
+    E["Edit<br/>code snippet at address<br/>(batch)"]
+    V["Validate<br/>re-parse · ERROR scan<br/>scope checks"]
+    G["Gate<br/>compile / test<br/>(configured)"]
+    N --> A --> E --> V --> G
+    V -. syntax rejected .-> E
+    G -. check failed .-> E
+    classDef read fill:#e8f0fe,stroke:#4285f4;
+    classDef write fill:#fce8e6,stroke:#ea4335;
+    classDef engine fill:#e6f4ea,stroke:#34a853;
+    class N,A read;
+    class E write;
+    class V,G engine;
 ```
 
 Navigate is retrieval-first (outline before body, zoom on demand). Address is
