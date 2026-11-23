@@ -157,6 +157,45 @@ def undo_last(j: Journal, repo, path: str) -> UndoResult:
     return UndoResult(ok=True, revision=pre_revision, error_code=None)
 
 
+def undo_batch(j: Journal, repo, batch_id: str) -> UndoResult:
+    """Restore every file of a rename batch, all-or-nothing (m3.md §3.3).
+
+    ALL entries must still be at their recorded post_revision — the gate runs
+    before ANY write, so a single external edit refuses the whole undo with
+    ``stale_revision`` and zero restoration. On success entries are restored
+    in reverse-id order, reindexed ONCE, and popped. ``revision`` is None for
+    a multi-file undo (there is no single revision to report).
+    """
+    rows = j.conn.execute(
+        "SELECT id, path, pre_image, pre_revision, post_revision "
+        "FROM undo_entries WHERE batch_id = ? ORDER BY id",
+        (batch_id,),
+    ).fetchall()
+    if not rows:
+        return UndoResult(ok=False, revision=None, error_code="unknown_target")
+
+    for _id, path, _pre, _pre_rev, post_rev in rows:
+        target = repo.root / path
+        if not target.is_file() or _sha(target.read_bytes()) != post_rev:
+            return UndoResult(ok=False, revision=None, error_code="stale_revision")
+
+    for _id, path, pre_image, _pre_rev, _post_rev in reversed(rows):
+        if isinstance(pre_image, str):
+            pre_image = pre_image.encode("utf-8")
+        atomic_write(repo.root / path, pre_image)
+
+    # Local import: write.py imports this module for journal writes; the cycle
+    # is only closed at call time. ONE reindex for the whole restored batch.
+    from glyphon.indexer import index_repo
+
+    index_repo(repo.root, repo.graph)
+    j.conn.executemany(
+        "DELETE FROM undo_entries WHERE id = ?", [(row[0],) for row in rows]
+    )
+    j.conn.commit()
+    return UndoResult(ok=True, revision=None, error_code=None)
+
+
 def peek_last(j: Journal, repo, path: str) -> UndoResult:
     """Read-only preview of ``undo_last`` (m2.md §3.4 undo apply=false).
 
