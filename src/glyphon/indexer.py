@@ -288,6 +288,26 @@ def _index_per_file(
                     enc_by_file[f][rid] = np
             for rel in missing:
                 g._ref_cache[rel] = (by_file[rel], enc_by_file[rel])
+        # Diff-only importer refresh: a skipped file's ref whose USES edge
+        # survived points into a file NOT written this run (written files'
+        # symbols were all detached), so its resolution is unchanged. Read each
+        # current target by single-PK lookup (ladybug `IN $list` is a costly
+        # scan even on the PK — probed) and pass them as ``current`` so
+        # refresh_resolution skips the redundant idempotent rewrites; only refs
+        # whose edge was detached (target file written/removed) are rewritten.
+        # Every ref is still re-resolved, so the final state is identical.
+        current: dict[str, dict] = {rel: {} for rel in affected_files}
+        for rel in affected_files:
+            for row in g._ref_cache[rel][0]:
+                rid = row[0]
+                tgt = _rows(
+                    g,
+                    "MATCH (r:Ref {id: $rid})-[:USES]->(s:Symbol) "
+                    "WHERE r.resolved = true RETURN s.id",
+                    {"rid": rid},
+                )
+                if tgt:
+                    current[rel][rid] = tgt[0][0]
         for rel in affected_files:
             rrows, enc = g._ref_cache[rel]
             pack = pack_for_path(rel)
@@ -296,7 +316,7 @@ def _index_per_file(
             _, _, imports = pack.extract(tree, source)
             refresh_resolution(
                 g, rel, imports, lambda file, ref: resolve_ref(g, file, ref),
-                ref_rows=rrows, enclosing=enc,
+                ref_rows=rrows, enclosing=enc, current=current[rel],
             )
 
     return IndexReport(indexed, skipped, removed, n_symbols, n_refs, unresolved)
