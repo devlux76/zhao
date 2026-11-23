@@ -29,8 +29,8 @@ collections within a version, no silent hosted/local divergence.
 
 ## 3. Development & testing default (D17)
 
-For development and testing we use the **dockerized embedder container** (TEI /
-vLLM / Model Runner serving EmbeddingGemma2) — even though a local
+For development and testing we use the **dockerized embedder container** (vLLM /
+Ollama / Model Runner serving EmbeddingGemma2) — even though a local
 EmbeddingGemma2 instance already exists. This tests the real containerized user
 path and avoids running up a hosted inference bill. The **Cloudflare hosted
 endpoint is built near the end (M5)**, not early ([roadmap.md](roadmap.md)).
@@ -73,7 +73,6 @@ provider layer is one HTTP client + per-backend setup helpers.
 |---|---|---|---|
 | Hosted subscription | Our Cloudflare endpoint | Catalog installs, zero setup | The blade; built M5 |
 | Docker Model Runner | `ai/embeddinggemma-2` (official Docker artifact) | Docker Desktop users | Needs Model Runner; not plain `docker run` |
-| TEI container | `ghcr.io/huggingface/text-embeddings-inference:cpu-1.9` | Light compose microservice | v1 confirmed (fp32); **v2 support unverified** |
 | vLLM container | `vllm/vllm-openai`, `serve google/embeddinggemma-2` | GPU owners | Heavier image; v2 confirmed, MRL control |
 | Ollama | Assisted install, `embeddinggemma-2` in library | Existing Ollama users | General-purpose runner |
 

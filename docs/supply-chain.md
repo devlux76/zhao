@@ -78,7 +78,7 @@ services:
   qdrant:         # scale-out vectors, only if needed
     image: qdrant/qdrant: pinned-digest
   embedder:       # dev/test default: dockerized EmbeddingGemma2 (embeddings.md)
-    image: <TEI or vLLM or Model Runner>: pinned-digest
+    image: <vLLM or Ollama or Model Runner>: pinned-digest
 ```
 
 Ladybug is embedded in the `glyphon` container — it is a library, not a

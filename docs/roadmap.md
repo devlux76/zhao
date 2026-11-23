@@ -62,9 +62,7 @@ negotiation + one-year sunset mechanics tested.
 2. **Task-run isolation:** git worktrees (requires git) vs copy-based (works
    anywhere) — lean worktrees with copy fallback.
 3. **Ladybug PyPI name:** `ladybug` vs `ladybugdb` — verify at implementation.
-4. **TEI EmbeddingGemma2 support:** v1 confirmed; v2 unverified — confirm before
-   recommending TEI for v2.
-5. **Pricing:** ~$10/seat is a placeholder; operator's call.
+4. **Pricing:** ~$10/seat is a placeholder; operator's call.
 
 ## 4. Related
 
