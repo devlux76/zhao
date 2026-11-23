@@ -40,7 +40,7 @@ greenfield, supply-chain-hardened.
 | [embeddings.md](docs/embeddings.md) | Fixed model contract, setup flow, hosting, stability policy |
 | [supply-chain.md](docs/supply-chain.md) | Nix build, pinning, dependency policy, packaging, distribution |
 | [evaluation.md](docs/evaluation.md) | Hypotheses, benchmarks, acceptance gates |
-| [roadmap.md](docs/roadmap.md) | Milestones M0–M5, risks, open decisions |
+| [roadmap.md](docs/roadmap.md) | Milestones M0–M6, risks, open decisions |
 
 ## Planned quickstart (M3)
 
