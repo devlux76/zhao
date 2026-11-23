@@ -306,7 +306,14 @@ def score_run(clone: Path, calls: list[dict], tasks: list[dict],
                 or c.get("is_error") or not (c.get("payload") or {}).get("applied")):
             continue
         t = task_by_id.get(c.get("task"))
-        if t and (args.get("path"), args.get("name_path")) != (
+        if t is None:
+            # Attribution is mandatory: an unstamped/unknown-stamped apply
+            # bypasses the exact-target check and, with the ancestor
+            # exclusion, could hide a wrong target (exit-review complaint 1).
+            wrong.append(f"call {idx}: successful apply with missing/unknown "
+                         f"task stamp {c.get('task')!r}")
+            continue
+        if (args.get("path"), args.get("name_path")) != (
                 t["target"]["file"], t["target"]["name_path"]):
             task_wrong[t["id"]] = True
             wrong.append(f"call {idx}: task {t['id']} applied to "

@@ -17,7 +17,7 @@ Performance numbers on the dev machine are characterization, not gates.
 | Design set | done | 11 docs, decisions on merits |
 | M0 thesis spike | done | B0 agent gate 20/20 (100%); `eval/b0/results.md` |
 | M1 read side | done | 175 tests; resolution 100%/100%; B4 green; B5 cold+queries pass, incremental documented deviation; `eval/b5/`, `eval/m1_resolution/` |
-| M2 write surface + MCP + dogfooding | exit review | M2.1+M2.2 done (238 tests); M2.3 dogfood PASS 12/12 (all gates); independent exit review in flight |
+| M2 write surface + MCP + dogfooding | **done** | 243 tests; dogfood 12/12 all gates; independent exit review APPROVE; merged to main |
 | M3 cross-file + full write engine | pending | |
 | M4 semantic layer | pending | |
 | M5 distribution + hosted blade | pending | |
@@ -69,6 +69,14 @@ Performance numbers on the dev machine are characterization, not gates.
   clients, and a blank-line whitespace artifact in splices. A scorer
   false-positive (method edits change the enclosing class's bytes) was fixed
   red→green with regression guards. Independent exit review in flight.
+- **M2 CLOSED — exit review APPROVE** (independent, all evidence reproduced:
+  243 tests, selftest, re-score byte-identical, cold index, log audit).
+  Review complaints reconciled before merge: mandatory task-stamp attribution
+  gate (red→green, two new guards), `mcp>=2.3,<3` pin, activation calls now
+  logged. One review sub-claim (journal layout) was empirically re-checked
+  and corrected on the bug. M3 queue: package-import resolution recall
+  (top — required before the rename gate), lock contention, splice
+  blank-line polish, journal hygiene, M1 carryovers.
 - **Halt lifted.** The Trailblazer subagent-grounding report closed as a
   misdiagnosis (verified in the server log): the grounding hook fires for
   child sessions too; early workers saw the honest "repo not watched"

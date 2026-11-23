@@ -80,7 +80,7 @@ async def _run(clone: Path, state: Path, tool: str, args: dict) -> tuple[bool, d
             if act_err:
                 raise RuntimeError(f"activate_repo refused: {json.dumps(act_payload)}")
             res = await session.call_tool(tool, args)
-            return _payload(res)
+            return _payload(res), act_payload
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -108,8 +108,9 @@ def main(argv: list[str] | None = None) -> int:
     state.mkdir(parents=True, exist_ok=True)
 
     exit_code = 0
+    act_payload = None
     try:
-        is_error, payload = asyncio.run(
+        (is_error, payload), act_payload = asyncio.run(
             asyncio.wait_for(_run(clone, state, args.tool, tool_args), TIMEOUT)
         )
         exit_code = 3 if is_error else 0
@@ -119,6 +120,20 @@ def main(argv: list[str] | None = None) -> int:
         exit_code = 4
         print(f"CONNECTION FAILURE: {type(exc).__name__}: {exc}", file=sys.stderr)
 
+    records = []
+    if act_payload is not None:
+        # Log the internal activation too (exit-review suggestion): direct
+        # evidence of the cold/warm index path in the run log.
+        act_record = {
+            "ts": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+            "tool": "activate_repo",
+            "args": {"path": str(clone)},
+            "is_error": False,
+            "payload": act_payload,
+        }
+        if args.task:
+            act_record["task"] = args.task
+        records.append(act_record)
     record = {
         "ts": datetime.datetime.now(datetime.timezone.utc).isoformat(),
         "tool": args.tool,
@@ -128,10 +143,12 @@ def main(argv: list[str] | None = None) -> int:
     }
     if args.task:
         record["task"] = args.task
+    records.append(record)
     log = Path(args.log)
     log.parent.mkdir(parents=True, exist_ok=True)
     with log.open("a", encoding="utf-8") as fh:
-        fh.write(json.dumps(record, ensure_ascii=False) + "\n")
+        for rec in records:
+            fh.write(json.dumps(rec, ensure_ascii=False) + "\n")
     print(json.dumps(payload, ensure_ascii=False))
     return exit_code
 

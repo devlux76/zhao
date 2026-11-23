@@ -14,7 +14,7 @@ dependencies = [
     "ladybug",
     "qdrant-client>=1.12",
     "platformdirs>=4",
-    "mcp>=1",
+    "mcp>=2.3,<3",
 ]
 
 [project.scripts]

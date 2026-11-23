@@ -206,7 +206,7 @@ dev = [
 requires-dist = [
     { name = "hypothesis", marker = "extra == 'dev'", specifier = ">=6" },
     { name = "ladybug" },
-    { name = "mcp", specifier = ">=1" },
+    { name = "mcp", specifier = ">=2.3,<3" },
     { name = "platformdirs", specifier = ">=4" },
     { name = "pytest", marker = "extra == 'dev'", specifier = ">=8" },
     { name = "qdrant-client", specifier = ">=1.12" },

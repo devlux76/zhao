@@ -154,6 +154,18 @@ def selftest(score_run) -> tuple[bool, list[str]]:
          [_apply_rec("st-01", "Calc/add", "return a - b")],
          {"apply_failure": True, "fidelity": False, "wrong_target": False, "navigation": True},
          {"st-01"}),
+        # Attribution (exit-review complaint 1): a successful apply with a
+        # missing or unknown task stamp bypasses the exact-target check;
+        # combined with the ancestor exclusion it could hide a wrong target.
+        # Any unstamped/unknown-stamped successful apply is a violation.
+        ("unstamped_apply", {"alpha.py": ST_CLASS}, ST_CLASS_TASKS, cls_method,
+         [_apply_rec(None, "Calc/add", "return a - b")],
+         {"apply_failure": True, "fidelity": True, "wrong_target": False, "navigation": True},
+         {"st-01"}),
+        ("unknown_stamp_apply", {"alpha.py": ST_CLASS}, ST_CLASS_TASKS, cls_method,
+         [_apply_rec("st-99", "Calc/add", "return a - b")],
+         {"apply_failure": True, "fidelity": True, "wrong_target": False, "navigation": True},
+         {"st-01"}),
     ]
     with tempfile.TemporaryDirectory(prefix="glyphon-dogfood-selftest-") as td:
         for name, files, tasks, final, calls, gates, completed in scenarios:
