@@ -4,6 +4,7 @@ Includes the I6 round-trip property (Hypothesis, derandomized, no database)
 checked against an independent live-tree oracle (m1.conftest.live_definitions).
 """
 
+import itertools
 import keyword
 
 from hypothesis import HealthCheck, given, settings
@@ -15,6 +16,9 @@ from glyphon.packs import get_pack
 from m1.conftest import live_definitions, rows
 
 RESERVED = set(keyword.kwlist) | {"match", "case", "type"}
+# Per-invocation suffix: Hypothesis replays/shrinks examples with the same
+# drawn values, so drawn ids alone cannot name fresh dirs on retry.
+_INVOCATION = itertools.count()
 IDENT = st.from_regex(r"[a-z][a-z0-9_]{0,7}", fullmatch=True).filter(
     lambda s: s not in RESERVED
 )
@@ -202,7 +206,7 @@ def module_source(draw):
     return ("\n".join(lines) + "\n").encode("utf-8")
 
 
-@given(source=module_source(), uid=st.integers(min_value=0, max_value=2**60))
+@given(source=module_source(), uid=st.uuids())
 @settings(
     derandomize=True,
     database=None,
@@ -212,10 +216,11 @@ def module_source(draw):
     suppress_health_check=[HealthCheck.function_scoped_fixture],
 )
 def test_i6_roundtrip_property(tmp_path, source, uid):
-    repo = tmp_path / f"rt-{uid}"
+    n = next(_INVOCATION)
+    repo = tmp_path / f"rt-{uid}-{n}"
     repo.mkdir()
     (repo / "m.py").write_bytes(source)
-    g = open_graph(tmp_path / f"rt-store-{uid}")
+    g = open_graph(tmp_path / f"rt-store-{uid}-{n}")
     init_schema(g)
     index_repo(repo, g)
 

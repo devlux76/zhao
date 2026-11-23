@@ -1,0 +1,242 @@
+"""Read API (m1.md §3.6): pure reads over an activated Repo.
+
+All file keys are repo-relative posix paths. ``impact`` is a layered BFS over
+USES reversed with IN_SYMBOL attribution (M0 semantics): module-level refs
+contribute "file:<path>", names dedup at their shortest hop, layers sorted,
+depth-bounded. ``search`` uses Ladybug's native FTS over Symbol.name_path.
+"""
+
+from dataclasses import dataclass
+from pathlib import Path
+
+from glyphon.graph import Graph, _rows, init_schema, open_graph
+from glyphon.indexer import stale_files
+from glyphon.packs import pack_for_path
+from glyphon.state import repo_store_dir
+
+
+@dataclass
+class Repo:
+    graph: Graph
+    root: Path
+
+
+def activate_repo(repo: Path, state_dir: Path | None = None) -> Repo:
+    """Open/create the repo's graph + schema. Does NOT index (m1.md §3.6)."""
+    repo = Path(repo)
+    store = repo_store_dir(repo, state_dir)
+    g = open_graph(store)
+    init_schema(g)
+    g.root = repo
+    return Repo(graph=g, root=repo)
+
+
+_SYMBOL_COLS = (
+    "s.id, s.file, s.name_path, s.kind, s.start_byte, s.end_byte, "
+    "s.body_start, s.body_end, s.sig_hash"
+)
+
+
+def _symbol_dict(row: list) -> dict:
+    return {
+        "id": row[0],
+        "file": row[1],
+        "name_path": row[2],
+        "kind": row[3],
+        "start_byte": row[4],
+        "end_byte": row[5],
+        "body_start": row[6],
+        "body_end": row[7],
+        "sig_hash": row[8],
+    }
+
+
+def status(repo: Repo) -> dict:
+    """{files, symbols, refs, unresolved, stale: [paths]}."""
+    g = repo.graph
+    return {
+        "files": _rows(g, "MATCH (f:File) RETURN count(f)")[0][0],
+        "symbols": _rows(g, "MATCH (s:Symbol) RETURN count(s)")[0][0],
+        "refs": _rows(g, "MATCH (r:Ref) RETURN count(r)")[0][0],
+        "unresolved": _rows(
+            g, "MATCH (r:Ref) WHERE r.resolved = false RETURN count(r)"
+        )[0][0],
+        "stale": stale_files(repo.root, g),
+    }
+
+
+def outline(repo: Repo, file: str) -> list[dict]:
+    """Symbols of one file, sorted by start_byte."""
+    rows = _rows(
+        repo.graph,
+        f"MATCH (s:Symbol) WHERE s.file = $f RETURN {_SYMBOL_COLS} ORDER BY s.start_byte",
+        {"f": file},
+    )
+    return [_symbol_dict(r) for r in rows]
+
+
+def inspect_symbol(repo: Repo, name_path: str, file: str | None = None) -> dict | None:
+    """Full record + sig_hash; None if absent; ValueError on ambiguity (I2)."""
+    if file is None:
+        rows = _rows(
+            repo.graph,
+            f"MATCH (s:Symbol) WHERE s.name_path = $n RETURN {_SYMBOL_COLS}",
+            {"n": name_path},
+        )
+    else:
+        rows = _rows(
+            repo.graph,
+            f"MATCH (s:Symbol) WHERE s.name_path = $n AND s.file = $f "
+            f"RETURN {_SYMBOL_COLS}",
+            {"n": name_path, "f": file},
+        )
+    if not rows:
+        return None
+    if len(rows) > 1:
+        candidates = ", ".join(sorted({r[1] for r in rows}))
+        raise ValueError(
+            f"ambiguous symbol {name_path!r}: candidates: {candidates}"
+        )
+    return _symbol_dict(rows[0])
+
+
+def _matching_symbols(repo: Repo, name: str) -> list[list]:
+    """Exact name_path OR last-segment match across files."""
+    return _rows(
+        repo.graph,
+        f"MATCH (s:Symbol) WHERE s.name_path = $n OR s.name_path ENDS WITH $suffix "
+        f"RETURN {_SYMBOL_COLS} ORDER BY s.file, s.start_byte",
+        {"n": name, "suffix": "/" + name},
+    )
+
+
+def where(repo: Repo, name: str) -> list[dict]:
+    """Exact name_path OR last-segment match across files."""
+    return [_symbol_dict(r) for r in _matching_symbols(repo, name)]
+
+
+def uses(repo: Repo, name_path: str) -> list[dict]:
+    """Resolved refs targeting the symbol: {file, in_symbol, start_byte, end_byte}."""
+    ids = [r[0] for r in _matching_symbols(repo, name_path)]
+    if not ids:
+        return []
+    rows = _rows(
+        repo.graph,
+        "MATCH (r:Ref)-[:USES]->(s:Symbol) WHERE s.id IN $ids "
+        "OPTIONAL MATCH (r)-[:IN_SYMBOL]->(enc:Symbol) "
+        "RETURN r.file, enc.name_path, r.start_byte, r.end_byte",
+        {"ids": ids},
+    )
+    hits = [
+        {"file": f, "in_symbol": enc, "start_byte": sb, "end_byte": eb}
+        for f, enc, sb, eb in rows
+    ]
+    return sorted(hits, key=lambda h: (h["file"], h["start_byte"]))
+
+
+def impact(repo: Repo, name_path: str, depth: int) -> list[list[str]]:
+    """Layered users-of-users BFS (m1.md §3.6, M0 semantics)."""
+    g = repo.graph
+    frontier = [
+        r[0]
+        for r in _rows(
+            g, "MATCH (s:Symbol) WHERE s.name_path = $n RETURN s.id", {"n": name_path}
+        )
+    ]
+    if not frontier:
+        return []
+    visited = {name_path}
+    layers: list[list[str]] = []
+    for _ in range(depth):
+        rows = _rows(
+            g,
+            "MATCH (r:Ref)-[:USES]->(s:Symbol) WHERE s.id IN $ids "
+            "OPTIONAL MATCH (r)-[:IN_SYMBOL]->(enc:Symbol) "
+            "RETURN r.file, enc.name_path",
+            {"ids": frontier},
+        )
+        users = {enc if enc is not None else f"file:{f}" for f, enc in rows}
+        fresh = sorted(users - visited)
+        if not fresh:
+            break
+        layers.append(fresh)
+        visited.update(fresh)
+        names = [u for u in fresh if not u.startswith("file:")]
+        if not names:
+            break
+        frontier = [
+            r[0]
+            for r in _rows(
+                g,
+                "MATCH (s:Symbol) WHERE s.name_path IN $names RETURN s.id",
+                {"names": names},
+            )
+        ]
+        if not frontier:
+            break
+    return layers
+
+
+def search(repo: Repo, query: str) -> list[dict]:
+    """FTS over Symbol.name_path, ranked (Ladybug QUERY_FTS_INDEX).
+
+    Tokens are prefix-matched (probed: 'help' alone does not match 'helper',
+    'help*' does), so identifier prefixes rank naturally.
+    """
+    tokens = query.split()
+    if not tokens:
+        return []
+    q = " ".join(t if t.endswith("*") else t + "*" for t in tokens)
+    rows = _rows(
+        repo.graph,
+        "CALL QUERY_FTS_INDEX('Symbol', 'symbol_fts', $q, top := 20) RETURN *",
+        {"q": q},
+    )
+    hits = []
+    for node, score in rows:
+        rec = {k: v for k, v in node.items() if not k.startswith("_")}
+        rec["score"] = score
+        hits.append(rec)
+    return sorted(hits, key=lambda h: -h["score"])
+
+
+def diagnostics(repo: Repo, file: str) -> dict:
+    """{parse_errors: [ranges via live reparse], unresolved: [ref records]}."""
+    parse_errors: list[dict] = []
+    pack = pack_for_path(file)
+    p = repo.root / file
+    if pack is not None and p.is_file():
+        tree = pack.parse(p.read_bytes())
+
+        def scan(node) -> None:
+            if node.type == "ERROR" or node.is_missing:
+                parse_errors.append(
+                    {
+                        "start_byte": node.start_byte,
+                        "end_byte": node.end_byte,
+                        "type": node.type,
+                    }
+                )
+            for ch in node.children:
+                scan(ch)
+
+        scan(tree.root_node)
+    rows = _rows(
+        repo.graph,
+        "MATCH (r:Ref) WHERE r.file = $f AND r.resolved = false "
+        "OPTIONAL MATCH (r)-[:IN_SYMBOL]->(enc:Symbol) "
+        "RETURN r.target_name, r.kind, r.start_byte, r.end_byte, enc.name_path",
+        {"f": file},
+    )
+    unresolved = [
+        {
+            "file": file,
+            "target_name": tn,
+            "kind": kind,
+            "start_byte": sb,
+            "end_byte": eb,
+            "in_symbol": enc,
+        }
+        for tn, kind, sb, eb, enc in rows
+    ]
+    return {"parse_errors": parse_errors, "unresolved": unresolved}
