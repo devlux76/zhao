@@ -284,3 +284,108 @@ def tsproj(tmp_path):
     root = tmp_path / "tsproj"
     _write_proj(root, TS_FIXTURE_SOURCES)
     return root
+
+
+# --- M1.3 B4: independent live-tree oracle for TypeScript -------------------
+# Same independence contract as live_definitions above: direct tree-sitter
+# parse, NO glyphon M1 imports. Semantics transcribed from m1.2.md §3:
+# export wrappers included in the outer range; arrow/function-expression
+# symbols named by their variable_declarator (bare declarator = outer range
+# when not exported); arrow expression bodies ARE the body; interface body =
+# member block; type body = the type expression.
+
+import tree_sitter_typescript  # noqa: E402  (B4 oracle; keeps M1.1 section import-light)
+
+_TS_ORACLE_PARSER = Parser(Language(tree_sitter_typescript.language_typescript()))
+
+_TS_ORACLE_DECLS = (
+    "function_declaration",
+    "class_declaration",
+    "interface_declaration",
+    "type_alias_declaration",
+    "method_definition",
+)
+_TS_ORACLE_LEX = ("lexical_declaration", "variable_declaration")
+_TS_ORACLE_FUNC_VALUES = ("arrow_function", "function_expression")
+
+
+def live_ts_definitions(source: bytes) -> dict:
+    """Reparse TS source; name_path -> sorted (start, end, body_start, body_end).
+
+    Lists allow duplicate name_paths (two `export function twin` defs).
+    """
+    tree = _TS_ORACLE_PARSER.parse(source)
+    out: dict = {}
+
+    def record(name_node, body_node, outer, scopes) -> list | None:
+        if name_node is None or body_node is None:
+            return None
+        name = name_node.text.decode("utf-8")
+        path = "/".join(scopes + [name])
+        out.setdefault(path, []).append(
+            (outer.start_byte, outer.end_byte, body_node.start_byte, body_node.end_byte)
+        )
+        return scopes + [name]
+
+    def decl_parts(node):
+        t = node.type
+        if t == "function_declaration":
+            return node.child_by_field_name("name"), node.child_by_field_name("body"), "function"
+        if t == "class_declaration":
+            return node.child_by_field_name("name"), node.child_by_field_name("body"), "class"
+        if t == "method_definition":
+            return node.child_by_field_name("name"), node.child_by_field_name("body"), "method"
+        if t == "interface_declaration":
+            return node.child_by_field_name("name"), node.child_by_field_name("body"), "interface"
+        if t == "type_alias_declaration":
+            return node.child_by_field_name("name"), node.child_by_field_name("value"), "type"
+        return None, None, ""
+
+    def declarator(node, outer, scopes):
+        name_node = node.child_by_field_name("name")
+        value = node.child_by_field_name("value")
+        if (
+            name_node is not None
+            and value is not None
+            and value.type in _TS_ORACLE_FUNC_VALUES
+        ):
+            body = value.child_by_field_name("body")
+            new_scopes = record(name_node, body, outer, scopes)
+            if new_scopes is not None:
+                for ch in value.children:
+                    visit(ch, new_scopes)
+                return
+        for ch in node.children:
+            visit(ch, scopes)
+
+    def visit(node, scopes):
+        t = node.type
+        if t == "export_statement":
+            decl = node.child_by_field_name("declaration")
+            if decl is not None and decl.type in _TS_ORACLE_DECLS:
+                name_node, body_node, _kind = decl_parts(decl)
+                new_scopes = record(name_node, body_node, node, scopes)
+                for ch in decl.children:
+                    visit(ch, new_scopes if new_scopes is not None else scopes)
+            elif decl is not None and decl.type in _TS_ORACLE_LEX:
+                for ch in decl.children:
+                    if ch.type == "variable_declarator":
+                        declarator(ch, node, scopes)
+            else:
+                for ch in node.children:
+                    visit(ch, scopes)
+            return
+        if t in _TS_ORACLE_DECLS:
+            name_node, body_node, _kind = decl_parts(node)
+            new_scopes = record(name_node, body_node, node, scopes)
+            for ch in node.children:
+                visit(ch, new_scopes if new_scopes is not None else scopes)
+            return
+        if t == "variable_declarator":
+            declarator(node, node, scopes)
+            return
+        for ch in node.children:
+            visit(ch, scopes)
+
+    visit(tree.root_node, [])
+    return {path: sorted(ranges) for path, ranges in out.items()}

@@ -13,7 +13,6 @@ receives/stores (see packs/__init__.py); a hash-verified disk read via
 """
 
 import hashlib
-import posixpath
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -26,8 +25,6 @@ from glyphon.packs import (
     ExtractedRef,
     ExtractedSymbol,
     cached_source,
-    get_pack,
-    parse_source,
 )
 
 _ID_MASK = 0x7FFF_FFFF_FFFF_FFFF
@@ -114,65 +111,6 @@ def _source_for(g: Graph, file: str, digest: str) -> bytes | None:
             if hashlib.sha256(data).hexdigest() == digest:
                 return data
     return None
-
-
-def _module_to_file(g: Graph, file: str, module: str) -> str | None:
-    """Map dotted module to a repo file present in the graph (m1.md §3.5).
-
-    a.b -> a/b.py or a/b/__init__.py, repo-root first then the importing
-    file's directory. Relative modules (leading dots) never map in M1.1.
-    """
-    if not module or module.startswith("."):
-        return None
-    rel = module.replace(".", "/")
-    candidates = [rel + ".py", rel + "/__init__.py"]
-    file_dir = posixpath.dirname(file)
-    if file_dir:
-        candidates += [file_dir + "/" + rel + ".py", file_dir + "/" + rel + "/__init__.py"]
-    for cand in candidates:
-        if _rows(g, "MATCH (f:File {path: $p}) RETURN f.path", {"p": cand}):
-            return cand
-    return None
-
-
-def _ts_module_to_file(g: Graph, file: str, module: str) -> str | None:
-    """Map a TS module specifier to a walk-present repo file (m1.2.md §4).
-
-    Relative (./x, ../x): resolve against the importing file's dir, then try
-    x.ts, x.tsx, x/index.ts, x/index.tsx. Bare (pkg/sub): repo-root ONLY —
-    node_modules is out of scope and never guessed. First present file wins.
-    """
-    if not module:
-        return None
-    if module.startswith("./") or module.startswith("../") or module in (".", ".."):
-        base = posixpath.dirname(file)
-        target = posixpath.normpath(posixpath.join(base, module))
-        candidates = [target + ".ts", target + ".tsx", target + "/index.ts", target + "/index.tsx"]
-    else:
-        candidates = [module + ".ts", module + ".tsx", module + "/index.ts", module + "/index.tsx"]
-    for cand in candidates:
-        if _rows(g, "MATCH (f:File {path: $p}) RETURN f.path", {"p": cand}):
-            return cand
-    return None
-
-
-def _module_mapper(g: Graph, path: str):
-    """Pick the module->file mapper for a stored file's language."""
-    lang_rows = _rows(g, "MATCH (f:File {path: $p}) RETURN f.lang", {"p": path})
-    lang = lang_rows[0][0] if lang_rows else None
-    return _ts_module_to_file if lang == "typescript" else _module_to_file
-
-
-def _imports_edges(g: Graph, path: str, imports: list[ExtractedImport]) -> None:
-    mapper = _module_mapper(g, path)
-    for imp in imports:
-        target = mapper(g, path, imp.module)
-        if target is not None:
-            g.conn.execute(
-                "MATCH (a:File {path: $p}), (b:File {path: $t}) "
-                "MERGE (a)-[:IMPORTS]->(b)",
-                {"p": path, "t": target},
-            )
 
 
 def replace_file(
@@ -275,7 +213,7 @@ def replace_file(
                     "MERGE (r)-[:USES]->(s)",
                     {"rid": rid, "sid": target},
                 )
-        _imports_edges(g, path, imports)
+        _resolve._imports_edges(g, path, imports)
         conn.execute("COMMIT")
     except Exception:
         # Ladybug auto-aborts on statement failure; a bare ROLLBACK then
@@ -313,132 +251,6 @@ def remove_file(g: Graph, path: str) -> None:
         except Exception:
             pass
         raise
-
-
-def resolve_ref(g: Graph, file: str, ref: ExtractedRef) -> int | None:
-    """Conservative resolution per m1.md §3.5; symbol id or None.
-
-    Rule 0 (local-binding shadow) needs the file's AST: source bytes are
-    recovered via the parse cache keyed by the stored File.sha256 (disk
-    fallback, hash-verified). Without source the answer is conservatively
-    None — precision first, zero false positives.
-    """
-    if ref.kind != "call":
-        return None
-    t = ref.target_name
-    if not t or "." in t:
-        return None
-    frows = _rows(
-        g, "MATCH (f:File {path: $p}) RETURN f.lang, f.sha256", {"p": file}
-    )
-    if not frows:
-        return None
-    lang, digest = frows[0]
-    source = _source_for(g, file, digest)
-    if source is None:
-        return None
-    try:
-        pack = get_pack(lang)
-    except KeyError:
-        return None
-    if lang == "python":
-        from glyphon.packs.python import analyze_bindings, analyze_imports
-    elif lang == "typescript":
-        from glyphon.packs.typescript import analyze_bindings, analyze_imports
-    else:
-        return None  # other languages unresolved at M1.2
-
-    tree = parse_source(pack, file, source)
-    bindings = analyze_bindings(tree)
-    import_sites = analyze_imports(tree)
-    # m1.2.md §5b.3: rule-1 conflict and rule-2 lookup see only imports
-    # VISIBLE in the ref's scope chain (module-level + enclosing functions).
-    imports = _visible_imports(bindings, import_sites, ref)
-    # Rule 0a: any enclosing function scope binds t -> scope-uncertain. A
-    # function-local wildcard import binds unknown names (m1.2.md §5b.1).
-    for scope in bindings.functions:
-        if scope.start_byte <= ref.start_byte < scope.end_byte:
-            if t in scope.names or scope.has_star:
-                return None
-    # Rule 0b: class-body shadow — a ref directly in a class body whose
-    # innermost enclosing symbol IS that class (m1.md §3.5). Class scope
-    # does not leak into methods (in_symbol would be "C/m", not "C").
-    if ref.in_symbol is not None:
-        for cs in bindings.classes:
-            if (
-                cs.start_byte <= ref.start_byte < cs.end_byte
-                and ref.in_symbol == cs.name_path
-                and t in cs.names
-            ):
-                return None
-    # Rule 0c: module-level rebinding uncertainty (imports are NOT bindings).
-    if bindings.module_other.get(t, 0) > 0 or bindings.module_defs.get(t, 0) > 1:
-        return None
-    # Rule 1: same-file, scope-aware. A candidate's scope path (name_path
-    # minus last segment) must be a segment-prefix of the ref's enclosing
-    # scope path (both module-level = empty prefix). A method C/helper must
-    # not preempt a module-level call's from-import resolution.
-    syms = _rows(
-        g, "MATCH (s:Symbol) WHERE s.file = $f RETURN s.id, s.name_path", {"f": file}
-    )
-    ref_scope = ref.in_symbol.rsplit("/", 1)[0] if ref.in_symbol and "/" in ref.in_symbol else ""
-    ref_segs = ref_scope.split("/") if ref_scope else []
-    eligible: list[int] = []
-    for sid, np in syms:
-        if np != t and np.rsplit("/", 1)[-1] != t:
-            continue
-        cand_scope = np.rsplit("/", 1)[0] if "/" in np else ""
-        cand_segs = cand_scope.split("/") if cand_scope else []
-        if len(cand_segs) <= len(ref_segs) and ref_segs[: len(cand_segs)] == cand_segs:
-            eligible.append(sid)
-    if len(eligible) == 1:
-        # A visible from-import binding t rebinds the name: def + import (or
-        # try/except ImportError fallbacks) are ambiguous -> unresolved. A
-        # wildcard import (names ["*"]) rebinds ANY name (m1.2.md §5b.1).
-        if any(t in imp.names or "*" in imp.names for imp in imports):
-            return None
-        return eligible[0]
-    if len(eligible) > 1:
-        return None
-    # Rule 2: from-imports map BOUND names -> ORIGINAL source_names; look
-    # the original name up in the module's repo file; unique symbol wins.
-    mapper = _ts_module_to_file if lang == "typescript" else _module_to_file
-    found: set[int] = set()
-    for imp in imports:
-        if t not in imp.names:
-            continue
-        idx = imp.names.index(t)
-        source_name = imp.source_names[idx] if idx < len(imp.source_names) else t
-        target = mapper(g, file, imp.module)
-        if target is None:
-            continue
-        for (sid,) in _rows(
-            g,
-            "MATCH (s:Symbol) WHERE s.file = $f AND s.name_path = $n RETURN s.id",
-            {"f": target, "n": source_name},
-        ):
-            found.add(sid)
-    return next(iter(found)) if len(found) == 1 else None
-
-
-def _visible_imports(bindings, import_sites, ref: ExtractedRef) -> list[ExtractedImport]:
-    """Imports visible in the ref's scope chain (m1.2.md §5b.3).
-
-    A module-level import (no enclosing function scope) is visible everywhere.
-    A function-local import is visible only to refs inside that same function
-    scope (or nested within it) — a local import in sibling function g must
-    not block or feed resolution of a call in f.
-    """
-    visible: list[ExtractedImport] = []
-    for sb, _eb, imp in import_sites:
-        enc = None
-        for sc in bindings.functions:
-            if sc.start_byte <= sb < sc.end_byte:
-                if enc is None or sc.start_byte > enc.start_byte:
-                    enc = sc  # innermost enclosing function scope
-        if enc is None or (enc.start_byte <= ref.start_byte < enc.end_byte):
-            visible.append(imp)
-    return visible
 
 
 def set_resolved(g: Graph, ref_id: int, symbol_id: int | None) -> None:
@@ -490,7 +302,7 @@ def refresh_resolution(
             ref = ExtractedRef(tn, kind, sb, eb, enclosing.get(rid))
             set_resolved(g, rid, resolve(path, ref))
         conn.execute("MATCH (f:File {path: $p})-[e:IMPORTS]->() DELETE e", {"p": path})
-        _imports_edges(g, path, imports)
+        _resolve._imports_edges(g, path, imports)
         conn.execute("COMMIT")
     except Exception:
         try:
@@ -498,3 +310,31 @@ def refresh_resolution(
         except Exception:
             pass
         raise
+
+
+# --- resolution machinery re-exports (moved to glyphon.resolve) --------------
+# graph.py outgrew the 500-line hook limit; the resolution machinery now lives
+# in glyphon.resolve, but tests/eval import these names from glyphon.graph.
+# Only the module object is imported here and attributes resolve lazily
+# (PEP 562), so the graph <-> resolve cycle is safe in either import order.
+from glyphon import resolve as _resolve  # noqa: E402
+
+_RESOLVE_EXPORTS = frozenset(
+    {
+        "_module_to_file",
+        "_ts_module_to_file",
+        "_module_mapper",
+        "_imports_edges",
+        "_ANALYSIS_CACHE_MAX",
+        "_ANALYSIS_CACHE",
+        "_analysis_for",
+        "resolve_ref",
+        "_visible_imports",
+    }
+)
+
+
+def __getattr__(name: str):
+    if name in _RESOLVE_EXPORTS:
+        return getattr(_resolve, name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

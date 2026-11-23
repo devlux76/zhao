@@ -1,0 +1,122 @@
+{
+  "python": {
+    "root": "corpus/py",
+    "refs": [
+      {"file": "core.py", "target_name": "alpha", "in_symbol": "beta", "expected": {"file": "core.py", "name_path": "alpha"}, "pattern": "same-file"},
+      {"file": "core.py", "target_name": "start", "in_symbol": "Engine/run", "expected": {"file": "core.py", "name_path": "Engine/start"}, "pattern": "method-in-own-class"},
+      {"file": "core.py", "target_name": "stop", "in_symbol": "Engine/run", "expected": {"file": "core.py", "name_path": "Engine/stop"}, "pattern": "method-in-own-class"},
+      {"file": "core.py", "target_name": "alpha", "in_symbol": "outer/inner", "expected": {"file": "core.py", "name_path": "alpha"}, "pattern": "nested-scope-call"},
+      {"file": "core.py", "target_name": "inner", "in_symbol": "outer", "expected": null, "pattern": "parent-to-nested (rule-0a: outer binds inner; rule-1 scope-ineligible)"},
+
+      {"file": "util.py", "target_name": "u1", "in_symbol": "u2", "expected": {"file": "util.py", "name_path": "u1"}, "pattern": "same-file"},
+      {"file": "util.py", "target_name": "u1", "in_symbol": "u3", "expected": {"file": "util.py", "name_path": "u1"}, "pattern": "same-file"},
+      {"file": "util.py", "target_name": "u2", "in_symbol": "u4", "expected": {"file": "util.py", "name_path": "u2"}, "pattern": "same-file (diamond)"},
+      {"file": "util.py", "target_name": "u3", "in_symbol": "u4", "expected": {"file": "util.py", "name_path": "u3"}, "pattern": "same-file (diamond)"},
+      {"file": "util.py", "target_name": "u4", "in_symbol": "u5", "expected": {"file": "util.py", "name_path": "u4"}, "pattern": "same-file (chain)"},
+      {"file": "util.py", "target_name": "u5", "in_symbol": "u6", "expected": {"file": "util.py", "name_path": "u5"}, "pattern": "same-file (chain)"},
+      {"file": "util.py", "target_name": "u1", "in_symbol": "u6", "expected": {"file": "util.py", "name_path": "u1"}, "pattern": "same-file (second call)"},
+
+      {"file": "chain.py", "target_name": "c1", "in_symbol": "c0", "expected": {"file": "chain.py", "name_path": "c1"}, "pattern": "same-file (chain)"},
+      {"file": "chain.py", "target_name": "c2", "in_symbol": "c1", "expected": {"file": "chain.py", "name_path": "c2"}, "pattern": "same-file (chain)"},
+      {"file": "chain.py", "target_name": "c3", "in_symbol": "c2", "expected": {"file": "chain.py", "name_path": "c3"}, "pattern": "same-file (chain)"},
+      {"file": "chain.py", "target_name": "c4", "in_symbol": "c3", "expected": {"file": "chain.py", "name_path": "c4"}, "pattern": "same-file (chain)"},
+      {"file": "chain.py", "target_name": "c5", "in_symbol": "c4", "expected": {"file": "chain.py", "name_path": "c5"}, "pattern": "same-file (chain)"},
+      {"file": "chain.py", "target_name": "c6", "in_symbol": "c5", "expected": {"file": "chain.py", "name_path": "c6"}, "pattern": "same-file (chain)"},
+      {"file": "chain.py", "target_name": "c7", "in_symbol": "c6", "expected": {"file": "chain.py", "name_path": "c7"}, "pattern": "same-file (chain)"},
+      {"file": "chain.py", "target_name": "c0", "in_symbol": "c7", "expected": {"file": "chain.py", "name_path": "c0"}, "pattern": "same-file (cycle)"},
+
+      {"file": "app.py", "target_name": "alpha", "in_symbol": "use_alpha", "expected": {"file": "core.py", "name_path": "alpha"}, "pattern": "cross-file from-import"},
+      {"file": "app.py", "target_name": "b2", "in_symbol": "use_beta", "expected": {"file": "core.py", "name_path": "beta"}, "pattern": "aliased import (bound name -> original)"},
+      {"file": "app.py", "target_name": "gamma", "in_symbol": "use_gamma", "expected": {"file": "core.py", "name_path": "gamma"}, "pattern": "cross-file from-import"},
+      {"file": "app.py", "target_name": "delta", "in_symbol": "use_delta", "expected": {"file": "core.py", "name_path": "delta"}, "pattern": "cross-file from-import"},
+      {"file": "app.py", "target_name": "epsilon", "in_symbol": "use_epsilon", "expected": {"file": "core.py", "name_path": "epsilon"}, "pattern": "cross-file from-import"},
+      {"file": "app.py", "target_name": "u1", "in_symbol": "use_u1", "expected": {"file": "util.py", "name_path": "u1"}, "pattern": "cross-file from-import"},
+      {"file": "app.py", "target_name": "u2", "in_symbol": "use_u2", "expected": {"file": "util.py", "name_path": "u2"}, "pattern": "cross-file from-import"},
+      {"file": "app.py", "target_name": "u3", "in_symbol": "use_u3", "expected": {"file": "util.py", "name_path": "u3"}, "pattern": "cross-file from-import"},
+      {"file": "app.py", "target_name": "u4", "in_symbol": "use_u4", "expected": {"file": "util.py", "name_path": "u4"}, "pattern": "cross-file from-import"},
+      {"file": "app.py", "target_name": "u5", "in_symbol": "use_u5", "expected": {"file": "util.py", "name_path": "u5"}, "pattern": "cross-file from-import"},
+      {"file": "app.py", "target_name": "packaged", "in_symbol": "use_pkg", "expected": {"file": "pkg/__init__.py", "name_path": "packaged"}, "pattern": "package __init__"},
+      {"file": "app.py", "target_name": "leaf", "in_symbol": "use_leaf", "expected": {"file": "pkg/sub.py", "name_path": "leaf"}, "pattern": "subpackage module"},
+
+      {"file": "pkg/__init__.py", "target_name": "_prep", "in_symbol": "packaged", "expected": {"file": "pkg/__init__.py", "name_path": "_prep"}, "pattern": "same-file in __init__"},
+      {"file": "pkg/sub.py", "target_name": "leaf", "in_symbol": "leaf2", "expected": {"file": "pkg/sub.py", "name_path": "leaf"}, "pattern": "same-file"},
+
+      {"file": "nested.py", "target_name": "base", "in_symbol": "top/mid_a", "expected": {"file": "nested.py", "name_path": "base"}, "pattern": "nested-scope-call"},
+      {"file": "nested.py", "target_name": "mid_a", "in_symbol": "top/mid_b", "expected": null, "pattern": "sibling-nested (rule-0a: parent scope top binds mid_a)"},
+      {"file": "nested.py", "target_name": "mid_b", "in_symbol": "top", "expected": null, "pattern": "parent-to-nested (rule-0a: top binds mid_b)"},
+      {"file": "nested.py", "target_name": "base", "in_symbol": "shadow_param", "expected": null, "pattern": "param shadow"},
+      {"file": "nested.py", "target_name": "base", "in_symbol": "shadow_assign", "expected": null, "pattern": "assignment shadow"},
+
+      {"file": "methods.py", "target_name": "lid_open", "in_symbol": "Box/toggle", "expected": {"file": "methods.py", "name_path": "Box/lid_open"}, "pattern": "method-in-own-class"},
+      {"file": "methods.py", "target_name": "lid_close", "in_symbol": "Box/toggle", "expected": {"file": "methods.py", "name_path": "Box/lid_close"}, "pattern": "method-in-own-class"},
+      {"file": "methods.py", "target_name": "tick", "in_symbol": "Counter/inc", "expected": {"file": "methods.py", "name_path": "tick"}, "pattern": "method-to-module"},
+
+      {"file": "wide.py", "target_name": "boot", "in_symbol": "Service/run", "expected": {"file": "wide.py", "name_path": "Service/boot"}, "pattern": "method-in-own-class"},
+      {"file": "wide.py", "target_name": "halt", "in_symbol": "Service/run", "expected": {"file": "wide.py", "name_path": "Service/halt"}, "pattern": "method-in-own-class"},
+      {"file": "wide.py", "target_name": "ping", "in_symbol": "Service/run", "expected": {"file": "wide.py", "name_path": "Service/ping"}, "pattern": "method-in-own-class"},
+      {"file": "wide.py", "target_name": "Service", "in_symbol": "make", "expected": {"file": "wide.py", "name_path": "Service"}, "pattern": "class-constructor call"},
+
+      {"file": "aliased.py", "target_name": "quattro", "in_symbol": "use_alias", "expected": {"file": "util.py", "name_path": "u4"}, "pattern": "aliased import (bound name -> original)"},
+      {"file": "aliased.py", "target_name": "u6", "in_symbol": "use_plain", "expected": {"file": "util.py", "name_path": "u6"}, "pattern": "cross-file from-import"},
+      {"file": "aliased.py", "target_name": "u4", "in_symbol": "use_original", "expected": null, "pattern": "alias original name must not resolve"},
+
+      {"file": "ambiguous.py", "target_name": "twin", "in_symbol": "caller", "expected": null, "pattern": "duplicate module defs"},
+      {"file": "ambiguous.py", "target_name": "solo", "in_symbol": "uses_solo", "expected": null, "pattern": "module rebinding (def + assignment)"},
+
+      {"file": "dynamic.py", "target_name": "obj.method", "in_symbol": "attr_call", "expected": null, "pattern": "attribute_call never resolved"},
+      {"file": "dynamic.py", "target_name": "getattr", "in_symbol": "builtin_call", "expected": null, "pattern": "no static candidate (builtin)"},
+      {"file": "dynamic.py", "target_name": "alpha", "in_symbol": "star_call", "expected": null, "pattern": "module-level star import"},
+      {"file": "dynamic.py", "target_name": "beta", "in_symbol": "local_star", "expected": null, "pattern": "function-local star import"},
+      {"file": "dynamic.py", "target_name": "os.getcwd", "in_symbol": "plain_import_call", "expected": null, "pattern": "attribute_call never resolved"},
+
+      {"file": "rel.py", "target_name": "alpha", "in_symbol": "use_rel", "expected": null, "pattern": "relative import unresolved in M1"},
+      {"file": "app2.py", "target_name": "alpha", "in_symbol": "use_reexport", "expected": null, "pattern": "re-export through __init__ is not a symbol"}
+    ]
+  },
+  "typescript": {
+    "root": "corpus/ts",
+    "refs": [
+      {"file": "util.ts", "target_name": "helper", "in_symbol": "double", "expected": {"file": "util.ts", "name_path": "helper"}, "pattern": "same-file"},
+      {"file": "util.ts", "target_name": "helper", "in_symbol": "triple", "expected": {"file": "util.ts", "name_path": "helper"}, "pattern": "same-file"},
+      {"file": "util.ts", "target_name": "double", "in_symbol": "triple", "expected": {"file": "util.ts", "name_path": "double"}, "pattern": "same-file"},
+      {"file": "util.ts", "target_name": "double", "in_symbol": "quad", "expected": {"file": "util.ts", "name_path": "double"}, "pattern": "same-file"},
+      {"file": "util.ts", "target_name": "helper", "in_symbol": "quad", "expected": {"file": "util.ts", "name_path": "helper"}, "pattern": "same-file"},
+      {"file": "util.ts", "target_name": "helper", "in_symbol": "Calc/run", "expected": {"file": "util.ts", "name_path": "helper"}, "pattern": "method-to-module"},
+      {"file": "util.ts", "target_name": "double", "in_symbol": "Calc/twice", "expected": {"file": "util.ts", "name_path": "double"}, "pattern": "method-to-module"},
+
+      {"file": "app.ts", "target_name": "helper", "in_symbol": "main", "expected": {"file": "util.ts", "name_path": "helper"}, "pattern": "relative import"},
+      {"file": "app.ts", "target_name": "double", "in_symbol": "run", "expected": {"file": "util.ts", "name_path": "double"}, "pattern": "arrow body -> relative import"},
+      {"file": "app.ts", "target_name": "main", "in_symbol": "chain", "expected": {"file": "app.ts", "name_path": "main"}, "pattern": "same-file"},
+      {"file": "app.ts", "target_name": "run", "in_symbol": "viaArrow", "expected": null, "pattern": "const-bound arrow (module rebinding uncertainty, m1.md rule 0c)"},
+
+      {"file": "lib/index.ts", "target_name": "fromIndex", "in_symbol": "idx2", "expected": {"file": "lib/index.ts", "name_path": "fromIndex"}, "pattern": "same-file in index"},
+      {"file": "lib/other.ts", "target_name": "fromIndex", "in_symbol": "other", "expected": {"file": "lib/index.ts", "name_path": "fromIndex"}, "pattern": "explicit ./index import"},
+      {"file": "uses_index.ts", "target_name": "fromIndex", "in_symbol": "go", "expected": {"file": "lib/index.ts", "name_path": "fromIndex"}, "pattern": "directory -> index file"},
+
+      {"file": "arrows.ts", "target_name": "helper", "in_symbol": "a", "expected": {"file": "util.ts", "name_path": "helper"}, "pattern": "arrow body -> relative import"},
+      {"file": "arrows.ts", "target_name": "helper", "in_symbol": "b", "expected": {"file": "util.ts", "name_path": "helper"}, "pattern": "arrow body -> relative import"},
+      {"file": "arrows.ts", "target_name": "helper", "in_symbol": "local", "expected": {"file": "util.ts", "name_path": "helper"}, "pattern": "non-exported arrow body"},
+      {"file": "arrows.ts", "target_name": "local", "in_symbol": "callsLocal", "expected": null, "pattern": "const-bound arrow (module rebinding uncertainty)"},
+
+      {"file": "shapes.ts", "target_name": "compute", "in_symbol": "Impl/area", "expected": {"file": "shapes.ts", "name_path": "compute"}, "pattern": "method-to-module"},
+      {"file": "shapes.ts", "target_name": "compute", "in_symbol": "Impl/side", "expected": {"file": "shapes.ts", "name_path": "compute"}, "pattern": "method-to-module"},
+
+      {"file": "nested.ts", "target_name": "base", "in_symbol": "outer/midA", "expected": {"file": "nested.ts", "name_path": "base"}, "pattern": "nested-scope-call"},
+      {"file": "nested.ts", "target_name": "midA", "in_symbol": "outer/midB", "expected": null, "pattern": "sibling-nested (rule-0a: outer binds midA)"},
+      {"file": "nested.ts", "target_name": "base", "in_symbol": "outer/deep", "expected": {"file": "nested.ts", "name_path": "base"}, "pattern": "nested-scope-call"},
+      {"file": "nested.ts", "target_name": "midB", "in_symbol": "outer", "expected": null, "pattern": "parent-to-nested (rule-0a: outer binds midB)"},
+
+      {"file": "alias_ts.ts", "target_name": "h", "in_symbol": "useH", "expected": {"file": "util.ts", "name_path": "helper"}, "pattern": "aliased import (bound name -> original)"},
+      {"file": "alias_ts.ts", "target_name": "helper", "in_symbol": "useOrig", "expected": null, "pattern": "alias original name must not resolve"},
+
+      {"file": "sub/rel.ts", "target_name": "helper", "in_symbol": "up", "expected": {"file": "util.ts", "name_path": "helper"}, "pattern": "../ relative import"},
+
+      {"file": "shadow.ts", "target_name": "helper", "in_symbol": "shadow", "expected": null, "pattern": "param shadow"},
+      {"file": "shadow.ts", "target_name": "lodash", "in_symbol": "usesLodash", "expected": null, "pattern": "bare specifier, no repo file (node_modules never guessed)"},
+      {"file": "shadow.ts", "target_name": "o.method", "in_symbol": "attr", "expected": null, "pattern": "attribute_call never resolved"},
+      {"file": "shadow.ts", "target_name": "twin", "in_symbol": "caller", "expected": null, "pattern": "duplicate module defs"},
+      {"file": "shadow.ts", "target_name": "Calc", "in_symbol": "made", "expected": null, "pattern": "new-expression, no import/candidate in file"},
+      {"file": "shadow.ts", "target_name": "def0", "in_symbol": "usesDefault", "expected": null, "pattern": "default import: no 'default' symbol in util.ts"}
+    ]
+  }
+}
