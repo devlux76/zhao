@@ -85,7 +85,7 @@ def _extract_all(repo: Path, rels: list[str]):
     return files, file_meta, file_symbols, analyses, n_symbols, n_refs
 
 
-def _stage(files, resolver: resolve.MapResolver, file_meta: dict):
+def _stage(files, resolver: resolve.MapResolver):
     """Resolve every ref through the shared rule engine and stage all rows."""
     file_rows, sym_rows, ref_rows = [], [], []
     defines, in_symbol, uses, imports_edges = set(), set(), set(), set()
@@ -118,16 +118,12 @@ def _stage(files, resolver: resolve.MapResolver, file_meta: dict):
                         in_symbol.add((rid, sid))
             if target is not None:
                 uses.add((rid, target))
-        candidates = (
-            resolve._ts_module_candidates
-            if f["lang"] == "typescript"
-            else resolve._module_candidates
-        )
+        # IMPORTS edges use the SAME exactly-one-candidate mapper as resolution
+        # (m3.md §3.1) so the cold graph matches the per-file graph (m1.4 §2.1).
         for imp in f["imports"]:
-            for cand in candidates(rel, imp.module):
-                if cand in file_meta:
-                    imports_edges.add((rel, cand))
-                    break
+            target = resolver.map_module(rel, imp.module)
+            if target is not None:
+                imports_edges.add((rel, target))
     return {
         "file": file_rows,
         "symbol": sym_rows,
@@ -250,7 +246,7 @@ def bulk_index(g: graph.Graph, repo: Path, rels: list[str]):
     repo = Path(repo)
     files, file_meta, file_symbols, analyses, n_symbols, n_refs = _extract_all(repo, rels)
     resolver = resolve.MapResolver(file_meta, file_symbols, analyses)
-    rows = _stage(files, resolver, file_meta)
+    rows = _stage(files, resolver)
     _copy_load(g, rows)
     graph.invalidate_symbol_cache(g)
     unresolved = _bulk_refresh(g, resolver, set(rows["imports"]))

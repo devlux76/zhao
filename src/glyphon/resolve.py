@@ -19,27 +19,82 @@ from glyphon.packs import (
 
 
 def _module_candidates(file: str, module: str) -> list[str]:
-    """Pure candidate list for a dotted Python module (m1.md §3.5): a.b ->
-    a/b.py or a/b/__init__.py, repo-root first then the importing file's
-    directory. Relative modules (leading dots) never map in M1.1. Shared by
-    the graph-backed mapper and the bulk path's map-backed mapper so both
-    probe candidates in the exact same order (m1.4 §2.1)."""
-    if not module or module.startswith("."):
+    """Pure candidate list for a dotted Python module (m1.md §3.5, m3.md §3.1):
+    a.b -> a/b.py or a/b/__init__.py, repo-root first then the importing file's
+    directory, then ANCESTOR source roots (nearest first, up to the repo root).
+    Single-dot relative (.mod) maps ONLY within the importing file's own package
+    directory; multi-dot (..) never maps. Order is shared by the graph-backed
+    mapper and the bulk map-backed mapper so both probe identically (m1.4 §2.1).
+    Duplicate candidates (own dir / root reappear as ancestors) are dropped,
+    first occurrence kept, so the exactly-one-candidate count is over distinct
+    files."""
+    if not module:
         return []
+    file_dir = posixpath.dirname(file)
+    if module.startswith("."):
+        if module.startswith(".."):
+            return []  # multi-dot relative: conservative, never maps
+        rel = module[1:].replace(".", "/")
+        if not rel:
+            return []  # bare `from . import x`: no module file to map
+        prefix = file_dir + "/" if file_dir else ""
+        return [prefix + rel + ".py", prefix + rel + "/__init__.py"]
     rel = module.replace(".", "/")
     candidates = [rel + ".py", rel + "/__init__.py"]
-    file_dir = posixpath.dirname(file)
     if file_dir:
         candidates += [file_dir + "/" + rel + ".py", file_dir + "/" + rel + "/__init__.py"]
-    return candidates
+    # M3.1 source roots: each ancestor dir of the importing file, nearest first.
+    d = file_dir
+    while d:
+        candidates += [d + "/" + rel + ".py", d + "/" + rel + "/__init__.py"]
+        d = posixpath.dirname(d)
+    seen: set[str] = set()
+    out: list[str] = []
+    for cand in candidates:
+        if cand not in seen:
+            seen.add(cand)
+            out.append(cand)
+    return out
+
+
+def _exactly_one(candidates: list[str], exists) -> str | None:
+    """Zero-FP module mapping (m3.md §3.1 I2): a file ONLY when EXACTLY ONE
+    candidate is present; >1 ⇒ None (static sys.path order is unknowable —
+    refuse, never guess). Replaces the old first-present-wins. ``exists`` is
+    the caller's graph- or map-backed presence probe; candidates are already
+    deduplicated by _module_candidates."""
+    present = [c for c in candidates if exists(c)]
+    return present[0] if len(present) == 1 else None
+
+
+def _package_init(file: str) -> str:
+    """The importing file's own package marker: <dir>/__init__.py (root:
+    __init__.py). A single-dot relative import is only meaningful inside a
+    real package (m3.md §3.1)."""
+    d = posixpath.dirname(file)
+    return d + "/__init__.py" if d else "__init__.py"
+
+
+def _map_python_module(file: str, module: str, exists) -> str | None:
+    """Shared Python module->file rule (m3.md §3.1) for BOTH the graph-backed
+    and bulk map-backed mappers, so they cannot drift (m1.4 §2.1 shape identity).
+    Single-dot relatives map only when the importing file's own dir IS a package
+    (its __init__.py present) — a root-level module's `from .x` has no package
+    and stays unresolved (frozen M1 rel.py). Then exactly-one-candidate (I2)."""
+    if module.startswith(".") and not module.startswith(".."):
+        if not exists(_package_init(file)):
+            return None
+    return _exactly_one(_module_candidates(file, module), exists)
 
 
 def _module_to_file(g: graph.Graph, file: str, module: str) -> str | None:
-    """Map dotted module to a repo file present in the graph (m1.md §3.5)."""
-    for cand in _module_candidates(file, module):
-        if graph._rows(g, "MATCH (f:File {path: $p}) RETURN f.path", {"p": cand}):
-            return cand
-    return None
+    """Map dotted module to the UNIQUE repo file present in the graph's CURRENT
+    File set (m1.md §3.5, m3.md §3.1). Multiple present candidates ⇒ None."""
+    return _map_python_module(
+        file,
+        module,
+        lambda c: bool(graph._rows(g, "MATCH (f:File {path: $p}) RETURN f.path", {"p": c})),
+    )
 
 
 def _ts_module_candidates(file: str, module: str) -> list[str]:
@@ -139,8 +194,9 @@ def _resolve_core(ref: ExtractedRef, analysis, syms, mapper, target_ids) -> int 
     ref: a "call" ref with a non-empty dot-free target_name (callers pre-check).
     analysis: (bindings, import_sites) for the ref's file's exact bytes.
     syms: [(symbol_id, name_path)] of the ref's OWN file.
-    mapper: module -> repo file path | None (first present candidate).
-    target_ids: (file, name_path) -> iterable of symbol ids.
+    mapper: module -> repo file path | None (exactly-one present candidate).
+    target_ids: (file, name_path) -> iterable of symbol ids (may follow ONE
+        __init__ re-export hop; see _reexport_ids).
     """
     t = ref.target_name
     bindings, import_sites = analysis
@@ -205,6 +261,49 @@ def _resolve_core(ref: ExtractedRef, analysis, syms, mapper, target_ids) -> int 
     return next(iter(found)) if len(found) == 1 else None
 
 
+def _reexport_ids(f: str, n: str, plain_ids, analysis_for, hop_mapper) -> list[int]:
+    """One-hop __init__ re-export lookup (m3.md §3.1). When the mapped file f
+    does not DEFINE n but binds it via exactly one MODULE-LEVEL single-dot
+    from-import, follow that ONE hop (exactly-one-candidate) to the original
+    definition. Deeper chains, multi-dot, wildcard, ambiguous or untrackable
+    bindings ⇒ [] (unresolved, zero-FP). The hop never recurses: the target is
+    looked up with plain_ids only.
+
+    plain_ids(f, n): direct DEFINES lookup (graph- or map-backed).
+    analysis_for(f): (bindings, import_sites) for f's exact bytes, or None.
+    hop_mapper(module): f-relative module -> unique file | None.
+    """
+    ids = plain_ids(f, n)
+    if ids:
+        return ids  # f defines n: no hop needed
+    analysis = analysis_for(f)
+    if analysis is None:
+        return []
+    bindings, import_sites = analysis
+    if bindings.module_other.get(n, 0) > 0:
+        return []  # n rebound to an untrackable module-level value
+    hops: list[ExtractedImport] = []
+    for sb, _eb, imp in import_sites:
+        # only MODULE-LEVEL imports re-export (function/class-local do not)
+        if any(sc.start_byte <= sb < sc.end_byte for sc in bindings.functions):
+            continue
+        if any(cs.start_byte <= sb < cs.end_byte for cs in bindings.classes):
+            continue
+        if n in imp.names:
+            hops.append(imp)
+    if len(hops) != 1:
+        return []  # no binding, or ambiguous (e.g. try/except fallbacks)
+    imp = hops[0]
+    if not imp.module.startswith(".") or imp.module.startswith(".."):
+        return []  # only single-dot relatives re-export within the package
+    idx = imp.names.index(n)
+    src = imp.source_names[idx] if idx < len(imp.source_names) else n
+    target = hop_mapper(imp.module)
+    if target is None:
+        return []
+    return plain_ids(target, src)
+
+
 def resolve_ref(g: graph.Graph, file: str, ref: ExtractedRef) -> int | None:
     """Conservative resolution per m1.md §3.5; symbol id or None.
 
@@ -245,7 +344,7 @@ def resolve_ref(g: graph.Graph, file: str, ref: ExtractedRef) -> int | None:
     )
     mapper = _ts_module_to_file if lang == "typescript" else _module_to_file
 
-    def target_ids(f: str, n: str) -> list[int]:
+    def plain_ids(f: str, n: str) -> list[int]:
         return [
             sid
             for sid, np in graph._rows(
@@ -256,6 +355,24 @@ def resolve_ref(g: graph.Graph, file: str, ref: ExtractedRef) -> int | None:
             if np == n
         ]
 
+    if lang == "python":
+
+        def analysis_for(f: str):
+            rows = graph._rows(
+                g, "MATCH (f:File {path: $p}) RETURN f.lang, f.sha256", {"p": f}
+            )
+            if not rows or rows[0][0] != "python":
+                return None
+            return _analysis_for(g, f, rows[0][0], rows[0][1])
+
+        def target_ids(f: str, n: str) -> list[int]:
+            return _reexport_ids(
+                f, n, plain_ids, analysis_for, lambda m: _module_to_file(g, f, m)
+            )
+
+    else:
+        target_ids = plain_ids
+
     return _resolve_core(ref, analysis, syms, lambda m: mapper(g, file, m), target_ids)
 
 
@@ -263,11 +380,11 @@ class MapResolver:
     """Resolution over in-memory maps for the bulk cold path (m1.4 §2.1).
 
     Mirrors resolve_ref's graph lookups exactly — same rule engine
-    (_resolve_core), same module-candidate order, same first-present-wins
-    mapping — but answers from maps built once from the staged extraction
-    instead of per-ref graph queries. file_meta: rel -> (lang, sha256);
-    file_symbols: rel -> [(symbol_id, name_path)]; analyses:
-    (lang, sha256) -> (bindings, import_sites).
+    (_resolve_core), same module-candidate order, same exactly-one-candidate
+    mapping for Python (first-present for TS) — but answers from maps built
+    once from the staged extraction instead of per-ref graph queries.
+    file_meta: rel -> (lang, sha256); file_symbols: rel -> [(symbol_id,
+    name_path)]; analyses: (lang, sha256) -> (bindings, import_sites).
     """
 
     def __init__(self, file_meta: dict, file_symbols: dict, analyses: dict):
@@ -279,6 +396,22 @@ class MapResolver:
         for f, syms in file_symbols.items():
             for sid, np in syms:
                 self._by_name.setdefault((f, np), []).append(sid)
+
+    def map_module(self, file: str, module: str) -> str | None:
+        """module -> unique present file for ``file``'s language (m3.md §3.1).
+        Python: exactly-one-candidate (I2 zero-FP). TS: first-present (frozen
+        m1.2 behavior). Shared by resolve()'s rule-2 mapper AND bulk IMPORTS
+        staging so the cold and per-file graphs stay shape-identical."""
+        meta = self.file_meta.get(file)
+        if meta is None:
+            return None
+        lang = meta[0]
+        if lang == "typescript":
+            for cand in _ts_module_candidates(file, module):
+                if cand in self.file_paths:
+                    return cand
+            return None
+        return _map_python_module(file, module, lambda c: c in self.file_paths)
 
     def resolve(self, file: str, ref: ExtractedRef) -> int | None:
         if ref.kind != "call":
@@ -296,18 +429,29 @@ class MapResolver:
         if analysis is None:
             return None
         syms = self.file_symbols.get(file, [])
-        candidates = _ts_module_candidates if lang == "typescript" else _module_candidates
 
-        def mapper(module: str) -> str | None:
-            for cand in candidates(file, module):
-                if cand in self.file_paths:
-                    return cand
-            return None
-
-        def target_ids(f: str, n: str) -> list[int]:
+        def plain_ids(f: str, n: str) -> list[int]:
             return self._by_name.get((f, n), [])
 
-        return _resolve_core(ref, analysis, syms, mapper, target_ids)
+        if lang == "python":
+
+            def analysis_for(f: str):
+                meta = self.file_meta.get(f)
+                if meta is None or meta[0] != "python":
+                    return None
+                return self.analyses.get(meta)
+
+            def target_ids(f: str, n: str) -> list[int]:
+                return _reexport_ids(
+                    f, n, plain_ids, analysis_for, lambda m: self.map_module(f, m)
+                )
+
+        else:
+            target_ids = plain_ids
+
+        return _resolve_core(
+            ref, analysis, syms, lambda m: self.map_module(file, m), target_ids
+        )
 
 
 def _visible_imports(bindings, import_sites, ref: ExtractedRef) -> list[ExtractedImport]:
