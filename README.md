@@ -1,5 +1,9 @@
 # Glyphon
 
+> **Rebrand in progress:** this project is becoming **Zhao** (爪) —
+> *Get a grip on your code.* See [docs/brand.md](docs/brand.md).
+> Code identifiers migrate in a dedicated sprint after M3; contracts unchanged.
+
 **The code graph becomes editable.**
 
 Glyphon is a local, structural code-editing engine for LLM agents. It gives a
