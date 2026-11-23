@@ -48,14 +48,25 @@ Files under `tests/m3/`. Reuse m1/m2 fixture builders where practical.
 | undo batch | applied rename | undo{batch_id} restores ALL files atomically |
 | package-import callers | src-layout callers (M3.1) | rename updates them too (recall dependency) |
 
-## 4. Transport parity — tests/m3/test_http_parity.py (M3.4)
+## 4. Transport parity + surface extension — tests/m3/test_http_parity.py (M3.4)
 
 | Case | Then |
 |---|---|
-| HTTP initialize/tools/list | same tool set + descriptions as stdio |
-| parity | identical tools/call requests → byte-identical JSON payloads over stdio vs HTTP (read + write + refusal cases) |
+| HTTP initialize/tools/list | same tool set + descriptions as stdio (17 tools: the 12 + insert_adjacent, delete, text_edit, apply_batch, rename) |
+| parity | identical tools/call requests → byte-identical JSON payloads over stdio vs HTTP (read + write + refusal cases, INCLUDING the new tools) |
 | HTTP error taxonomy | isError + envelopes identical |
 | one active repo | HTTP activate/re-activation handle discipline same as stdio |
+| surface: insert_adjacent | MCP preview default no-mutation; apply adds symbol; collision envelope |
+| surface: delete | has_callers envelope with caller list; no-callers apply removes |
+| surface: text_edit | unique apply; ambiguous_match envelope with occurrences |
+| surface: apply_batch | cumulative apply ONE journal entry; any-op refusal envelope, zero mutation |
+| surface: rename | preview sites/uncertainty; strict scope_uncertain envelope; apply updates callers; undo {batch_id, apply:true} restores ALL files |
+| recover at activate | crash-state fixture (journal row, disk at pre-image) ⇒ activate_repo reconciles (row cleared) per §3.6 |
+
+Entry: `python -m glyphon.mcp_server --http [--host H --port P]` (env
+GLYPHON_HTTP_HOST/PORT, default 127.0.0.1:8765); console script glyphon-mcp
+stays stdio. Tests drive HTTP via the mcp SDK streamable-HTTP client
+(probe the installed 2.x API), free port per test, subprocess always reaped.
 
 ## 5. Hardening — tests/m3/test_hardening.py (M3.5)
 
