@@ -17,7 +17,7 @@ Performance numbers on the dev machine are characterization, not gates.
 | Design set | done | 11 docs, decisions on merits |
 | M0 thesis spike | done | B0 agent gate 20/20 (100%); `eval/b0/results.md` |
 | M1 read side | done | 175 tests; resolution 100%/100%; B4 green; B5 cold+queries pass, incremental documented deviation; `eval/b5/`, `eval/m1_resolution/` |
-| M2 write surface + MCP + dogfooding | in progress | M2.1 done (202 tests: write API, undo journal, search fix); M2.2 MCP server + adapter tests in flight |
+| M2 write surface + MCP + dogfooding | in progress | M2.1 done (202 tests); M2.2 red committed (36 MCP/adapter tests); server + adapter implementation in flight |
 | M3 cross-file + full write engine | pending | |
 | M4 semantic layer | pending | |
 | M5 distribution + hosted blade | pending | |
@@ -39,6 +39,13 @@ Performance numbers on the dev machine are characterization, not gates.
 - Provider note: a worker-model throttle recurred twice; the agreed
   fallback ladder (alternate worker models, spaced single sessions) is
   active and tracked in issue #1. No work lost; red tests safe in git.
+- Design pin: Glyphon is **graph + resolution + structural editing**, not
+  AST editing alone. Every write/undo/reindex runs the same incremental
+  indexer and conservative resolution engine as the read side; an applied
+  edit must produce resolved use-edges, and the MCP surface exposes the
+  full navigation intelligence (where/uses/impact/search/diagnostics).
+  Pinned by an end-to-end test and by the dogfooding gate (tasks must
+  exercise navigation, not just splices).
 
 ## Known carryovers (filed as issues/bugs)
 
