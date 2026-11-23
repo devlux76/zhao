@@ -18,41 +18,49 @@ from glyphon.packs import (
 )
 
 
-def _module_to_file(g: graph.Graph, file: str, module: str) -> str | None:
-    """Map dotted module to a repo file present in the graph (m1.md §3.5).
-
-    a.b -> a/b.py or a/b/__init__.py, repo-root first then the importing
-    file's directory. Relative modules (leading dots) never map in M1.1.
-    """
+def _module_candidates(file: str, module: str) -> list[str]:
+    """Pure candidate list for a dotted Python module (m1.md §3.5): a.b ->
+    a/b.py or a/b/__init__.py, repo-root first then the importing file's
+    directory. Relative modules (leading dots) never map in M1.1. Shared by
+    the graph-backed mapper and the bulk path's map-backed mapper so both
+    probe candidates in the exact same order (m1.4 §2.1)."""
     if not module or module.startswith("."):
-        return None
+        return []
     rel = module.replace(".", "/")
     candidates = [rel + ".py", rel + "/__init__.py"]
     file_dir = posixpath.dirname(file)
     if file_dir:
         candidates += [file_dir + "/" + rel + ".py", file_dir + "/" + rel + "/__init__.py"]
-    for cand in candidates:
+    return candidates
+
+
+def _module_to_file(g: graph.Graph, file: str, module: str) -> str | None:
+    """Map dotted module to a repo file present in the graph (m1.md §3.5)."""
+    for cand in _module_candidates(file, module):
         if graph._rows(g, "MATCH (f:File {path: $p}) RETURN f.path", {"p": cand}):
             return cand
     return None
 
 
-def _ts_module_to_file(g: graph.Graph, file: str, module: str) -> str | None:
-    """Map a TS module specifier to a walk-present repo file (m1.2.md §4).
+def _ts_module_candidates(file: str, module: str) -> list[str]:
+    """Pure candidate list for a TS module specifier (m1.2.md §4).
 
     Relative (./x, ../x): resolve against the importing file's dir, then try
     x.ts, x.tsx, x/index.ts, x/index.tsx. Bare (pkg/sub): repo-root ONLY —
     node_modules is out of scope and never guessed. First present file wins.
     """
     if not module:
-        return None
+        return []
     if module.startswith("./") or module.startswith("../") or module in (".", ".."):
         base = posixpath.dirname(file)
         target = posixpath.normpath(posixpath.join(base, module))
-        candidates = [target + ".ts", target + ".tsx", target + "/index.ts", target + "/index.tsx"]
-    else:
-        candidates = [module + ".ts", module + ".tsx", module + "/index.ts", module + "/index.tsx"]
-    for cand in candidates:
+        return [target + ".ts", target + ".tsx", target + "/index.ts", target + "/index.tsx"]
+    return [module + ".ts", module + ".tsx", module + "/index.ts", module + "/index.tsx"]
+
+
+def _ts_module_to_file(g: graph.Graph, file: str, module: str) -> str | None:
+    """Map a TS module specifier to a walk-present repo file (m1.2.md §4)."""
+    for cand in _ts_module_candidates(file, module):
         if graph._rows(g, "MATCH (f:File {path: $p}) RETURN f.path", {"p": cand}):
             return cand
     return None
@@ -123,32 +131,18 @@ def _analysis_for(g: graph.Graph, file: str, lang: str, digest: str):
     return bindings, import_sites
 
 
-def resolve_ref(g: graph.Graph, file: str, ref: ExtractedRef) -> int | None:
-    """Conservative resolution per m1.md §3.5; symbol id or None.
+def _resolve_core(ref: ExtractedRef, analysis, syms, mapper, target_ids) -> int | None:
+    """Pure resolution rule engine (m1.md §3.5, m1.2.md §5b) — ONE implementation
+    shared by the graph-backed resolve_ref and the bulk path's MapResolver
+    (m1.4 §2.1), so the two paths cannot drift apart.
 
-    Rule 0 (local-binding shadow) needs the file's AST: source bytes are
-    recovered via the parse cache keyed by the stored File.sha256 (disk
-    fallback, hash-verified). Without source the answer is conservatively
-    None — precision first, zero false positives. The binding/import
-    analysis itself is cached per (lang, digest) so a file with N refs is
-    parsed once, not N times (m1.3.md §2).
+    ref: a "call" ref with a non-empty dot-free target_name (callers pre-check).
+    analysis: (bindings, import_sites) for the ref's file's exact bytes.
+    syms: [(symbol_id, name_path)] of the ref's OWN file.
+    mapper: module -> repo file path | None (first present candidate).
+    target_ids: (file, name_path) -> iterable of symbol ids.
     """
-    if ref.kind != "call":
-        return None
     t = ref.target_name
-    if not t or "." in t:
-        return None
-    frows = graph._rows(
-        g, "MATCH (f:File {path: $p}) RETURN f.lang, f.sha256", {"p": file}
-    )
-    if not frows:
-        return None
-    lang, digest = frows[0]
-    if lang not in ("python", "typescript"):
-        return None  # other languages unresolved at M1.2
-    analysis = _analysis_for(g, file, lang, digest)
-    if analysis is None:
-        return None
     bindings, import_sites = analysis
     # m1.2.md §5b.3: rule-1 conflict and rule-2 lookup see only imports
     # VISIBLE in the ref's scope chain (module-level + enclosing functions).
@@ -177,9 +171,6 @@ def resolve_ref(g: graph.Graph, file: str, ref: ExtractedRef) -> int | None:
     # minus last segment) must be a segment-prefix of the ref's enclosing
     # scope path (both module-level = empty prefix). A method C/helper must
     # not preempt a module-level call's from-import resolution.
-    syms = graph._rows(
-        g, "MATCH (s:Symbol) WHERE s.file = $f RETURN s.id, s.name_path", {"f": file}
-    )
     ref_scope = ref.in_symbol.rsplit("/", 1)[0] if ref.in_symbol and "/" in ref.in_symbol else ""
     ref_segs = ref_scope.split("/") if ref_scope else []
     eligible: list[int] = []
@@ -201,23 +192,122 @@ def resolve_ref(g: graph.Graph, file: str, ref: ExtractedRef) -> int | None:
         return None
     # Rule 2: from-imports map BOUND names -> ORIGINAL source_names; look
     # the original name up in the module's repo file; unique symbol wins.
-    mapper = _ts_module_to_file if lang == "typescript" else _module_to_file
     found: set[int] = set()
     for imp in imports:
         if t not in imp.names:
             continue
         idx = imp.names.index(t)
         source_name = imp.source_names[idx] if idx < len(imp.source_names) else t
-        target = mapper(g, file, imp.module)
+        target = mapper(imp.module)
         if target is None:
             continue
-        for (sid,) in graph._rows(
-            g,
-            "MATCH (s:Symbol) WHERE s.file = $f AND s.name_path = $n RETURN s.id",
-            {"f": target, "n": source_name},
-        ):
-            found.add(sid)
+        found.update(target_ids(target, source_name))
     return next(iter(found)) if len(found) == 1 else None
+
+
+def resolve_ref(g: graph.Graph, file: str, ref: ExtractedRef) -> int | None:
+    """Conservative resolution per m1.md §3.5; symbol id or None.
+
+    Rule 0 (local-binding shadow) needs the file's AST: source bytes are
+    recovered via the parse cache keyed by the stored File.sha256 (disk
+    fallback, hash-verified). Without source the answer is conservatively
+    None — precision first, zero false positives. The binding/import
+    analysis itself is cached per (lang, digest) so a file with N refs is
+    parsed once, not N times (m1.3.md §2).
+
+    Symbol lookups traverse File-[:DEFINES]->Symbol instead of scanning
+    Symbol.file (m1.4 §2.2: ladybug 0.22.3 has no secondary indexes — probed
+    "HASH indexes are currently supported only on node primary keys"). Every
+    stored Symbol has exactly one DEFINES edge from its File (maintained by
+    replace_file/remove_file/bulk load), so the traversal returns the exact
+    same candidate set as the former property scan, ~100× cheaper at 10k.
+    """
+    if ref.kind != "call":
+        return None
+    t = ref.target_name
+    if not t or "." in t:
+        return None
+    frows = graph._rows(
+        g, "MATCH (f:File {path: $p}) RETURN f.lang, f.sha256", {"p": file}
+    )
+    if not frows:
+        return None
+    lang, digest = frows[0]
+    if lang not in ("python", "typescript"):
+        return None  # other languages unresolved at M1.2
+    analysis = _analysis_for(g, file, lang, digest)
+    if analysis is None:
+        return None
+    syms = graph._rows(
+        g,
+        "MATCH (f:File {path: $p})-[:DEFINES]->(s:Symbol) RETURN s.id, s.name_path",
+        {"p": file},
+    )
+    mapper = _ts_module_to_file if lang == "typescript" else _module_to_file
+
+    def target_ids(f: str, n: str) -> list[int]:
+        return [
+            sid
+            for sid, np in graph._rows(
+                g,
+                "MATCH (f:File {path: $p})-[:DEFINES]->(s:Symbol) RETURN s.id, s.name_path",
+                {"p": f},
+            )
+            if np == n
+        ]
+
+    return _resolve_core(ref, analysis, syms, lambda m: mapper(g, file, m), target_ids)
+
+
+class MapResolver:
+    """Resolution over in-memory maps for the bulk cold path (m1.4 §2.1).
+
+    Mirrors resolve_ref's graph lookups exactly — same rule engine
+    (_resolve_core), same module-candidate order, same first-present-wins
+    mapping — but answers from maps built once from the staged extraction
+    instead of per-ref graph queries. file_meta: rel -> (lang, sha256);
+    file_symbols: rel -> [(symbol_id, name_path)]; analyses:
+    (lang, sha256) -> (bindings, import_sites).
+    """
+
+    def __init__(self, file_meta: dict, file_symbols: dict, analyses: dict):
+        self.file_meta = file_meta
+        self.file_symbols = file_symbols
+        self.analyses = analyses
+        self.file_paths = set(file_meta)
+        self._by_name: dict[tuple[str, str], list[int]] = {}
+        for f, syms in file_symbols.items():
+            for sid, np in syms:
+                self._by_name.setdefault((f, np), []).append(sid)
+
+    def resolve(self, file: str, ref: ExtractedRef) -> int | None:
+        if ref.kind != "call":
+            return None
+        t = ref.target_name
+        if not t or "." in t:
+            return None
+        meta = self.file_meta.get(file)
+        if meta is None:
+            return None
+        lang, digest = meta
+        if lang not in ("python", "typescript"):
+            return None
+        analysis = self.analyses.get((lang, digest))
+        if analysis is None:
+            return None
+        syms = self.file_symbols.get(file, [])
+        candidates = _ts_module_candidates if lang == "typescript" else _module_candidates
+
+        def mapper(module: str) -> str | None:
+            for cand in candidates(file, module):
+                if cand in self.file_paths:
+                    return cand
+            return None
+
+        def target_ids(f: str, n: str) -> list[int]:
+            return self._by_name.get((f, n), [])
+
+        return _resolve_core(ref, analysis, syms, mapper, target_ids)
 
 
 def _visible_imports(bindings, import_sites, ref: ExtractedRef) -> list[ExtractedImport]:

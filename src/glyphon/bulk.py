@@ -1,0 +1,261 @@
+"""Bulk cold-index path (m1.4 §2.1): extract all -> stage CSV -> COPY -> refresh.
+
+Used by index_repo ONLY on an EMPTY graph. The per-file transactional path
+(M1.1 contract) is kept for every non-empty graph; there is no silent bulk
+overwrite of stored state.
+
+Why COPY: the per-file MERGE path is ~O(N²) on ladybug 0.22.3 (eval/b5/
+results.md profile); COPY FROM CSV loads the identical 10k shape in ~1.6 s
+of engine time. Ids stay the deterministic Python-side formulas
+(graph.symbol_id / graph.ref_id); resolution runs through the SAME rule
+engine as resolve_ref (resolve._resolve_core via resolve.MapResolver), so
+the bulk graph is shape-identical to the per-file graph (gated by
+eval/b5/shape_gate.py reusing query_scaling.verify).
+
+COPY statements are the ones proven against ladybug 0.22.3 by
+eval/b5/query_scaling.py (HEADER=true; rel tables with FROM/TO). COPY
+maintains the existing FTS index (probed), so search() works afterwards.
+"""
+
+import csv
+import hashlib
+import os
+import tempfile
+import time
+from pathlib import Path
+
+from glyphon import graph, resolve
+from glyphon.packs import ExtractedRef, pack_for_path, parse_source
+
+
+def _extract_all(repo: Path, rels: list[str]):
+    """Parse + extract every walked file once; build the resolution maps.
+
+    Returns (files, file_meta, file_symbols, analyses, n_symbols, n_refs).
+    The binding/import analysis runs on the SAME tree as extraction (no
+    second parse) and is kept for the whole bulk run, so resolution never
+    reparses (m1.4 §2.1 "refresh_resolution with the analysis cache").
+    String paths + os.stat/open: no per-file pathlib overhead (m1.4 §2.3).
+    """
+    files = []
+    file_meta: dict[str, tuple[str, str]] = {}
+    file_symbols: dict[str, list[tuple[int, str]]] = {}
+    analyses: dict[tuple[str, str], tuple] = {}
+    n_symbols = n_refs = 0
+    repo_s = str(repo)
+    for rel in rels:
+        path_s = repo_s + "/" + rel
+        with open(path_s, "rb") as fh:
+            source = fh.read()
+        digest = hashlib.sha256(source).hexdigest()
+        pack = pack_for_path(rel)
+        tree = parse_source(pack, rel, source)
+        symbols, refs, imports = pack.extract(tree, source)
+        if pack.language_id == "python":
+            from glyphon.packs.python import analyze_bindings, analyze_imports
+        else:
+            from glyphon.packs.typescript import analyze_bindings, analyze_imports
+        analyses[(pack.language_id, digest)] = (
+            analyze_bindings(tree),
+            analyze_imports(tree),
+        )
+        st = os.stat(path_s)
+        sids = [graph.symbol_id(rel, s) for s in symbols]
+        file_meta[rel] = (pack.language_id, digest)
+        file_symbols[rel] = list(zip(sids, [s.name_path for s in symbols]))
+        files.append(
+            {
+                "rel": rel,
+                "lang": pack.language_id,
+                "digest": digest,
+                "mtime_ns": st.st_mtime_ns,
+                "size": st.st_size,
+                "symbols": symbols,
+                "sids": sids,
+                "sigs": [
+                    hashlib.sha256(source[s.start_byte : s.body_start]).hexdigest()
+                    for s in symbols
+                ],
+                "refs": refs,
+                "imports": imports,
+            }
+        )
+        n_symbols += len(symbols)
+        n_refs += len(refs)
+    return files, file_meta, file_symbols, analyses, n_symbols, n_refs
+
+
+def _stage(files, resolver: resolve.MapResolver, file_meta: dict):
+    """Resolve every ref through the shared rule engine and stage all rows."""
+    file_rows, sym_rows, ref_rows = [], [], []
+    defines, in_symbol, uses, imports_edges = set(), set(), set(), set()
+    for f in files:
+        rel = f["rel"]
+        file_rows.append(
+            [rel, f["lang"], f["digest"], f["mtime_ns"], f["size"], time.time_ns()]
+        )
+        for s, sid, sig in zip(f["symbols"], f["sids"], f["sigs"]):
+            sym_rows.append(
+                [sid, rel, s.name_path, s.kind, s.start_byte, s.end_byte,
+                 s.body_start, s.body_end, sig]
+            )
+            defines.add((rel, sid))
+        for r in f["refs"]:
+            rid = graph.ref_id(rel, r)
+            target = resolver.resolve(rel, r)
+            ref_rows.append(
+                [rid, rel, r.target_name, r.kind, r.start_byte, r.end_byte,
+                 target is not None]
+            )
+            enc = graph.enclosing_for(f["symbols"], r)
+            if enc is not None:
+                for s, sid in zip(f["symbols"], f["sids"]):
+                    if (
+                        s.name_path == enc
+                        and s.start_byte <= r.start_byte
+                        and r.end_byte <= s.end_byte
+                    ):
+                        in_symbol.add((rid, sid))
+            if target is not None:
+                uses.add((rid, target))
+        candidates = (
+            resolve._ts_module_candidates
+            if f["lang"] == "typescript"
+            else resolve._module_candidates
+        )
+        for imp in f["imports"]:
+            for cand in candidates(rel, imp.module):
+                if cand in file_meta:
+                    imports_edges.add((rel, cand))
+                    break
+    return {
+        "file": file_rows,
+        "symbol": sym_rows,
+        "ref": ref_rows,
+        "defines": sorted(defines),
+        "in_symbol": sorted(in_symbol),
+        "uses": sorted(uses),
+        "imports": sorted(imports_edges),
+    }
+
+
+def _copy_load(g: graph.Graph, rows: dict) -> None:
+    """COPY FROM CSV — the proven ladybug 0.22.3 bulk statements."""
+    conn = g.conn
+    with tempfile.TemporaryDirectory(prefix="glyphon-bulk-") as td:
+        csv_dir = Path(td)
+
+        def write_csv(name, header, data):
+            p = csv_dir / f"{name}.csv"
+            with open(p, "w", newline="", encoding="utf-8") as fh:
+                w = csv.writer(fh)
+                w.writerow(header)
+                w.writerows(data)
+            return p
+
+        p = write_csv(
+            "file", ["path", "lang", "sha256", "mtime_ns", "size", "indexed_at"],
+            rows["file"],
+        )
+        conn.execute(f"COPY File FROM '{p}' (HEADER=true)")
+        p = write_csv(
+            "symbol",
+            ["id", "file", "name_path", "kind", "start_byte", "end_byte",
+             "body_start", "body_end", "sig_hash"],
+            rows["symbol"],
+        )
+        conn.execute(f"COPY Symbol FROM '{p}' (HEADER=true)")
+        p = write_csv(
+            "ref",
+            ["id", "file", "target_name", "kind", "start_byte", "end_byte", "resolved"],
+            ([r[:6] + ["true" if r[6] else "false"] for r in rows["ref"]]),
+        )
+        conn.execute(f"COPY Ref FROM '{p}' (HEADER=true)")
+        p = write_csv("defines", ["from", "to"], rows["defines"])
+        conn.execute(f"COPY DEFINES FROM '{p}' (HEADER=true, FROM='File', TO='Symbol')")
+        p = write_csv("in_symbol", ["from", "to"], rows["in_symbol"])
+        conn.execute(f"COPY IN_SYMBOL FROM '{p}' (HEADER=true, FROM='Ref', TO='Symbol')")
+        p = write_csv("uses", ["from", "to"], rows["uses"])
+        conn.execute(f"COPY USES FROM '{p}' (HEADER=true, FROM='Ref', TO='Symbol')")
+        p = write_csv("imports", ["from", "to"], rows["imports"])
+        conn.execute(f"COPY IMPORTS FROM '{p}' (HEADER=true, FROM='File', TO='File')")
+
+
+def _bulk_refresh(g: graph.Graph, resolver: resolve.MapResolver, expected_imports) -> int:
+    """Resolve ALL stored refs again after the load (m1.4 §2.1) and apply
+    only diffs. Staging already resolved through the same rule engine over
+    the same complete state, so this is a verification pass: reads happen in
+    three single scans, writes only where the stored answer differs.
+    Returns the unresolved-ref count."""
+    stored = graph._rows(
+        g,
+        "MATCH (r:Ref) RETURN r.id, r.file, r.target_name, r.kind, "
+        "r.start_byte, r.end_byte, r.resolved",
+    )
+    enclosing: dict[int, str] = {}
+    for rid, np in graph._rows(
+        g, "MATCH (r:Ref)-[:IN_SYMBOL]->(s:Symbol) RETURN r.id, s.name_path"
+    ):
+        enclosing[rid] = np
+    cur_uses: dict[int, set[int]] = {}
+    for rid, sid in graph._rows(g, "MATCH (r:Ref)-[:USES]->(s:Symbol) RETURN r.id, s.id"):
+        cur_uses.setdefault(rid, set()).add(sid)
+    # Seed the per-file STORED-ref cache from the rows already in hand
+    # (m1.4 §2.3): later incremental refreshes skip the Ref/IN_SYMBOL scans.
+    rows_by_file: dict[str, list] = {}
+    rid_file: dict[int, str] = {}
+    for rid, file, tn, kind, sb, eb, resolved in stored:
+        rows_by_file.setdefault(file, []).append([rid, tn, kind, sb, eb])
+        rid_file[rid] = file
+    enc_by_file: dict[str, dict] = {}
+    for rid, np in enclosing.items():
+        enc_by_file.setdefault(rid_file[rid], {})[rid] = np
+    g._ref_cache = {
+        f: (rows_by_file.get(f, []), enc_by_file.get(f, {})) for f in resolver.file_meta
+    }
+    unresolved = 0
+    for rid, file, tn, kind, sb, eb, resolved in stored:
+        ref = ExtractedRef(tn, kind, sb, eb, enclosing.get(rid))
+        target = resolver.resolve(file, ref)
+        want = {target} if target is not None else set()
+        if cur_uses.get(rid, set()) != want or resolved != (target is not None):
+            graph.set_resolved(g, rid, target)
+        if target is None:
+            unresolved += 1
+    # IMPORTS edges were staged with the same candidate logic; verify the
+    # set and repair any mismatched file through the standard machinery.
+    have = {
+        (a, b)
+        for a, b in graph._rows(g, "MATCH (a:File)-[:IMPORTS]->(b:File) RETURN a.path, b.path")
+    }
+    if have != expected_imports:
+        bad_files = {a for a, _ in have ^ expected_imports}
+        for rel in sorted(bad_files):
+            g.conn.execute("MATCH (f:File {path: $p})-[e:IMPORTS]->() DELETE e", {"p": rel})
+        # re-create from the staged expectation (authoritative mapper output)
+        for a, b in sorted(expected_imports):
+            if a in bad_files:
+                g.conn.execute(
+                    "MATCH (a:File {path: $p}), (b:File {path: $t}) "
+                    "MERGE (a)-[:IMPORTS]->(b)",
+                    {"p": a, "t": b},
+                )
+    return unresolved
+
+
+def bulk_index(g: graph.Graph, repo: Path, rels: list[str]):
+    """Cold-index an EMPTY graph via COPY. Returns (indexed, symbols, refs,
+    unresolved) for IndexReport. Caller (indexer.index_repo) guarantees the
+    graph is empty; deterministic ids and resolution rules are unchanged."""
+    repo = Path(repo)
+    files, file_meta, file_symbols, analyses, n_symbols, n_refs = _extract_all(repo, rels)
+    resolver = resolve.MapResolver(file_meta, file_symbols, analyses)
+    rows = _stage(files, resolver, file_meta)
+    _copy_load(g, rows)
+    graph.invalidate_symbol_cache(g)
+    unresolved = _bulk_refresh(g, resolver, set(rows["imports"]))
+    # Seed the skip-check cache from the staged records (m1.4 §2.3).
+    g._file_cache = {
+        f["rel"]: (f["digest"], f["mtime_ns"], f["size"]) for f in files
+    }
+    return len(files), n_symbols, n_refs, unresolved

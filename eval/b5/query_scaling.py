@@ -79,6 +79,7 @@ def build_rows(n: int, seed: int):
                 "lang": "python",
                 "sha256": hashlib.sha256(text).hexdigest(),
                 "mtime_ns": 0,
+                "size": len(text),  # File.size added in M1.4 (schema v1+)
                 "indexed_at": 0,
             }
         )
@@ -148,8 +149,8 @@ def bulk_load(store: Path, n: int, seed: int) -> dict:
         conn.execute(stmt)
         print(f"  bulk {label}: COPY in {time.perf_counter() - t:.2f}s", flush=True)
 
-    p = write_csv("file", ["path", "lang", "sha256", "mtime_ns", "indexed_at"],
-                  ([r["path"], r["lang"], r["sha256"], r["mtime_ns"], r["indexed_at"]] for r in files))
+    p = write_csv("file", ["path", "lang", "sha256", "mtime_ns", "size", "indexed_at"],
+                  ([r["path"], r["lang"], r["sha256"], r["mtime_ns"], r["size"], r["indexed_at"]] for r in files))
     timed(f"files ({len(files)})", p, f"COPY File FROM '{p}' (HEADER=true)")
     p = write_csv("symbol",
                   ["id", "file", "name_path", "kind", "start_byte", "end_byte",

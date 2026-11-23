@@ -4,16 +4,41 @@ Single transaction per file (graph.replace_file), deterministic sorted order,
 hash-based skip, removal of files absent from the walk, and a deferred
 cross-file resolution pass (storage.md §5) so from-import targets indexed
 later in the sorted order still resolve.
+
+m1.4 write-path changes:
+- EMPTY graph ⇒ bulk cold path (glyphon.bulk: extract all, COPY FROM CSV,
+  resolve all refs). Non-empty graph ⇒ the per-file transactional path
+  below, unchanged semantics (no silent bulk overwrite).
+- mtime/size skip (§2.3): when the stored mtime_ns AND size both match the
+  disk stat, the file is skipped WITHOUT reading/hashing its bytes. When
+  either differs, the content hash is computed and stays the correctness
+  anchor (hash match ⇒ skip; mismatch ⇒ replace). stale_files remains
+  hash-based (I6 unchanged).
+- walk_repo's non-git branch uses os.scandir (same file set/order as the
+  former os.walk implementation, ~40× cheaper at 10k); the extension filter
+  replicates pack_for_path's pathlib-suffix decision exactly.
 """
 
 import hashlib
 import os
+import stat as stat_mod
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 
-from glyphon.graph import Graph, _rows, refresh_resolution, remove_file, replace_file, resolve_ref
-from glyphon.packs import pack_for_path, parse_source
+from glyphon import bulk
+from glyphon.graph import (
+    Graph,
+    _rows,
+    enclosing_for,
+    file_map,
+    ref_id,
+    refresh_resolution,
+    remove_file,
+    replace_file,
+    resolve_ref,
+)
+from glyphon.packs import pack_for_path, parse_source, supported_extensions
 
 _EXCLUDE_DIRS = {".git", "__pycache__", ".venv", "venv", "node_modules", "dist", "build"}
 
@@ -28,78 +53,151 @@ class IndexReport:
     unresolved: int
 
 
-def walk_repo(repo: Path) -> list[Path]:
-    """Pack-supported files that EXIST on disk, sorted (m1.md §3.4).
+def _has_pack_suffix(rel: str, exts: frozenset[str]) -> bool:
+    """Exact replica of pack_for_path's decision without constructing a Path:
+    pathlib's suffix is name[rfind('.'):] iff 0 < i < len(name)-1, lowercased."""
+    base = rel.rsplit("/", 1)[-1]
+    i = base.rfind(".")
+    return 0 < i < len(base) - 1 and base[i:].lower() in exts
+
+
+def _walk_stats(repo: Path) -> list[tuple[str, int, int]]:
+    """(rel posix path, mtime_ns, size) for pack-supported files that EXIST
+    on disk, sorted by path (m1.md §3.4 semantics, m1.4 §2.3 hot path).
 
     git ls-files when .git is present (respects .gitignore via the tracked
-    set); else os.walk with default build-artifact excludes.
+    set); else an os.scandir traversal with default build-artifact excludes
+    (same file set/order as the former os.walk implementation). ONE stat per
+    file: the existence check and the mtime/size skip record come from the
+    same syscall (DirEntry caches it), and no Path objects are built per
+    file — pathlib overhead dominated the 10k incremental profile.
     """
-    repo = Path(repo)
-    rels: list[str] = []
+    repo_s = str(repo)
+    exts = supported_extensions()
+    out: list[tuple[str, int, int]] = []
     if (repo / ".git").exists():
         proc = subprocess.run(
             ["git", "ls-files", "-z"], cwd=repo, capture_output=True, check=True
         )
         rels = [r for r in proc.stdout.decode("utf-8", "replace").split("\0") if r]
-    else:
-        for dirpath, dirnames, filenames in os.walk(repo):
-            dirnames[:] = sorted(
-                d for d in dirnames if d not in _EXCLUDE_DIRS and not d.endswith(".egg-info")
-            )
-            for fn in sorted(filenames):
-                rels.append((Path(dirpath) / fn).relative_to(repo).as_posix())
-    out: list[Path] = []
-    for rel in sorted(set(rels)):
-        if pack_for_path(rel) is None:
-            continue
-        p = repo / rel
-        if p.is_file():
-            out.append(p)
+        for rel in sorted(set(rels)):
+            if not _has_pack_suffix(rel, exts):
+                continue
+            try:
+                st = os.stat(repo_s + "/" + rel)
+            except OSError:
+                continue  # git-tracked-but-deleted ⇒ absent
+            if stat_mod.S_ISREG(st.st_mode):
+                out.append((rel, st.st_mtime_ns, st.st_size))
+        return out
+    prefix = len(repo_s) + 1
+    stack = [repo_s]
+    while stack:
+        d = stack.pop()
+        with os.scandir(d) as it:
+            for e in it:
+                if e.is_dir(follow_symlinks=False):
+                    if e.name not in _EXCLUDE_DIRS and not e.name.endswith(".egg-info"):
+                        stack.append(e.path)
+                elif _has_pack_suffix(e.name, exts) and e.is_file():
+                    st = e.stat()  # cached from is_file(); follows symlinks
+                    out.append(
+                        (e.path[prefix:].replace(os.sep, "/"), st.st_mtime_ns, st.st_size)
+                    )
+    out.sort()
     return out
 
 
+def walk_repo(repo: Path) -> list[Path]:
+    """Pack-supported files that EXIST on disk, sorted (m1.md §3.4)."""
+    repo = Path(repo)
+    return [repo / rel for rel, _, _ in _walk_stats(repo)]
+
+
 def index_repo(repo: Path, g: Graph) -> IndexReport:
-    """Index a repo into g; incremental by sha256 (m1.md §3.4)."""
+    """Index a repo into g (m1.md §3.4, m1.4 §2.1).
+
+    EMPTY graph ⇒ bulk COPY cold path. Any stored state ⇒ the per-file
+    transactional path with mtime/size + hash skip.
+    """
     repo = Path(repo)
     g.root = repo
-    walked = walk_repo(repo)
-    rels = [p.relative_to(repo).as_posix() for p in walked]
-    stored = {
-        r[0]: r[1] for r in _rows(g, "MATCH (f:File) RETURN f.path, f.sha256")
-    }
+    walked = _walk_stats(repo)
+    stored = file_map(g)
+    if (
+        not stored
+        and not _rows(g, "MATCH (s:Symbol) RETURN count(s)")[0][0]
+        and not _rows(g, "MATCH (r:Ref) RETURN count(r)")[0][0]
+    ):
+        rels = [rel for rel, _, _ in walked]
+        indexed, n_symbols, n_refs, unresolved = bulk.bulk_index(g, repo, rels)
+        return IndexReport(indexed, 0, 0, n_symbols, n_refs, unresolved)
+    return _index_per_file(repo, g, walked, stored)
+
+
+def _index_per_file(
+    repo: Path, g: Graph, walked: list[tuple[str, int, int]], stored: dict
+) -> IndexReport:
+    """The M1.1 per-file transactional path (kept for non-empty graphs).
+    walked carries (rel, mtime_ns, size) from the single-stat walk; stored
+    is the (cached) path -> (sha256, mtime_ns, size) map."""
+    g.root = repo
 
     indexed = skipped = removed = n_symbols = n_refs = 0
     written: list[tuple[str, list]] = []  # (rel, imports) for the deferred pass
-    for rel in rels:
+    written_data: dict[str, tuple] = {}  # rel -> (symbols, refs, targets)
+    for rel, mt, sz in walked:
+        rec = stored.get(rel)
+        # m1.4 §2.3: mtime_ns AND size match ⇒ skip without reading/hashing.
+        # size -1/None = unknown (pre-M1.4 record) ⇒ never skip on stat alone.
+        if (
+            rec is not None
+            and rec[1] == mt
+            and isinstance(rec[2], int)
+            and rec[2] >= 0
+            and rec[2] == sz
+        ):
+            skipped += 1
+            continue
         p = repo / rel
         source = p.read_bytes()
         digest = hashlib.sha256(source).hexdigest()
-        if stored.get(rel) == digest:
+        if rec is not None and rec[0] == digest:
             skipped += 1
             continue
         pack = pack_for_path(rel)
         tree = parse_source(pack, rel, source)
         symbols, refs, imports = pack.extract(tree, source)
+        # Record replace_file's resolution answers so the deferred refresh
+        # can skip refs whose answer is unchanged (diff-only writes).
+        targets: dict[int, int | None] = {}
+
+        def _resolve_record(file, ref, _g=g, _t=targets):
+            t = resolve_ref(_g, file, ref)
+            _t[ref_id(file, ref)] = t
+            return t
+
         replace_file(
             g,
             rel,
             pack.language_id,
             digest,
-            p.stat().st_mtime_ns,
+            mt,
             symbols,
             refs,
             imports,
-            lambda file, ref: resolve_ref(g, file, ref),
+            _resolve_record,
         )
         indexed += 1
         n_symbols += len(symbols)
         n_refs += len(refs)
         written.append((rel, imports))
+        written_data[rel] = (symbols, refs, targets)
 
     # Capture importers of removed targets BEFORE removal: DETACH DELETE
     # takes the incoming IMPORTS edges with it, so afterwards the graph no
     # longer records who depended on the removed file (m1.md §3.4).
-    removed_rels = sorted(set(stored) - set(rels))
+    removed_rels = sorted(set(stored) - {rel for rel, _, _ in walked})
     doomed_importers: set[str] = set()
     if removed_rels:
         for (a,) in _rows(
@@ -114,14 +212,24 @@ def index_repo(repo: Path, g: Graph) -> IndexReport:
         removed += 1
 
     # Deferred cross-file resolution: targets indexed later are now present.
+    # Written files: the ref rows just stored are exactly the extraction
+    # (replace_file inserted them with these ids), so pass them directly and
+    # skip the per-file Ref/IN_SYMBOL scans (m1.4 §2.3). Enclosing scopes use
+    # the same range-containment match replace_file applied. Refs whose
+    # answer equals replace_file's are not rewritten (diff-only).
     unresolved = 0
     for rel, imports in written:
-        refresh_resolution(g, rel, imports, lambda file, ref: resolve_ref(g, file, ref))
-        unresolved += _rows(
-            g,
-            "MATCH (r:Ref) WHERE r.file = $f AND r.resolved = false RETURN count(r)",
-            {"f": rel},
-        )[0][0]
+        symbols, refs, targets = written_data[rel]
+        rrows = [
+            [ref_id(rel, r), r.target_name, r.kind, r.start_byte, r.end_byte]
+            for r in refs
+        ]
+        enc = {ref_id(rel, r): enclosing_for(symbols, r) for r in refs}
+        enc = {rid: np for rid, np in enc.items() if np is not None}
+        unresolved += refresh_resolution(
+            g, rel, imports, lambda file, ref: resolve_ref(g, file, ref),
+            ref_rows=rrows, enclosing=enc, current=targets,
+        )
 
     # Resolution freshness (m1.md §3.4): skipped files whose IMPORTS targets
     # were written or removed this run had their USES edges detached (flags
@@ -150,21 +258,56 @@ def index_repo(repo: Path, g: Graph) -> IndexReport:
             affected.add(a)
     affected -= written_rels
     affected -= set(removed_rels)
-    for rel in sorted(affected):
-        p = repo / rel
-        if not p.is_file():
-            continue
-        pack = pack_for_path(rel)
-        source = p.read_bytes()  # skipped ⇒ hash-verified unchanged
-        tree = parse_source(pack, rel, source)
-        _, _, imports = pack.extract(tree, source)
-        refresh_resolution(g, rel, imports, lambda file, ref: resolve_ref(g, file, ref))
+    affected_files = [rel for rel in sorted(affected) if (repo / rel).is_file()]
+    if affected_files:
+        # STORED ref rows come from the per-file cache when present (m1.4
+        # §2.3); only cache-missing files are batch-read (one pair of scans
+        # for ALL of them, instead of two scans per file).
+        if g._ref_cache is None:
+            g._ref_cache = {}
+        missing = [rel for rel in affected_files if rel not in g._ref_cache]
+        if missing:
+            by_file: dict[str, list] = {rel: [] for rel in missing}
+            for rid, f, tn, kind, sb, eb in _rows(
+                g,
+                "MATCH (r:Ref) WHERE r.file IN $fs "
+                "RETURN r.id, r.file, r.target_name, r.kind, r.start_byte, r.end_byte",
+                {"fs": missing},
+            ):
+                by_file[f].append([rid, tn, kind, sb, eb])
+            enc_by_file: dict[str, dict] = {rel: {} for rel in missing}
+            rid_file = {row[0]: f for f, rows_ in by_file.items() for row in rows_}
+            for rid, np in _rows(
+                g,
+                "MATCH (r:Ref)-[:IN_SYMBOL]->(s:Symbol) WHERE r.file IN $fs "
+                "RETURN r.id, s.name_path",
+                {"fs": missing},
+            ):
+                f = rid_file.get(rid)
+                if f is not None:
+                    enc_by_file[f][rid] = np
+            for rel in missing:
+                g._ref_cache[rel] = (by_file[rel], enc_by_file[rel])
+        for rel in affected_files:
+            rrows, enc = g._ref_cache[rel]
+            pack = pack_for_path(rel)
+            source = (repo / rel).read_bytes()  # reparse for current imports
+            tree = parse_source(pack, rel, source)
+            _, _, imports = pack.extract(tree, source)
+            refresh_resolution(
+                g, rel, imports, lambda file, ref: resolve_ref(g, file, ref),
+                ref_rows=rrows, enclosing=enc,
+            )
 
     return IndexReport(indexed, skipped, removed, n_symbols, n_refs, unresolved)
 
 
 def stale_files(repo: Path, g: Graph) -> list[str]:
-    """I6 freshness signal: stored files missing on disk or hash-mismatched."""
+    """I6 freshness signal: stored files missing on disk or hash-mismatched.
+
+    Stays hash-based (m1.4 §2.3): the mtime/size skip never weakens this
+    signal — a same-mtime/size content change is still reported stale.
+    """
     repo = Path(repo)
     out: list[str] = []
     for path, digest in _rows(g, "MATCH (f:File) RETURN f.path, f.sha256"):

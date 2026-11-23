@@ -125,6 +125,13 @@ def pack_for_path(path: str) -> LanguagePack | None:
     return None
 
 
+def supported_extensions() -> frozenset[str]:
+    """Union of all pack extensions (lowercase, leading dot). m1.4 §2.3:
+    lets the indexer's walk filter files without constructing a Path per
+    candidate (the suffix decision is identical to pack_for_path's)."""
+    return frozenset(e for p in _REGISTRY.values() for e in p.extensions)
+
+
 from glyphon.packs.python import PythonPack  # noqa: E402  (registry bootstrap)
 from glyphon.packs.typescript import TypeScriptPack  # noqa: E402
 

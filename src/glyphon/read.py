@@ -9,7 +9,7 @@ depth-bounded. ``search`` uses Ladybug's native FTS over Symbol.name_path.
 from dataclasses import dataclass
 from pathlib import Path
 
-from glyphon.graph import Graph, _rows, init_schema, open_graph
+from glyphon.graph import Graph, _rows, init_schema, name_path_map, open_graph
 from glyphon.indexer import stale_files
 from glyphon.packs import pack_for_path
 from glyphon.state import repo_store_dir
@@ -135,14 +135,17 @@ def uses(repo: Repo, name_path: str) -> list[dict]:
 
 
 def impact(repo: Repo, name_path: str, depth: int) -> list[list[str]]:
-    """Layered users-of-users BFS (m1.md §3.6, M0 semantics)."""
+    """Layered users-of-users BFS (m1.md §3.6, M0 semantics).
+
+    m1.4 §2.4: frontier name_path->id lookups use graph.name_path_map — one
+    scan cached until the next symbol write (ladybug 0.22.3 has no secondary
+    indexes, probed) — so BFS layers no longer scan the Symbol table per
+    layer. The map returns the exact same id set as the former
+    `WHERE s.name_path IN $names` query; layer contents are unchanged.
+    """
     g = repo.graph
-    frontier = [
-        r[0]
-        for r in _rows(
-            g, "MATCH (s:Symbol) WHERE s.name_path = $n RETURN s.id", {"n": name_path}
-        )
-    ]
+    by_name = name_path_map(g)
+    frontier = list(by_name.get(name_path, []))
     if not frontier:
         return []
     visited = {name_path}
@@ -164,14 +167,7 @@ def impact(repo: Repo, name_path: str, depth: int) -> list[list[str]]:
         names = [u for u in fresh if not u.startswith("file:")]
         if not names:
             break
-        frontier = [
-            r[0]
-            for r in _rows(
-                g,
-                "MATCH (s:Symbol) WHERE s.name_path IN $names RETURN s.id",
-                {"names": names},
-            )
-        ]
+        frontier = [sid for nm in names for sid in by_name.get(nm, [])]
         if not frontier:
             break
     return layers
