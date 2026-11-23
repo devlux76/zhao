@@ -166,6 +166,13 @@ def replace_file(
     conn = g.conn
     conn.execute("BEGIN TRANSACTION")
     try:
+        # Refs elsewhere whose USES targets are about to be detached must
+        # lose their resolved flag (no flag without an edge, m1.md §3.3).
+        conn.execute(
+            "MATCH (r:Ref)-[:USES]->(s:Symbol) WHERE s.file = $f AND r.file <> $f "
+            "SET r.resolved = false",
+            {"f": path},
+        )
         conn.execute("MATCH (s:Symbol {file: $f}) DETACH DELETE s", {"f": path})
         conn.execute("MATCH (r:Ref {file: $f}) DETACH DELETE r", {"f": path})
         conn.execute("MATCH (f:File {path: $p})-[e:IMPORTS]->() DELETE e", {"p": path})
@@ -241,22 +248,40 @@ def replace_file(
         _imports_edges(g, path, imports)
         conn.execute("COMMIT")
     except Exception:
-        conn.execute("ROLLBACK")
+        # Ladybug auto-aborts on statement failure; a bare ROLLBACK then
+        # raises "No active transaction" and would mask the root error.
+        try:
+            conn.execute("ROLLBACK")
+        except Exception:
+            pass
         raise
 
 
 def remove_file(g: Graph, path: str) -> None:
-    """Remove the file node plus its symbols, refs and edges (one txn)."""
+    """Remove the file node plus its symbols, refs and edges (one txn).
+
+    DETACH DELETE: plain DELETE fails when another file holds an incoming
+    IMPORTS edge (m1.md §3.3). Refs in OTHER files that USES-ed the removed
+    symbols are reset to resolved=false before their edges disappear.
+    """
     conn = g.conn
     conn.execute("BEGIN TRANSACTION")
     try:
+        conn.execute(
+            "MATCH (r:Ref)-[:USES]->(s:Symbol) WHERE s.file = $f AND r.file <> $f "
+            "SET r.resolved = false",
+            {"f": path},
+        )
         conn.execute("MATCH (s:Symbol {file: $f}) DETACH DELETE s", {"f": path})
         conn.execute("MATCH (r:Ref {file: $f}) DETACH DELETE r", {"f": path})
         conn.execute("MATCH (f:File {path: $p})-[e:IMPORTS]->() DELETE e", {"p": path})
-        conn.execute("MATCH (f:File {path: $p}) DELETE f", {"p": path})
+        conn.execute("MATCH (f:File {path: $p}) DETACH DELETE f", {"p": path})
         conn.execute("COMMIT")
     except Exception:
-        conn.execute("ROLLBACK")
+        try:
+            conn.execute("ROLLBACK")
+        except Exception:
+            pass
         raise
 
 
@@ -292,35 +317,65 @@ def resolve_ref(g: Graph, file: str, ref: ExtractedRef) -> int | None:
 
     tree = pack.parse(source)
     bindings = analyze_bindings(tree)
+    _, _, imports = pack.extract(tree, source)
     # Rule 0a: any enclosing function scope binds t -> scope-uncertain.
     for scope in bindings.functions:
         if scope.start_byte <= ref.start_byte < scope.end_byte and t in scope.names:
             return None
-    # Rule 0b: module-level rebinding uncertainty (imports are NOT bindings).
+    # Rule 0b: class-body shadow — a ref directly in a class body whose
+    # innermost enclosing symbol IS that class (m1.md §3.5). Class scope
+    # does not leak into methods (in_symbol would be "C/m", not "C").
+    if ref.in_symbol is not None:
+        for cs in bindings.classes:
+            if (
+                cs.start_byte <= ref.start_byte < cs.end_byte
+                and ref.in_symbol == cs.name_path
+                and t in cs.names
+            ):
+                return None
+    # Rule 0c: module-level rebinding uncertainty (imports are NOT bindings).
     if bindings.module_other.get(t, 0) > 0 or bindings.module_defs.get(t, 0) > 1:
         return None
-    # Rule 1: same-file unique (name_path or last segment).
+    # Rule 1: same-file, scope-aware. A candidate's scope path (name_path
+    # minus last segment) must be a segment-prefix of the ref's enclosing
+    # scope path (both module-level = empty prefix). A method C/helper must
+    # not preempt a module-level call's from-import resolution.
     syms = _rows(
         g, "MATCH (s:Symbol) WHERE s.file = $f RETURN s.id, s.name_path", {"f": file}
     )
-    candidates = [sid for sid, np in syms if np == t or np.rsplit("/", 1)[-1] == t]
-    if len(candidates) == 1:
-        return candidates[0]
-    if len(candidates) > 1:
+    ref_scope = ref.in_symbol.rsplit("/", 1)[0] if ref.in_symbol and "/" in ref.in_symbol else ""
+    ref_segs = ref_scope.split("/") if ref_scope else []
+    eligible: list[int] = []
+    for sid, np in syms:
+        if np != t and np.rsplit("/", 1)[-1] != t:
+            continue
+        cand_scope = np.rsplit("/", 1)[0] if "/" in np else ""
+        cand_segs = cand_scope.split("/") if cand_scope else []
+        if len(cand_segs) <= len(ref_segs) and ref_segs[: len(cand_segs)] == cand_segs:
+            eligible.append(sid)
+    if len(eligible) == 1:
+        # A from-import binding t rebinds the name: def + import (or
+        # try/except ImportError fallbacks) are ambiguous -> unresolved.
+        if any(t in imp.names for imp in imports):
+            return None
+        return eligible[0]
+    if len(eligible) > 1:
         return None
-    # Rule 2: from-imports whose module maps to a repo file; unique symbol.
-    _, _, imports = pack.extract(tree, source)
+    # Rule 2: from-imports map BOUND names -> ORIGINAL source_names; look
+    # the original name up in the module's repo file; unique symbol wins.
     found: set[int] = set()
     for imp in imports:
         if imp.module.startswith(".") or t not in imp.names:
             continue
+        idx = imp.names.index(t)
+        source_name = imp.source_names[idx] if idx < len(imp.source_names) else t
         target = _module_to_file(g, file, imp.module)
         if target is None:
             continue
         for (sid,) in _rows(
             g,
             "MATCH (s:Symbol) WHERE s.file = $f AND s.name_path = $n RETURN s.id",
-            {"f": target, "n": t},
+            {"f": target, "n": source_name},
         ):
             found.add(sid)
     return next(iter(found)) if len(found) == 1 else None
@@ -378,5 +433,8 @@ def refresh_resolution(
         _imports_edges(g, path, imports)
         conn.execute("COMMIT")
     except Exception:
-        conn.execute("ROLLBACK")
+        try:
+            conn.execute("ROLLBACK")
+        except Exception:
+            pass
         raise

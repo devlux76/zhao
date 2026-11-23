@@ -93,13 +93,15 @@ def test_module_level_call_has_no_in_symbol(fixture_sources):
 def test_imports(fixture_sources):
     _, _, imports = _extract(fixture_sources["app.py"])
 
-    assert imports == [ExtractedImport(module="pkg.core", names=["helper"], alias=None)]
+    assert imports == [
+        ExtractedImport(module="pkg.core", names=["helper"], source_names=["helper"], alias=None)
+    ]
 
 
 def test_plain_import_with_alias():
     _, _, imports = _extract(b"import pkg.core as pc\n")
 
-    assert imports == [ExtractedImport(module="pkg.core", names=[], alias="pc")]
+    assert imports == [ExtractedImport(module="pkg.core", names=[], source_names=[], alias="pc")]
 
 
 def test_relative_import_preserves_dots():
@@ -109,7 +111,7 @@ def test_relative_import_preserves_dots():
     assert (imports[0].module, imports[0].names) in [(".x", []), (".", ["x"])]
 
     _, _, imports = _extract(b"from .pkg import y\n")
-    assert imports == [ExtractedImport(module=".pkg", names=["y"], alias=None)]
+    assert imports == [ExtractedImport(module=".pkg", names=["y"], source_names=["y"], alias=None)]
 
 
 def test_tolerant_on_bad_syntax():

@@ -41,7 +41,9 @@ class ExtractedRef:
 @dataclass(frozen=True)
 class ExtractedImport:
     module: str  # dotted module name as written (leading dots preserved)
-    names: list[str]  # from-imported names; [] for plain `import m`
+    names: list[str]  # BOUND local names (alias when present); [] for plain import
+    source_names: list[str]  # ORIGINAL names parallel to `names` (helper as h ->
+    # names ["h"], source_names ["helper"]); [] for plain import
     alias: str | None  # `import m as a` -> "a"
 
 

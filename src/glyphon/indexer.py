@@ -96,7 +96,20 @@ def index_repo(repo: Path, g: Graph) -> IndexReport:
         n_refs += len(refs)
         written.append((rel, imports))
 
-    for rel in sorted(set(stored) - set(rels)):
+    # Capture importers of removed targets BEFORE removal: DETACH DELETE
+    # takes the incoming IMPORTS edges with it, so afterwards the graph no
+    # longer records who depended on the removed file (m1.md §3.4).
+    removed_rels = sorted(set(stored) - set(rels))
+    doomed_importers: set[str] = set()
+    if removed_rels:
+        for (a,) in _rows(
+            g,
+            "MATCH (a:File)-[:IMPORTS]->(b:File) WHERE b.path IN $ps "
+            "RETURN DISTINCT a.path",
+            {"ps": removed_rels},
+        ):
+            doomed_importers.add(a)
+    for rel in removed_rels:
         remove_file(g, rel)
         removed += 1
 
@@ -109,6 +122,33 @@ def index_repo(repo: Path, g: Graph) -> IndexReport:
             "MATCH (r:Ref) WHERE r.file = $f AND r.resolved = false RETURN count(r)",
             {"f": rel},
         )[0][0]
+
+    # Resolution freshness (m1.md §3.4): skipped files whose IMPORTS targets
+    # were written or removed this run had their USES edges detached (flags
+    # already reset by replace_file/remove_file); re-run resolution so they
+    # are either correctly re-resolved or honestly unresolved. Written files
+    # were refreshed above; removed files no longer exist.
+    written_rels = {rel for rel, _ in written}
+    affected = set(doomed_importers)
+    if written_rels:
+        for (a,) in _rows(
+            g,
+            "MATCH (a:File)-[:IMPORTS]->(b:File) WHERE b.path IN $ps "
+            "RETURN DISTINCT a.path",
+            {"ps": sorted(written_rels)},
+        ):
+            affected.add(a)
+    affected -= written_rels
+    affected -= set(removed_rels)
+    for rel in sorted(affected):
+        p = repo / rel
+        if not p.is_file():
+            continue
+        pack = pack_for_path(rel)
+        source = p.read_bytes()  # skipped ⇒ hash-verified unchanged
+        tree = pack.parse(source)
+        _, _, imports = pack.extract(tree, source)
+        refresh_resolution(g, rel, imports, lambda file, ref: resolve_ref(g, file, ref))
 
     return IndexReport(indexed, skipped, removed, n_symbols, n_refs, unresolved)
 

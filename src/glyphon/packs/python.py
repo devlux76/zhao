@@ -6,9 +6,11 @@ on malformed input. ERROR regions themselves are surfaced by read.diagnostics
 via live reparse, not here.
 
 ``analyze_bindings`` supports conservative resolution rule 0 (m1.md §3.5):
-it records module-level def/class vs other bindings and per-function-scope
+it records module-level def/class vs other bindings, per-function-scope
 bound names (parameters, assignment/for/with-as/except-as/walrus targets,
-nested def/class names). Import names are deliberately NOT bindings.
+nested def/class names, comprehension for-targets in pseudo function-scopes,
+match-case captures, imports inside the function scope) and class-body
+bindings. Module-level import names are deliberately NOT bindings.
 """
 
 from collections import Counter
@@ -109,33 +111,41 @@ class PythonPack:
             if ntype == "import_statement":
                 for ch in node.children:
                     if ch.type == "dotted_name":
-                        imports.append(ExtractedImport(_text(ch), [], None))
+                        imports.append(ExtractedImport(_text(ch), [], [], None))
                     elif ch.type == "aliased_import":
                         nm = ch.child_by_field_name("name")
                         al = ch.child_by_field_name("alias")
                         if nm is not None:
                             imports.append(
                                 ExtractedImport(
-                                    _text(nm), [], _text(al) if al is not None else None
+                                    _text(nm), [], [], _text(al) if al is not None else None
                                 )
                             )
                 return
             if ntype == "import_from_statement":
                 mod = node.child_by_field_name("module_name")
                 names: list[str] = []
+                source_names: list[str] = []
                 for ch in node.children:
                     if mod is not None and ch.id == mod.id:
                         continue
                     if ch.type == "dotted_name":
                         names.append(_text(ch))
+                        source_names.append(_text(ch))
                     elif ch.type == "aliased_import":
                         nm = ch.child_by_field_name("name")
+                        al = ch.child_by_field_name("alias")
                         if nm is not None:
-                            names.append(_text(nm))
+                            # names = BOUND local name; source_names = ORIGINAL
+                            names.append(_text(al) if al is not None else _text(nm))
+                            source_names.append(_text(nm))
                     elif ch.type == "wildcard_import":
                         names.append("*")
+                        source_names.append("*")
                 imports.append(
-                    ExtractedImport(_text(mod) if mod is not None else "", names, None)
+                    ExtractedImport(
+                        _text(mod) if mod is not None else "", names, source_names, None
+                    )
                 )
                 return
             for ch in node.children:
@@ -156,31 +166,56 @@ class FunctionScope:
 
 
 @dataclass(frozen=True)
+class ClassScope:
+    start_byte: int
+    end_byte: int
+    name_path: str
+    names: frozenset[str]
+
+
+@dataclass(frozen=True)
 class Bindings:
     module_defs: dict[str, int]  # module-level def/class counts per name
     module_other: dict[str, int]  # other module-level bindings per name
     functions: tuple[FunctionScope, ...]
+    classes: tuple[ClassScope, ...] = ()  # class-body bindings (shadow in-body refs)
 
 
-_CLASS_SCOPE = object()  # class-body bindings are neither module nor function
+_COMP_TYPES = (
+    "list_comprehension",
+    "set_comprehension",
+    "dictionary_comprehension",
+    "generator_expression",
+)
+
+
+class _Scope:
+    """Mutable binding accumulator for one function/class scope."""
+
+    __slots__ = ("kind", "names")
+
+    def __init__(self, kind: str, names: set[str] | None = None):
+        self.kind = kind
+        self.names = names if names is not None else set()
 
 
 def analyze_bindings(tree: Tree) -> Bindings:
     module_defs: Counter = Counter()
     module_other: Counter = Counter()
     functions: list[tuple[int, int, set[str]]] = []  # frozen after the walk
+    classes: list[tuple[int, int, str, set[str]]] = []
 
     def bind(name: str, scope) -> None:
         if scope is None:
             module_other[name] += 1
-        elif scope is not _CLASS_SCOPE:
-            scope.add(name)
+        else:
+            scope.names.add(name)
 
     def define(name: str, scope) -> None:
         if scope is None:
             module_defs[name] += 1
-        elif scope is not _CLASS_SCOPE:
-            scope.add(name)
+        else:
+            scope.names.add(name)
 
     def target_names(node: Node | None):
         if node is None:
@@ -215,36 +250,125 @@ def analyze_bindings(tree: Tree) -> Bindings:
             rec(ch)
         return out
 
-    def visit(node: Node, scope) -> None:
+    def capture_names(node: Node):
+        """Names bound by a match-case pattern (probed grammar).
+
+        A single-segment dotted_name is a capture; multi-segment is a value
+        pattern (no binding). class_pattern's leading dotted_name is the
+        matched class, keyword_pattern's leading identifier the keyword —
+        neither binds. as_pattern's trailing identifier (the alias) binds.
+        """
+        ntype = node.type
+        if ntype == "dotted_name":
+            ids = [ch for ch in node.children if ch.type == "identifier"]
+            if len(ids) == 1:
+                yield _text(ids[0])
+            return
+        if ntype == "class_pattern":
+            for ch in node.children:
+                if ch.type != "dotted_name":
+                    yield from capture_names(ch)
+            return
+        if ntype == "keyword_pattern":
+            for ch in node.children:
+                if ch.type != "identifier":
+                    yield from capture_names(ch)
+            return
+        if ntype == "as_pattern":
+            for ch in node.children:
+                if ch.type == "identifier":
+                    yield _text(ch)
+                else:
+                    yield from capture_names(ch)
+            return
+        if ntype == "identifier":
+            yield _text(node)
+            return
+        for ch in node.children:
+            yield from capture_names(ch)
+
+    def import_bound_names(node: Node):
+        """Local names an import statement binds (function/class scopes only)."""
+        if node.type == "import_statement":
+            for ch in node.children:
+                if ch.type == "dotted_name":
+                    yield _text(ch).split(".")[0]  # `import x.y` binds x
+                elif ch.type == "aliased_import":
+                    nm = ch.child_by_field_name("name")
+                    al = ch.child_by_field_name("alias")
+                    if nm is not None:
+                        yield _text(al) if al is not None else _text(nm).split(".")[0]
+        else:  # import_from_statement
+            mod = node.child_by_field_name("module_name")
+            for ch in node.children:
+                if mod is not None and ch.id == mod.id:
+                    continue
+                if ch.type == "dotted_name":
+                    yield _text(ch)
+                elif ch.type == "aliased_import":
+                    nm = ch.child_by_field_name("name")
+                    al = ch.child_by_field_name("alias")
+                    if nm is not None:
+                        yield _text(al) if al is not None else _text(nm)
+                # wildcard binds unknown names: nothing trackable
+
+    def visit(node: Node, scope, path: tuple) -> None:
         ntype = node.type
         if ntype == "decorated_definition":
             inner = node.child_by_field_name("definition")
             for ch in node.children:
                 if inner is None or ch.id != inner.id:
-                    visit(ch, scope)  # decorators evaluate in the enclosing scope
+                    visit(ch, scope, path)  # decorators evaluate in the enclosing scope
             if inner is not None:
-                visit(inner, scope)
+                visit(inner, scope, path)
             return
         if ntype in _DEF_TYPES:
             nm = node.child_by_field_name("name")
-            if nm is not None:
-                define(_text(nm), scope)
+            name = _text(nm) if nm is not None else None
+            if name is not None:
+                define(name, scope)
             if ntype == "function_definition":
-                names = param_names(node.child_by_field_name("parameters"))
-                functions.append((node.start_byte, node.end_byte, names))
+                inner_scope = _Scope("function", param_names(node.child_by_field_name("parameters")))
+                functions.append((node.start_byte, node.end_byte, inner_scope.names))
+                new_path = path + (name,) if name is not None else path
                 for ch in node.children:
-                    visit(ch, names)
+                    visit(ch, inner_scope, new_path)
             else:
+                inner_scope = _Scope("class")
+                new_path = path + (name,) if name is not None else path
+                classes.append(
+                    (node.start_byte, node.end_byte, "/".join(new_path), inner_scope.names)
+                )
                 for ch in node.children:
-                    visit(ch, _CLASS_SCOPE)
+                    visit(ch, inner_scope, new_path)
             return
         if ntype == "lambda":
-            names = param_names(node.child_by_field_name("parameters"))
-            functions.append((node.start_byte, node.end_byte, names))
+            inner_scope = _Scope("function", param_names(node.child_by_field_name("parameters")))
+            functions.append((node.start_byte, node.end_byte, inner_scope.names))
             for ch in node.children:
-                visit(ch, names)
+                visit(ch, inner_scope, path)
             return
-        if ntype in ("assignment", "augmented_assignment", "for_statement"):
+        if ntype in _COMP_TYPES:
+            # Comprehensions/genexps create a pseudo function-scope whose
+            # bindings are the for_in_clause targets (m1.md §3.5 rule 0).
+            inner_scope = _Scope("function")
+            for ch in node.children:
+                if ch.type == "for_in_clause":
+                    for name in target_names(ch.child_by_field_name("left")):
+                        inner_scope.names.add(name)
+            functions.append((node.start_byte, node.end_byte, inner_scope.names))
+            for ch in node.children:
+                visit(ch, inner_scope, path)
+            return
+        if ntype == "case_clause":
+            # match-case capture patterns bind in the ENCLOSING scope; only
+            # the pattern itself binds (guards/consequences are expressions).
+            for ch in node.children:
+                if ch.type == "case_pattern":
+                    for name in capture_names(ch):
+                        bind(name, scope)
+                    break
+        elif ntype in ("assignment", "augmented_assignment", "for_statement"):
             for name in target_names(node.child_by_field_name("left")):
                 bind(name, scope)
         elif ntype == "named_expression":
@@ -260,13 +384,19 @@ def analyze_bindings(tree: Tree) -> Bindings:
                         for name in target_names(al):
                             bind(name, scope)
         elif ntype in ("import_statement", "import_from_statement"):
-            return  # imports are step-2 material, not rule-0 bindings
+            # Module-level imports are step-2 material, NOT rule-0 bindings;
+            # inside a function/class scope they DO bind (local shadow).
+            if scope is not None:
+                for name in import_bound_names(node):
+                    bind(name, scope)
+            return
         for ch in node.children:
-            visit(ch, scope)
+            visit(ch, scope, path)
 
-    visit(tree.root_node, None)
+    visit(tree.root_node, None, ())
     return Bindings(
         dict(module_defs),
         dict(module_other),
         tuple(FunctionScope(s, e, frozenset(n)) for s, e, n in functions),
+        tuple(ClassScope(s, e, np, frozenset(n)) for s, e, np, n in classes),
     )
