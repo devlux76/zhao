@@ -2,7 +2,7 @@
 
 **The code graph becomes editable.**
 
-Glyphon is a standalone, local code-editing harness for LLM agents. It gives a
+Glyphon is a local, structural code-editing engine for LLM agents. It gives a
 model a navigable view of a repository's syntax trees and cross-file code
 graph, accepts edits as ordinary code snippets aimed at structural addresses,
 applies them as byte-precise splices, and validates every result before it
@@ -13,37 +13,47 @@ code; Glyphon speaks tree.
 
 - **Structure for addressing** — symbol name-paths and revision-tagged handles
   instead of fragile line numbers and search/replace context.
-- **Text for content** — edits are code snippets, spliced at node boundaries;
+- **Text for content** — edits are code snippets spliced at node boundaries;
   everything outside the edit ranges stays byte-identical.
 - **Graph-aware writes** — rename knows every caller; delete reports every
   dependent; replacements ship with their impact list.
-- **Validated by default** — parse-or-reject on every write, dry-run previews,
-  all-or-nothing transactions, undo journal, optional compile/test gate.
+- **Validated by default** — parse-or-reject on every write, all-or-nothing
+  transactions, undo journal, optional compile/test gate.
 
-Status: **design phase** — no implementation yet. Python ≥ 3.12, greenfield.
+Glyphon is an **engine, not a harness**: one MCP server does the heavy lifting;
+thin per-harness adapters connect it to any agent. See [product.md](docs/product.md).
+
+Status: **design phase, draft v0.2** — no implementation yet. Python ≥ 3.12,
+greenfield, supply-chain-hardened.
 
 ## Design documents
 
 | Doc | What it covers |
 |---|---|
-| [docs/design.md](docs/design.md) | Thesis, goals, prior art, invariants, glossary |
-| [docs/architecture.md](docs/architecture.md) | Components, graph schema, indexer, language packs, servers |
-| [docs/tool-surface.md](docs/tool-surface.md) | The agent-facing API: tools, schemas, errors, worked session |
-| [docs/edit-engine.md](docs/edit-engine.md) | Addressing, splices, transactions, validation, undo |
-| [docs/evaluation.md](docs/evaluation.md) | Hypotheses, benchmarks, acceptance gates |
-| [docs/roadmap.md](docs/roadmap.md) | Milestones, risks, licensing, open decisions |
+| [design.md](docs/design.md) | Thesis, goals, invariants & policies, prior art, glossary |
+| [product.md](docs/product.md) | Engine + adapters, distribution, razor/blades monetization |
+| [architecture.md](docs/architecture.md) | Components, runtime, storage layout, concurrency, failure model |
+| [storage.md](docs/storage.md) | Ladybug graph schema, repository interface, indexer, vectors |
+| [language-packs.md](docs/language-packs.md) | Pack contract, Python/TS, scope model, optional LSP backend |
+| [tool-surface.md](docs/tool-surface.md) | The agent-facing API: tools, schemas, errors, worked session |
+| [edit-engine.md](docs/edit-engine.md) | Addressing, splices, transactions, validation, undo |
+| [embeddings.md](docs/embeddings.md) | Fixed model contract, setup flow, hosting, stability policy |
+| [supply-chain.md](docs/supply-chain.md) | Nix build, pinning, dependency policy, packaging, distribution |
+| [evaluation.md](docs/evaluation.md) | Hypotheses, benchmarks, acceptance gates |
+| [roadmap.md](docs/roadmap.md) | Milestones M0–M5, risks, open decisions |
+| [decisions.md](docs/decisions.md) | Decision log (the "why" behind the design) |
 
-## Planned quickstart (M2)
+## Planned quickstart (M3)
 
 ```sh
-pip install glyphon
-glyphon index --repo .            # build the graph
-glyphon mcp                       # serve the tool surface over MCP (stdio)
+docker compose up           # self-host: engine + optional services
+glyphon setup embeddings    # hosted subscription, or point at your EmbeddingGemma2
+glyphon mcp                 # serve the tool surface over MCP
 ```
 
 ## License
 
 Public domain. No copyright is claimed on the code in this repository; it is
-dedicated to the public domain (operator decision — see
-[docs/roadmap.md](docs/roadmap.md) §3). Third-party dependencies retain their
-own licenses.
+dedicated to the public domain (operator decision, IP cleared). Third-party
+dependencies retain their own licenses. See [product.md](docs/product.md) and
+[supply-chain.md](docs/supply-chain.md).

@@ -1,94 +1,74 @@
-# Glyphon — Roadmap & Commercialization
+# Glyphon — Roadmap
 
-Status: draft v0.1.
+Status: draft v0.2 · Milestones, risks, open decisions. Gates:
+[evaluation.md](evaluation.md). Decision rationale: [decisions.md](decisions.md).
 
-## 1. Milestones
+## 1. Milestones (spike-first)
 
-### M0 — Read side (the graph works)
-- Repo skeleton, packaging, config, state dir.
-- Parser pool + Python and TS language packs (extraction queries, body ranges).
-- SQLite graph store + incremental indexer + freshness checks.
-- Tools: `outline`, `inspect`, `where`, `uses`, `impact`, `search`,
-  `diagnostics`, `activate_repo`, `status`.
-- Exit: evaluation.md M0 gate (fixture-repo resolution accuracy, B4/B5).
+### M0 — Thesis spike
+~200-line write spike: tree-sitter parse, symbol lookup by query, one
+`replace_body` op, reparse validation; driven by a real agent on ~20 curated
+tasks (B0). Includes a Ladybug engine smoke test before the schema is committed.
+**Exit:** B0 gate. If the model can't drive the surface, stop and rethink.
 
-### M1 — Single-file write side (the thesis lands)
-- Edit engine: resolution, handles/revisions, splices, indentation
-  normalization, transactions, journal/undo.
-- Tools: `replace_body`, `insert_adjacent`, `delete`, `text_edit`,
-  `apply_batch` (single-file), validation pipeline.
-- Exit: B1 <1% apply failure, zero fidelity violations; B4 green.
+### M1 — Read side
+Repo skeleton, packaging, config, state dir. Parser pool + Python/TS packs.
+Ladybug graph + incremental indexer + freshness (I6). Tools: outline, inspect,
+where, uses, impact, search, diagnostics, activate_repo, status.
+**Exit:** M1 gate (resolution accuracy, B4/B5).
 
-### M2 — Cross-file + agent interfaces
-- Graph-checked `rename`, cross-file transactions, scope-uncertainty policy.
-- MCP stdio server + loopback HTTP API; surface versioning.
-- Exit: M2 gate (missed-caller zero on fixtures, B2 token win, parity tests).
+### M2 — Write engine (single-file)
+Resolution, handles/revisions, splices, indentation normalization, transactions,
+journal/undo, validation pipeline. Tools: replace_body, insert_adjacent, delete,
+text_edit, apply_batch (single-file).
+**Exit:** B1 <1% apply failure, 0 fidelity violations; B4 green.
 
-### M3 — Trails, task runs, published evidence
-- `trail` (deterministic ranking; optional embedding rerank extra).
-- Design-node indexing (`governs` links).
-- Isolated-checkout task-run mode with check gates (the full loop).
-- B3 evaluation + public methodology/report.
-- Exit: M3 gate; second language pack hardened.
+### M3 — Cross-file + servers + first adapter
+Graph-checked rename, cross-file transactions, scope-uncertainty policy. MCP
+stdio + streamable-HTTP servers; surface versioning. First reference adapter
+(OpenCode, dogfooded). Optional LSP resolution backend begins.
+**Exit:** M3 gate (0 missed callers, B2 token win, transport parity).
 
-### M4 — Product
-- Packaging: `pip/uv install glyphon`, single-command MCP setup; standalone
-  binary evaluation (PyInstaller/Nuitka) for non-Python users.
-- Docs site, quickstarts per agent harness, CHANGELOG + surface versioning.
-- Optional extras: LSP diagnostics enrichment, more language packs
-  (Go, Rust, Java), multi-repo sessions.
-- Commercial layer decision (below).
+### M4 — Semantic layer + published evidence
+Embeddings contract + setup flow + verify + `reembed`, exercised against the
+**dockerized embedder** (D17). `trail` (deterministic ranking; optional rerank).
+Design-node indexing. Isolated-checkout task-run mode with check gates. B3
+evaluation published.
+**Exit:** M4 gate. Hosted service NOT yet built.
 
-## 2. Risks and mitigations
+### M5 — Distribution + hosted blade
+Nix-built catalog image + compose packaging; Docker MCP Catalog submission;
+adapter SDK + conformance suite; docs site. **Cloudflare hosted embedding
+endpoint built here (near the end)** with auth/metering/seat layer; contract
+negotiation + one-year sunset mechanics tested.
+**Exit:** M5 gate.
 
-| Risk | Severity | Mitigation |
+## 2. Risks
+
+| Risk | Sev | Mitigation |
 |---|---|---|
-| Scope analysis accuracy (dynamic languages) | high | Conservative resolution + explicit `unresolved`/`scope_uncertain`; strict-mode refusal; never silent wrong renames. Measure resolution accuracy per pack (M0 gate). |
-| Grammar coverage gaps (exotic syntax) | med | tree-sitter ERROR-node reporting; `text_edit` escape hatch always available; per-pack fixture corpora. |
-| Agents mis-use the surface (skip navigation, force apply) | med | Tool descriptions encode the loop; refusals are actionable; eval B3 measures real agent behavior, not just engine correctness. |
-| Token overhead of previews/reports | med | Budgeted responses, compact diffs, cursor pagination; B2 tracks it. |
-| Rename semantics differ per language (re-exports, monkeypatching) | high | Per-pack rename rules; uncertain-site policy; document limits honestly per language. |
-| Index staleness under external edits | med | Hash re-verification at query and apply time (I7); watcher is an optimization only. |
-| License contamination from prior-art code | high | Clean-room rule: no code copied from any prior internal tooling or Aider-derived sources; concepts only. Dependency license audit gate before any release. |
+| Model can't drive the surface | high | M0 spike tests this first, before graph investment (B0). |
+| Ladybug youth / churn | med | Pin version; repository interface + export/import escape; B5 + smoke test. |
+| Scope accuracy (dynamic langs) | high | Conservative resolution + explicit uncertainty; strict refusal; optional LSP backend (M3). |
+| Grammar coverage gaps | med | ERROR-node reporting; text_edit escape; per-pack fixtures. |
+| Agent mis-use (skip nav, force apply) | med | Tool descriptions encode the loop; actionable refusals; B3 measures real behavior. |
+| Embedding endpoint wrong model | med | Verify model id/dims/normalization/contract; refuse, never degrade. |
+| Hosted inference cost during dev | med | Dockerized embedder for dev/test; hosted built M5 (D17). |
+| License contamination | high | Clean-room concepts only; dependency audit gate; permissive fixtures. |
 
-## 3. Licensing & commercialization
+## 3. Open decisions
 
-- **Own code:** public domain (operator decision, IP counsel). All code is
-  AI-generated; no copyright is claimed and no license file is applied.
-  Business model: give the product away; sell support or adopt SaaS.
-  Note: third-party dependency licenses still apply to the dependencies
-  themselves regardless of our code's status — the audit gate below stands.
-- **Dependencies:** core deps are MIT/BSD/PSF (architecture.md §2). Audit gate:
-  CI check that every runtime dependency (including each tree-sitter grammar)
-  is permissive; no GPL/AGPL in the core distribution. Optional extras are
-  isolated so their licenses never infect the core.
-- **Clean-room provenance:** methods are reimplemented from documented
-  concepts; no source copied from internal Elixir tooling or its
-  Aider-derived portions. Keep a PROVENANCE.md noting the rule and the
-  public prior art consulted (Serena, ast-grep, tree-sitter docs, papers).
-- **Benchmarks/fixtures:** permissive-licensed repos only; no private code
-  shipped (evaluation.md §5).
-- **Name:** "Glyphon" is locked; IP clearance completed by the operator.
+1. **HTTP lib:** FastAPI+uvicorn vs stdlib-only (fewer deps, more code).
+2. **Task-run isolation:** git worktrees (requires git) vs copy-based (works
+   anywhere) — lean worktrees with copy fallback.
+3. **Ladybug PyPI name:** `ladybug` vs `ladybugdb` — verify at implementation.
+4. **TEI EmbeddingGemma2 support:** v1 confirmed; v2 unverified — confirm before
+   recommending TEI for v2.
+5. **Pricing:** ~$10/seat is a placeholder; operator's call.
 
-## 4. Packaging & distribution
+## 4. Related
 
-- Python ≥ 3.12; `uv`-friendly; `pip install glyphon` → `glyphon mcp` /
-  `glyphon serve` / `glyphon index` CLI entry points.
-- Zero required services; SQLite embedded; grammars bundled via wheels.
-- MCP config snippets published for major agent harnesses.
-- Semver; tool-surface version independent of package version (surface: 1).
-- Telemetry: none by default; any future analytics opt-in and documented.
-
-## 5. Decisions and open questions
-
-Decided: name (Glyphon, IP cleared); licensing (public domain, no license
-file; support/SaaS business model).
-
-Open:
-
-1. **First language pair:** Python + TS assumed; confirm or swap (C? Go?).
-2. **HTTP server dep:** FastAPI+uvicorn vs stdlib-only (fewer deps, more code).
-3. **Embedding extra:** local model choice for trail rerank (deferred to M3;
-   must run CPU-only, no service).
-4. **Task-run isolation:** git worktrees (requires git) vs copy-based
-   isolation (works anywhere) — lean worktrees with copy fallback.
+- [evaluation.md](evaluation.md) — the gates that close each milestone.
+- [embeddings.md](embeddings.md) — semantic layer (M4) and hosted blade (M5).
+- [supply-chain.md](supply-chain.md) — packaging and distribution (M5).
+- [decisions.md](decisions.md) — why the milestones are ordered this way.

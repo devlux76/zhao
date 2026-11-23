@@ -1,0 +1,125 @@
+# Glyphon — Storage
+
+Status: draft v0.2 · The graph, vectors, and indexer. Engine choice rationale:
+[decisions.md](decisions.md) D4–D5.
+
+## 1. Engine: LadybugDB (embedded)
+
+We do not hand-roll a graph or vector store. The engine is **LadybugDB** — the
+active, MIT-licensed community successor to Kuzu (Kuzu was archived in October
+2025 when its team was acqui-hired; Ladybug continues the embedded/columnar/
+typed-Cypher design with native full-text and vector indexes, NaviX vector
+search).
+
+Properties that matter here:
+- **Embedded, in-process** (like SQLite) — no server, no service container.
+- **Cypher** property-graph queries — `where`/`uses`/`impact` are native
+  traversals, not recursive SQL CTEs.
+- **Native FTS + vector index** — one engine covers graph, full-text, and
+  vectors; Qdrant is optional scale-out only.
+- **MIT**, single-file/dir storage, serializable ACID, multi-core reads.
+
+Cautions (accepted with eyes open):
+- Young fork, monthly release churn; 0.22's headline was checkpoint/data-
+  integrity fixes. **Pin a version**; do not ride latest ([supply-chain.md](supply-chain.md)).
+- Concurrent writes experimental upstream — our single-writer indexer doesn't
+  need them.
+- Columnar heart is analytical; our shape is point lookups + bounded BFS +
+  frequent small writes. Upstream added lookup joins and low-latency work for
+  this; **prove it in the B5 gate and the M0 spike smoke test**
+  ([evaluation.md](evaluation.md)).
+- Verify the PyPI package name at implementation (`ladybug` vs `ladybugdb`).
+
+## 2. Repository interface
+
+Marry the interface, not the engine. All storage access goes through a
+repository interface so the engine is swappable:
+
+```python
+class Repository(Protocol):
+    def upsert_file(self, file: FileRecord, symbols, refs) -> None: ...
+    def symbols(self, path, name_path=None) -> list[Symbol]: ...
+    def refs_to(self, symbol_id) -> list[Ref]: ...
+    def impact(self, symbol_id, depth, budget) -> list[list[Symbol]]: ...
+    def vector_upsert(self, collection, ids, vectors) -> None: ...
+    def vector_search(self, collection, query, k) -> list[Hit]: ...
+    def fts(self, text, limit) -> list[Symbol]: ...
+    def export(self) -> ExportBundle: ...   # escape hatch
+    def import_(self, bundle) -> None: ...
+```
+
+Ladybug is the default implementation; Qdrant can back `vector_*` at scale;
+export/import is the migration escape hatch.
+
+## 3. Property graph schema (Cypher sketch)
+
+```cypher
+CREATE NODE TABLE File(
+  path STRING, lang STRING, sha256 STRING, mtime_ns INT64,
+  indexed_at INT64, PRIMARY KEY(path));
+
+CREATE NODE TABLE Symbol(
+  id INT64, file STRING, name_path STRING, kind STRING,
+  start_byte INT64, end_byte INT64, body_start INT64, body_end INT64,
+  sig_hash STRING, PRIMARY KEY(id));
+
+CREATE NODE TABLE Ref(
+  id INT64, file STRING, target_name STRING, kind STRING,
+  start_byte INT64, end_byte INT64, resolved BOOL, PRIMARY KEY(id));
+
+CREATE NODE TABLE DesignNode(
+  id INT64, doc_path STRING, section STRING, body STRING, PRIMARY KEY(id));
+
+CREATE REL TABLE DEFINES(FROM File TO Symbol);
+CREATE REL TABLE USES(FROM Ref TO Symbol);        // resolved refs
+CREATE REL TABLE IN_SYMBOL(FROM Ref TO Symbol);   // containing symbol
+CREATE REL TABLE IMPORTS(FROM File TO File);
+CREATE REL TABLE GOVERNS(FROM DesignNode TO Symbol);
+```
+
+`impact` is a bounded BFS over `USES`/`IN_SYMBOL` reversed; `uses` is a direct
+traversal; `where` uses FTS + exact match. Unresolved refs are kept and surfaced
+with `resolved: false` (never silently dropped).
+
+## 4. Vectors and full-text
+
+- **Vector collections keyed by `(repo, contract-version)`** — the embedding
+  model contract is versioned ([embeddings.md](embeddings.md)). Within a major
+  version, one collection; during a model migration's one-year runway, two
+  coexist (the managed exception).
+- Ladybug's native vector index (NaviX) is the default; Qdrant backs the same
+  `vector_*` interface when a deployment outgrows embedded search.
+- FTS index on `Symbol.name_path` for identifier search.
+
+## 5. Indexer
+
+Pipeline per file: **walk → hash → parse → extract → store**.
+
+- Walk: `git ls-files` when available (respects .gitignore), else directory walk
+  with ignore rules; build artifacts excluded by default.
+- Hash: sha256; unchanged ⇒ skip (incremental).
+- Parse: tree-sitter via the parser pool; trees cached per (path, revision).
+- Extract: language-pack queries yield symbols (with body ranges) and refs.
+- Store: single transaction per file; cross-file resolution deferred over dirty
+  files' import edges.
+- Freshness (I6): queries check file hashes for touched files; stale files
+  re-indexed synchronously before answering. Optional watcher pre-warms but is
+  never required for correctness.
+- Design nodes: markdown headings from `docs/`; `governs` links via an explicit
+  convention.
+- Single-writer; checkpoint/WAL behavior pinned to a tested Ladybug version.
+
+## 6. Performance gate
+
+B5 ([evaluation.md](evaluation.md)) targets Ladybug: cold index ≥ 500 files/s/
+core; incremental single-file update < 50 ms; where/uses/impact p95 < 100 ms on
+a 10k-file repo. The M0 spike includes an engine smoke test before the schema
+is committed.
+
+## 7. Related
+
+- [architecture.md](architecture.md) — where storage sits in the system.
+- [embeddings.md](embeddings.md) — model contract and collection versioning.
+- [language-packs.md](language-packs.md) — extraction queries and resolution.
+- [evaluation.md](evaluation.md) — B4 round-trip, B5 performance.
+- [decisions.md](decisions.md) — D4 (Ladybug), D5 (Qdrant optional).

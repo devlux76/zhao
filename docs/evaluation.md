@@ -1,89 +1,81 @@
 # Glyphon — Evaluation
 
-Status: draft v0.1 · How we know the thesis is right, and what "done" means
-per milestone.
+Status: draft v0.2 · How we know the thesis is right, and what "done" means per
+milestone ([roadmap.md](roadmap.md)).
 
 ## 1. Hypotheses
 
-- **H1 — Reliability.** Structural addressing eliminates the edit-apply
-  failure class of text search/replace (no-match, multi-match, stale context).
-  Target: <1% apply failures vs a typical 5–15% for text baselines.
+- **H0 — Surface usability.** An untrained frontier model can reliably drive the
+  structural edit surface (names + code, no AST). Tested first, in the M0 spike.
+- **H1 — Reliability.** Structural addressing eliminates the edit-apply failure
+  class of text search/replace. Target: <1% apply failures vs 5–15% typical.
 - **H2 — Context efficiency.** Outline-first navigation + zoom costs fewer
-  context tokens than full-file reads for the same completed tasks.
-  Target: ≥40% reduction in read-side tokens on multi-file tasks.
-- **H3 — End-to-end quality.** With a fixed agent model, Glyphon's surface
-  yields ≥ parity task success vs text editing, and strictly better success
-  on rename/refactor-heavy tasks (graph-checked cross-file edits).
-- **H4 — Fidelity.** Edits preserve all bytes outside splice ranges,
-  including comments, formatting, and line endings. Target: 100% (property).
+  context tokens than full-file reads. Target: ≥40% read-side reduction on
+  multi-file tasks.
+- **H3 — End-to-end quality.** With a fixed model, Glyphon yields ≥ parity task
+  success vs text editing, and strictly better on rename/refactor-heavy tasks.
+- **H4 — Fidelity.** Edits preserve all bytes outside splice ranges. Target 100%.
 
 ## 2. Benchmarks
 
-### B1 — Apply-reliability suite (synthetic, M1 exit gate)
-- ~300 curated edit tasks across 5+ permissive-licensed repos (Python, TS):
-  body replacements, inserts, deletes, renames, partial-expression edits,
-  edits near ambiguous names, edits after prior edits shifted lines.
-- Each task: ground-truth post-image + check command.
-- Metrics: apply-failure rate, wrong-target rate, byte-fidelity violations,
-  syntax-rejection rate (should be ~0 for valid ground-truth snippets).
-- Baselines: (a) exact search/replace with uniqueness discipline,
-  (b) line-number edits, (c) full-file rewrite.
-
-### B2 — Token-efficiency (M2 exit gate)
-- Same tasks as B1 plus 20 multi-file feature tasks; fixed agent model;
-  measure read-side tokens, write-side tokens, total tokens to completion.
-- Compare: Glyphon surface vs full-file-read + search/replace vs
-  symbol-only editing without the graph (ablation: what does the graph buy?).
-
-### B3 — End-to-end tasks (M3 exit gate)
-- SWE-bench-lite subset (license-clean instances) + a refactor suite
-  (rename-with-callers, extract-function, signature-change propagation).
-- Fixed model, fixed prompt scaffold, N runs per task; report pass@1 of the
-  repo's own tests, tokens, wall time.
-- Baselines: same agent with text tools; same agent with symbol tools but no
-  impact/uses (graph ablation).
-
-### B4 — Fidelity properties (continuous, from M1)
-- Property tests (Hypothesis): random valid programs × random valid splice
-  sets ⇒ assert byte-identity outside ranges, parse-clean results, comment
-  preservation, CRLF preservation, UTF-8 integrity.
-- Round-trip: parse → index → resolve every symbol → re-read ranges ⇒
-  ranges always match live tree (index freshness, I7).
-
-### B5 — Index performance (continuous)
-- Cold index and incremental re-index time on repos of 1k / 10k / 100k files;
-  query latency p50/p95 for where/uses/impact. Targets: cold index ≥ 500
-  files/s/core; incremental single-file update < 50 ms; queries < 100 ms p95
-  on 10k-file repos.
+- **B0 — Spike usability (M0 gate).** ~20 curated edit tasks driven by a real
+  agent through a minimal spike (tree-sitter parse, symbol lookup by query, one
+  `replace_body`, reparse validation) + a Ladybug engine smoke test
+  ([storage.md](storage.md)). Measures whether the model fumbles the surface;
+  if it does, no graph investment saves us.
+- **B1 — Apply-reliability suite.** ~300 curated tasks across 5+ permissive
+  repos (Python, TS): replacements, inserts, deletes, renames, partial
+  expressions, ambiguous names, edits after line shifts. Ground-truth post-image
+  + check command. Metrics: apply-failure, wrong-target, fidelity violations,
+  syntax-rejection. Baselines: search/replace, line-number edits, full rewrite.
+- **B2 — Token-efficiency.** B1 tasks + 20 multi-file feature tasks; fixed model;
+  read/write/total tokens. Compare Glyphon vs full-read+search/replace vs
+  symbol-only-no-graph (ablation: what the graph buys).
+- **B3 — End-to-end.** SWE-bench-lite subset (license-clean) + a novel refactor
+  suite (rename-with-callers, extract-function, signature propagation). Fixed
+  model/scaffold, N runs; pass@1 of repo tests, tokens, wall time. Baselines:
+  text tools; symbol tools without impact/uses.
+- **B4 — Fidelity properties (continuous).** Hypothesis: random valid programs ×
+  random valid splice sets ⇒ byte-identity outside ranges, parse-clean, comment
+  + CRLF + UTF-8 preservation. Round-trip: parse→index→resolve every symbol⇒
+  ranges match live tree (I6).
+- **B5 — Index performance (continuous, Ladybug).** Cold + incremental index on
+  1k/10k/100k-file repos; query p50/p95. Targets: cold ≥500 files/s/core;
+  incremental single-file <50 ms; where/uses/impact p95 <100 ms on 10k files.
 
 ## 3. Metrics definitions
 
-- **Apply failure:** tool returned an error for a task whose ground-truth
-  edit is expressible in the surface (excludes genuinely ambiguous tasks,
-  which are scored separately as "correct refusal").
+- **Apply failure:** error for a task whose ground-truth edit is expressible
+  (excludes genuinely ambiguous tasks, scored as "correct refusal").
 - **Correct refusal:** ambiguous/uncertain input correctly rejected with
-  actionable candidates. Counted as success, not failure — I2 is a feature.
-- **Read-side tokens:** tokens in tool responses consumed before the first
-  write of a task.
-- **Fidelity violation:** any byte outside declared splice ranges differs
-  from pre-image (excluding the intended replacement).
+  actionable candidates — a success (I2 is a feature).
+- **Read-side tokens:** tool-response tokens consumed before the first write.
+- **Fidelity violation:** any byte outside declared splice ranges differs from
+  pre-image (excluding the intended replacement).
 
 ## 4. Acceptance gates
 
 | Milestone | Gate |
 |---|---|
-| M0 (read side) | B4 round-trip + B5 targets met; where/uses/impact correct on a hand-verified fixture repo (≥95% ref resolution on Python, ≥90% on TS, remainder explicitly flagged unresolved). |
-| M1 (single-file writes) | B1: <1% apply failure, 0 fidelity violations, 0 silent wrong-targets; B4 green. |
-| M2 (cross-file + servers) | B1 rename subset: 100% of resolved sites updated, 0 missed callers on fixture repo; B2 ≥40% read-token reduction; MCP + HTTP parity tests. |
-| M3 (trails + eval publish) | B3: ≥ parity overall, ≥+10 pts on refactor suite vs text baseline; results published with methodology. |
+| M0 (spike) | B0: agent completes ≥80% of spike tasks via the surface; Ladybug smoke test passes (CRUD + bounded BFS + vector upsert/search). |
+| M1 (read side) | B4 round-trip + B5 targets; where/uses/impact ≥95% ref resolution Python, ≥90% TS on fixtures, remainder flagged unresolved. |
+| M2 (single-file writes) | B1 <1% apply failure, 0 fidelity violations, 0 silent wrong-targets; B4 green. |
+| M3 (cross-file + servers) | B1 rename subset: 100% resolved sites updated, 0 missed callers on fixtures; B2 ≥40% read-token reduction; MCP stdio + streamable-HTTP parity. |
+| M4 (semantic + eval) | B3 ≥ parity overall, ≥+10 pts refactor suite vs text baseline; embeddings setup/verify/reembed exercised against dockerized embedder; results published. |
+| M5 (distribution + hosted) | Catalog image passes Toolkit constraints; hosted endpoint auth/metering/seat verified; contract-version negotiation + sunset tested. |
 
 ## 5. Dataset hygiene
 
-- Benchmark repos: permissive licenses only (MIT/BSD/Apache); record license
-  per instance; no copyleft code in shipped fixtures.
-- No private/internal code in any published benchmark or fixture.
-- Contamination note: SWE-bench instances may be in model pretraining; report
-  refactor-suite results (novel, generated) as the primary generalization
-  evidence, SWE-bench as secondary.
-- All fixtures versioned in-repo under `bench/` with ground-truth post-images
-  and check commands; deterministic, hermetic runs (no network).
+Permissive-licensed repos only (MIT/BSD/Apache); license recorded per instance;
+no copyleft in shipped fixtures; no private/internal code published. Fixtures
+versioned under `bench/` with ground-truth post-images + check commands;
+hermetic, deterministic, no network. Contamination note: SWE-bench may be in
+pretraining — report the novel refactor suite as primary generalization
+evidence, SWE-bench secondary.
+
+## 6. Related
+
+- [roadmap.md](roadmap.md) — milestones these gates close.
+- [storage.md](storage.md) — B5 targets Ladybug.
+- [edit-engine.md](edit-engine.md) — B4 properties test the invariants.
+- [embeddings.md](embeddings.md) — M4/M5 embedding gates.
