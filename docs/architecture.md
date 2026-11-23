@@ -47,7 +47,7 @@ the compose stack ([supply-chain.md](supply-chain.md)). No GPU required.
 
 ## 2. Runtime and core dependencies
 
-Python ≥ 3.12. Async server layer; sync core (parsing/indexing CPU-bound, run in
+Latest stable Python, pinned exactly (currently 3.15; see [supply-chain.md](supply-chain.md)). Async server layer; sync core (parsing/indexing CPU-bound, run in
 a worker pool). The core closure is **ML-free** — heavy ML dependencies live
 only in the optional embedding containers ([supply-chain.md](supply-chain.md)).
 
@@ -57,7 +57,7 @@ only in the optional embedding containers ([supply-chain.md](supply-chain.md)).
 | `tree-sitter-language-pack` (or grammar wheels) | grammars | MIT; verify each |
 | `ladybug` (PyPI name to verify) | embedded graph + FTS + vector | MIT |
 | `mcp` (official Python SDK) | MCP stdio + streamable-HTTP | MIT |
-| HTTP lib (`fastapi`+`uvicorn` or stdlib — open) | loopback HTTP API | MIT/BSD |
+| `fastapi` + `uvicorn` (+ `pydantic`) | loopback HTTP API + schema validation; mounts MCP streamable-HTTP | MIT/BSD |
 | `platformdirs` | XDG state paths | BSD |
 | stdlib `sqlite3` | undo journal, config cache | PSF |
 

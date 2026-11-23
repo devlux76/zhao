@@ -101,5 +101,20 @@ EmbeddingGemma2 exists) — tests the real containerized path, avoids inference
 bills. Cloudflare hosted endpoint (auth/metering/seats) built at M5, near the
 end. → [embeddings.md](embeddings.md), [roadmap.md](roadmap.md).
 
+## D18 — Python, latest stable, pinned
+Language confirmed: Python (not Go). Go's cgo tax on the two native engines
+(tree-sitter, Ladybug) erodes its distribution/supply-chain edge; Python's clean
+FFI plus Docker/Nix distribution wins. Standard: **latest stable Python** (no
+legacy debt), pinned by exact version + hash in Nix; the exact pin is the newest
+release with native-engine wheels (3.15 current; 3.14 until Ladybug/tree-sitter
+ship 3.15 wheels). Advance deliberately (D8), never a floating tag.
+→ [architecture.md](architecture.md), [supply-chain.md](supply-chain.md).
+
+## D19 — FastAPI for the HTTP surface
+FastAPI + uvicorn (+ pydantic) for the loopback HTTP API; pydantic validation
+maps to the structured tool schemas and error taxonomy; can mount MCP
+streamable-HTTP. Justified MIT/BSD deps; resolves the stdlib-only alternative.
+→ [architecture.md](architecture.md), [tool-surface.md](tool-surface.md).
+
 ## Open (see roadmap.md §3)
-HTTP lib choice; task-run isolation; Ladybug PyPI name; TEI v2 support; pricing.
+Task-run isolation; Ladybug PyPI name; pricing.

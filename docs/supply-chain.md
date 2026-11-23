@@ -28,6 +28,11 @@ Stay current without floating: update deliberately on a cadence —
 `nix flake update`, review the diff, test, commit the new lock. Current *and*
 verified.
 
+**Python standard:** latest stable release (no legacy debt), pinned by exact
+version + hash. The pin is the newest release for which our native engines
+(Ladybug, tree-sitter) publish wheels — 3.15 is current; pin 3.14 only until
+3.15 wheels land, then bump. Advance deliberately, never a floating tag.
+
 ## 3. Dependency policy
 
 Avoid the node_modules nightmare: thousands of unexplained, unremovable
@@ -52,7 +57,7 @@ transitive deps. The policy (converged, [decisions.md](decisions.md) D9):
 | tree-sitter | parsing/queries; decades of grammar correctness | MIT |
 | ladybug | embedded graph+FTS+vector; do not hand-roll a DB | MIT |
 | mcp SDK | protocol implementation; protocol churn makes hand-roll a trap | MIT |
-| HTTP lib | loopback API; hand-rolled HTTP is a vulnerability source | MIT/BSD |
+| fastapi + uvicorn + pydantic | loopback API + schema validation; hand-rolled HTTP is a vulnerability source | MIT/BSD |
 | platformdirs | XDG paths across OSes | BSD |
 | stdlib sqlite3 | undo journal; zero extra dep | PSF |
 

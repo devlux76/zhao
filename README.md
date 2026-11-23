@@ -23,7 +23,7 @@ code; Glyphon speaks tree.
 Glyphon is an **engine, not a harness**: one MCP server does the heavy lifting;
 thin per-harness adapters connect it to any agent. See [product.md](docs/product.md).
 
-Status: **design phase, draft v0.2** — no implementation yet. Python ≥ 3.12,
+Status: **design phase, draft v0.2** — no implementation yet. Latest stable Python (pinned),
 greenfield, supply-chain-hardened.
 
 ## Design documents

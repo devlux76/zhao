@@ -58,11 +58,10 @@ negotiation + one-year sunset mechanics tested.
 
 ## 3. Open decisions
 
-1. **HTTP lib:** FastAPI+uvicorn vs stdlib-only (fewer deps, more code).
-2. **Task-run isolation:** git worktrees (requires git) vs copy-based (works
+1. **Task-run isolation:** git worktrees (requires git) vs copy-based (works
    anywhere) — lean worktrees with copy fallback.
-3. **Ladybug PyPI name:** `ladybug` vs `ladybugdb` — verify at implementation.
-4. **Pricing:** ~$10/seat is a placeholder; operator's call.
+2. **Ladybug PyPI name:** `ladybug` vs `ladybugdb` — verify at implementation.
+3. **Pricing:** ~$10/seat is a placeholder; operator's call.
 
 ## 4. Related
 
