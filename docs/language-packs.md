@@ -57,11 +57,74 @@ flagged uncertain. Strict mode refuses apply while any affected file has
 uncertain sites; non-strict applies with explicit warnings. String literals and
 comments are not refs and are not auto-renamed (listed informationally).
 
-## 5. Adding a pack
+## 5. Coverage target: TIOBE top 20
 
-A new language is a new pack implementing the contract plus a fixture corpus
-for the resolution-accuracy gate ([evaluation.md](evaluation.md), M1). Go, Rust,
-Java are candidates post-v1 ([roadmap.md](roadmap.md)).
+**Target (operator, 2026-11-23):** support at least the TIOBE top 20 without
+a core redesign. Assessment against the built architecture: the core is
+language-neutral — graph schema (free strings: `lang`, `kind`, `name_path`),
+pack registry + extension dispatch (`packs/__init__.py:119-132`), byte-range
+splice + grammar-based validation (`write.py`), and a parameterized resolver
+(`MapResolver` takes per-language `mapper`/`target_ids`, `resolve.py:283-310`).
+Language-specific work is confined to packs + resolution analysis. Coverage
+is therefore **incremental pack work, not structural** — with three honest
+risk classes below.
+
+Matrix (TIOBE, November 2026; grammar = tree-sitter availability):
+
+| # | Language | Grammar | Path / notes |
+|---|---|---|---|
+| 1 | Python | solid | **shipped** (M1) |
+| 2 | C | solid | pack; `#include` ≠ module import: include-path mapper, decl-vs-defn, header/TU model |
+| 3 | Java | solid | pack; package/classpath source-root mapper, FQN resolution |
+| 4 | C++ | solid | pack; namespaces/templates + C's header model; hardest scope semantics |
+| 5 | C# | solid | pack; namespaces + `using`, project/solution source roots |
+| 6 | JavaScript | solid | designed as one pack with TS (§2); only `.ts/.tsx` registered today (`typescript.py:60`) — `.js/.jsx` + JS semantics is near-term work |
+| 7 | R | solid | pack; dynamic ⇒ conservative rules degrade to `resolved:false` |
+| 8 | SQL | partial (dialects) | different symbol model (tables/views/procedures); dialect strategy required |
+| 9 | Visual Basic | weak/community | LSP backend (§3) or reduced-fidelity extraction with explicit uncertainty |
+| 10 | Go | solid | pack; package-path imports map cleanly onto `ExtractedImport` |
+| 11 | Rust | solid | pack; modules/traits; macro-generated code flagged uncertain |
+| 12 | PHP | solid | pack; dynamic, namespaces |
+| 13 | Fortran | available (free-form; fixed-form weak) | pack with dialect caveat |
+| 14 | Scratch | none (visual blocks, JSON projects) | **excluded by design** — not a text-editing target; not a redesign risk |
+| 15 | Perl | available (context-sensitive) | LSP backend candidate; conservative refusal meanwhile |
+| 16 | MATLAB | weak/community | LSP backend candidate |
+| 17 | Assembly | partial (dialect-specific) | reduced-fidelity extraction; flat symbol model |
+| 18 | Swift | solid/community | pack |
+| 19 | Delphi/Object Pascal | community | LSP backend candidate |
+| 20 | Dart | community/solid | pack |
+
+TypeScript (#41) already ships — strategic (M6 port + web ecosystem), not
+TIOBE-driven.
+
+**Risk classes (why no redesign is needed):**
+- **A. Import semantics differ** (C/C++ include paths, Java/C# source roots,
+  Go package paths): `ExtractedImport` (module/names/source_names/alias) is
+  expressive enough; the resolver's `mapper` is already a per-language
+  callback. Mapper work, not schema change.
+- **B. Symbol kinds beyond function/class/method** (interface, struct,
+  trait, enum, namespace, type alias): `kind` is a free string; per-pack
+  `name_path` conventions. No schema change.
+- **C. No viable grammar** (Visual Basic, MATLAB, Delphi, Perl, Assembly
+  dialects): the optional LSP backend (§3, M3+) is the designed answer;
+  fallback is reduced-fidelity extraction with explicit uncertainty —
+  never guessing (I2). Scratch is excluded (visual, not text).
+
+**Staging (post-dogfooding; M2 focus unchanged):**
+- Wave 1 (M3+): JavaScript completion, Go, Java, C, C++, C# — the
+  solid-grammar top 10 minus Python.
+- Wave 2 (M4+): Rust, PHP, R, Swift, Dart, Fortran, SQL (dialect strategy).
+- Wave 3 (LSP-backend maturity): Visual Basic, Perl, MATLAB, Delphi,
+  Assembly — or explicit reduced-fidelity packs.
+
+Every pack ships a resolution-accuracy gate corpus (the M1 gate pattern,
+[evaluation.md](evaluation.md)). The **zero-false-positive invariant is
+universal**: a pack that cannot resolve conservatively reports
+`resolved:false` / `scope_uncertain`; it never guesses.
+
+**Redesign trigger:** if a language forces a change to the graph schema,
+the splice contract, or surface semantics, that is a design review (M6
+forum) — not an ad-hoc core edit.
 
 ## 6. Related
 

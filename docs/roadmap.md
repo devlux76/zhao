@@ -78,6 +78,19 @@ plan reusing the B0 corpus against a TS surface.
 2. **Ladybug PyPI name:** `ladybug` vs `ladybugdb` — verify at implementation.
 3. **Pricing:** ~$10/seat is a placeholder, to be finalized.
 
+## 4. Language coverage target
+
+Support at least the **TIOBE top 20** without a core redesign
+([language-packs.md §5](language-packs.md): full matrix, risk classes,
+waves). The core is language-neutral by construction (pack registry,
+free-string graph schema, byte-range splice, parameterized resolver);
+coverage is incremental pack work staged post-dogfooding: wave 1 (M3+)
+JavaScript/Go/Java/C/C++/C#, wave 2 (M4+) Rust/PHP/R/Swift/Dart/Fortran/SQL,
+wave 3 via the optional LSP backend for grammar-poor languages (Visual
+Basic, Perl, MATLAB, Delphi, Assembly). Scratch excluded (visual, not text).
+Zero-false-positive resolution holds for every pack; a language that forces
+a core contract change triggers a design review, not an ad-hoc edit.
+
 ## 4. Related
 
 - [evaluation.md](evaluation.md) — the gates that close each milestone.
