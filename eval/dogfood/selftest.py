@@ -31,6 +31,20 @@ ST_TASKS = [
 ]
 
 
+ST_CLASS = (
+    b"class Calc:\n"
+    b"    def add(self, a, b):\n        return a + b\n\n"
+    b"    def sub(self, a, b):\n        return a - b\n"
+)
+ST_CLASS_TASKS = [
+    {"id": "st-01", "category": "return-expression", "navigation": False,
+     "target": {"file": "alpha.py", "name_path": "Calc/add"},
+     "instruction": "make the method subtract",
+     "checks": [{"kind": "body_contains", "file": "alpha.py", "name_path": "Calc/add",
+                  "text": "a - b"}, {"kind": "parses", "file": "alpha.py"}]},
+]
+
+
 def _rec(tool: str, args: dict, payload: dict, is_error: bool = False,
          task: str | None = None) -> dict:
     r = {"ts": "2026-01-01T00:00:00+00:00", "tool": tool, "args": args,
@@ -83,6 +97,8 @@ def selftest(score_run) -> tuple[bool, list[str]]:
     ok = True
     both = _spliced("sub", "return a + b", _spliced("add", "return a - b"))
     only_add = _spliced("add", "return a - b")
+    cls_method = _spliced("Calc/add", "return a - b", ST_CLASS)
+    cls_sibling = _spliced("Calc/sub", "return a * b", cls_method)
 
     clean_calls = [
         _rec("where", {"name": "sub"}, [], task="st-02"),
@@ -94,24 +110,25 @@ def selftest(score_run) -> tuple[bool, list[str]]:
         _apply_rec("st-02", "sub", "return a + b"),
     ]
     scenarios = [
-        # name, final bytes, calls, expected gates, expected completed ids
-        ("clean_pass", both, clean_calls,
+        # name, files, tasks, final bytes, calls, expected gates, completed ids
+        ("clean_pass", {"alpha.py": ST_ALPHA}, ST_TASKS, both, clean_calls,
          {"apply_failure": True, "fidelity": True, "wrong_target": True, "navigation": True},
          {"st-01", "st-02"}),
-        ("apply_failure", both,
+        ("apply_failure", {"alpha.py": ST_ALPHA}, ST_TASKS, both,
          [_apply_rec("st-01", "add", "return +", ok=False)] + clean_calls,
          {"apply_failure": False, "fidelity": True, "wrong_target": True, "navigation": True},
          {"st-01", "st-02"}),
-        ("fidelity_violation", only_add + b"# stray comment outside any body\n",
+        ("fidelity_violation", {"alpha.py": ST_ALPHA}, ST_TASKS,
+         only_add + b"# stray comment outside any body\n",
          [c for c in clean_calls if c.get("task") != "st-02"],
          {"apply_failure": True, "fidelity": False, "wrong_target": True, "navigation": True},
          {"st-01"}),
-        ("wrong_target", _spliced("sub", "return a * b"),
+        ("wrong_target", {"alpha.py": ST_ALPHA}, ST_TASKS, _spliced("sub", "return a * b"),
          [_rec("where", {"name": "sub"}, [], task="st-02"),
           _apply_rec("st-01", "sub", "return a * b")],
          {"apply_failure": True, "fidelity": True, "wrong_target": False, "navigation": True},
          set()),
-        ("missing_navigation", both,
+        ("missing_navigation", {"alpha.py": ST_ALPHA}, ST_TASKS, both,
          [_rec("inspect", {"path": "alpha.py", "name_path": "add"}, {}, task="st-01"),
           _apply_rec("st-01", "add", "return a - b"),
           _rec("outline", {"path": "alpha.py"}, {}, task="st-02"),
@@ -121,16 +138,29 @@ def selftest(score_run) -> tuple[bool, list[str]]:
         # Completion is byte-based (brief: "completion via its check against
         # the clone's final bytes"); the surface bypass is caught by the
         # fidelity gate, which fails the run regardless.
-        ("unlogged_mutation", only_add, [],
+        ("unlogged_mutation", {"alpha.py": ST_ALPHA}, ST_TASKS, only_add, [],
          {"apply_failure": True, "fidelity": False, "wrong_target": True, "navigation": True},
+         {"st-01"}),
+        # Containment (found by the M2.3 exit run): editing a METHOD body
+        # necessarily changes the enclosing class's body bytes. Ancestors
+        # and descendants of the target are expected changes, not wrong
+        # targets; unrelated siblings still fail.
+        ("method_edit_clean", {"alpha.py": ST_CLASS}, ST_CLASS_TASKS, cls_method,
+         [_rec("inspect", {"path": "alpha.py", "name_path": "Calc/add"}, {}, task="st-01"),
+          _apply_rec("st-01", "Calc/add", "return a - b")],
+         {"apply_failure": True, "fidelity": True, "wrong_target": True, "navigation": True},
+         {"st-01"}),
+        ("sibling_method_wrong", {"alpha.py": ST_CLASS}, ST_CLASS_TASKS, cls_sibling,
+         [_apply_rec("st-01", "Calc/add", "return a - b")],
+         {"apply_failure": True, "fidelity": False, "wrong_target": False, "navigation": True},
          {"st-01"}),
     ]
     with tempfile.TemporaryDirectory(prefix="glyphon-dogfood-selftest-") as td:
-        for name, final, calls, gates, completed in scenarios:
+        for name, files, tasks, final, calls, gates, completed in scenarios:
             root = Path(td) / name
             try:
-                clone = _mk_run(root, {"alpha.py": ST_ALPHA}, {"alpha.py": final})
-                report = score_run(clone, calls, ST_TASKS, {"alpha.py": ST_ALPHA})
+                clone = _mk_run(root, files, {"alpha.py": final})
+                report = score_run(clone, calls, tasks, files)
                 problems = []
                 if report["gates"] != gates:
                     problems.append(f"gates {report['gates']} != expected {gates}")

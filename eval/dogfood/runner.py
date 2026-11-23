@@ -283,7 +283,17 @@ def score_run(clone: Path, calls: list[dict], tasks: list[dict],
         if defs_changed:
             wrong.append(f"definitions added/removed in {f}")
             continue
-        outside = sorted(body_changed - allowed[f])
+        # Containment: a body edit at name_path P necessarily changes the
+        # byte ranges of P's ancestors (enclosing scopes, e.g. the class of
+        # an edited method) and descendants (nested defs inside the body).
+        # Those are expected consequences, not wrong targets; only
+        # UNRELATED symbols (e.g. sibling methods) are violations.
+        targets = allowed[f]
+        outside = sorted(
+            np for np in body_changed
+            if not any(np == t or np.startswith(t + "/") or t.startswith(np + "/")
+                       for t in targets)
+        )
         if outside:
             wrong.append(f"non-target symbol(s) edited in {f}: {', '.join(outside)}")
         if not body_changed:
