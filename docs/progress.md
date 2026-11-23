@@ -69,6 +69,11 @@ Performance numbers on the dev machine are characterization, not gates.
   clients, and a blank-line whitespace artifact in splices. A scorer
   false-positive (method edits change the enclosing class's bytes) was fixed
   red→green with regression guards. Independent exit review in flight.
+- **Rebrand adopted: Glyphon → Zhao** (issue #5, trademark priority).
+  Brand bible captured (docs/brand.md): *"Get a grip on your code."* —
+  mission ZERO HALLUCINATIONS OR ACCIDENTAL OPERATIONS. Staged migration:
+  new copy uses Zhao now; the code/package rename is a dedicated sprint
+  after M3 exits and before M5 distribution. Contracts unchanged.
 - **Personal adoption achieved:** Glyphon registered as an MCP server in
   OpenCode and hot-loaded without a restart; the orchestrator now edits
   through its own surface (first real self-edit applied, journaled, and
