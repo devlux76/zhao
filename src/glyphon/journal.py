@@ -135,3 +135,25 @@ def undo_last(j: Journal, repo, path: str) -> UndoResult:
     j.conn.execute("DELETE FROM undo_entries WHERE id = ?", (entry_id,))
     j.conn.commit()
     return UndoResult(ok=True, revision=pre_revision, error_code=None)
+
+
+def peek_last(j: Journal, repo, path: str) -> UndoResult:
+    """Read-only preview of ``undo_last`` (m2.md §3.4 undo apply=false).
+
+    Applies the SAME gates (no history ⇒ unknown_target; changed-since ⇒
+    stale_revision) but never writes, reindexes or pops: on success it returns
+    the pre_revision that WOULD be restored. The preview is a promise — a
+    successful peek is exactly what a following ``undo_last`` will restore.
+    """
+    row = j.conn.execute(
+        "SELECT pre_revision, post_revision "
+        "FROM undo_entries WHERE path = ? ORDER BY id DESC LIMIT 1",
+        (path,),
+    ).fetchone()
+    if row is None:
+        return UndoResult(ok=False, revision=None, error_code="unknown_target")
+    pre_revision, post_revision = row
+    target = repo.root / path
+    if not target.is_file() or _sha(target.read_bytes()) != post_revision:
+        return UndoResult(ok=False, revision=None, error_code="stale_revision")
+    return UndoResult(ok=True, revision=pre_revision, error_code=None)
