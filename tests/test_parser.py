@@ -38,6 +38,14 @@ def test_ambiguity_raises():
         find_function(tree, "dup")
 
 
+def test_ambiguity_mixed_decorated_and_plain():
+    # one @cache-decorated dup + one plain dup: counted alike (I2)
+    source = b"@cache\ndef dup():\n    pass\n\ndef dup():\n    pass\n"
+    tree = parse(source)
+    with pytest.raises(AmbiguousTarget):
+        find_function(tree, "dup")
+
+
 def test_body_excludes_signature(sample_source):
     tree = parse(sample_source)
     sym = find_function(tree, "add")

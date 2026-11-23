@@ -24,6 +24,7 @@ services; Qdrant local mode, Ladybug embedded, tmp paths).
 | find present | sample_source | find_function(tree,"add") | Symbol name="add", kind="function"; range covers whole def; body range covers `return a + b` only (excludes `def add(a, b):`) |
 | find absent | sample_source | find_function(tree,"nope") | None |
 | ambiguity | source with two top-level `def dup():` | find_function(tree,"dup") | raises AmbiguousTarget |
+| ambiguity mixed | one `@cache`-decorated `dup` + one plain `dup` | find_function(tree,"dup") | raises AmbiguousTarget (decorated+plain counted alike) |
 | body excludes signature | sample_source | inspect sym.body | body.start_byte > signature end; body bytes == b"return a + b" (stripped of leading indent) |
 | tolerant parse | b"def broken(:" | parse(...) | returns a Tree (no raise); validate flags it |
 
@@ -37,6 +38,7 @@ services; Qdrant local mode, Ladybug embedded, tmp paths).
 | line endings | CRLF source | replace_body | CRLF preserved outside the splice (suffix compared at shifted offset) and within it |
 | empty body | new_body="" | replace_body | valid splice; I1 bytes preserved (suffix at shifted offset); parse-validity NOT asserted (empty body is invalid Python; that is validate's concern) |
 | decorated fn | `@cache` above a top-level def | find_function + replace_body | symbol found; range includes decorator; decorator + signature byte-identical after replace |
+| mid-line body | `def f(): pass` (body starts mid-line) | replace_body with multi-line body | first line spliced mid-line; continuation lines use the indent unit; I1 holds; parses |
 
 Property test uses Hypothesis; generate small valid Python functions and
 single/multi-line replacement bodies. **The original body and the replacement
@@ -59,6 +61,8 @@ absolute source offsets are invalid for the suffix).
 | schema + upsert | tmp_db | open_graph, init_schema, upsert_symbol | no error; symbol queryable |
 | impact layers | add_use(a,b), add_use(b,c), add_use(a,d) | impact("c", depth=3) | layers reflect users-of-users of c (b then a), deduplicated |
 | depth bound | chain a→b→c→d | impact("d", depth=1) | only direct users layer; deeper excluded |
+| unknown endpoint | add_use with a never-upserted name | add_use | raises ValueError (no silent no-op) |
+| cycle dedup | a↔b cycle | impact("b", depth=5) | terminates; [["a"]]; start not re-listed |
 
 ## 6. vectors (Qdrant local smoke) — tests/test_vectors.py
 
@@ -67,6 +71,7 @@ absolute source offsets are invalid for the suffix).
 | upsert + search | tmp_db, 3 vectors | upsert_vectors then search_vectors(query nearest to id 1, k=1) | top result id==1 |
 | collection create | empty store | upsert_vectors | collection auto-created; search works |
 | ordering | distinct vectors | search k=3 | results nearest-first by score |
+| length mismatch | ids longer than vectors | upsert_vectors | raises ValueError; nothing stored |
 
 ## 7. Hermetic / hygiene
 

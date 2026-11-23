@@ -114,3 +114,16 @@ def test_decorated_function_replace():
     assert validate(out).ok is True
     new_sym = find_function(parse(out), "cached")
     assert out[new_sym.body.start_byte : new_sym.body.end_byte].strip() == b"return x * 2"
+
+
+def test_mid_line_body():
+    # body starts mid-line (`def f(): pass`): first replacement line is
+    # spliced mid-line; continuation lines use the indent unit (I1 holds)
+    source = b"def f(): pass\n"
+    sym = find_function(parse(source), "f")
+    out = replace_body(source, sym, "x = 1\nreturn x")
+
+    assert out == b"def f(): x = 1\n    return x\n"
+    assert validate(out).ok is True
+    # I1: every byte before the mid-line body start is unchanged
+    assert out[: sym.body.start_byte] == source[: sym.body.start_byte]

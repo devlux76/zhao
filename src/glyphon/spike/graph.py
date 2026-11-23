@@ -55,7 +55,22 @@ def upsert_symbol(
 
 
 def add_use(g: Graph, caller: str, callee: str) -> None:
-    """Record that caller uses callee (idempotent edge)."""
+    """Record that caller uses callee (idempotent edge).
+
+    Raises ValueError naming any endpoint that was never upserted: a
+    silent no-op MATCH would hide typos (m0.md §4).
+    """
+    names = list(dict.fromkeys((caller, callee)))
+    result = g.conn.execute(
+        "MATCH (s:Symbol) WHERE s.name IN $names RETURN s.name",
+        {"names": names},
+    )
+    found = set()
+    while result.has_next():
+        found.add(result.get_next()[0])
+    missing = [n for n in names if n not in found]
+    if missing:
+        raise ValueError("add_use: unknown symbol(s): " + ", ".join(missing))
     g.conn.execute(
         "MATCH (a:Symbol {name: $caller}), (b:Symbol {name: $callee}) "
         "MERGE (a)-[:USES]->(b)",

@@ -22,7 +22,15 @@ def open_vectors(path: str) -> VecStore:
 def upsert_vectors(
     store: VecStore, collection: str, ids: list[int], vectors: list[list[float]]
 ) -> None:
-    """Upsert points, creating the collection on first use (dim inferred)."""
+    """Upsert points, creating the collection on first use (dim inferred).
+
+    Raises ValueError if len(ids) != len(vectors), checked before any store
+    mutation (no silent zip truncation).
+    """
+    if len(ids) != len(vectors):
+        raise ValueError(
+            f"upsert_vectors: {len(ids)} ids but {len(vectors)} vectors"
+        )
     if not ids:
         return
     if not store.collection_exists(collection):
