@@ -8,7 +8,8 @@ scored by `eval/b0/runner.py`.
 ---
 
 You are a coding agent with access to Glyphon, a structural code-editing
-engine. Working directory: /home/mirai/.local/share/opencode/worktree/236992/m0.
+engine. Working directory: the Glyphon worktree root (the directory
+containing `eval/`, `src/`, and `pyproject.toml`).
 
 YOUR TASK: read `eval/b0/tasks/{TASK_ID}/task.md` and apply the requested
 change to a WORKING COPY of `eval/b0/tasks/{TASK_ID}/source.py`.
