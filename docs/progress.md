@@ -17,7 +17,7 @@ Performance numbers on the dev machine are characterization, not gates.
 | Design set | done | 11 docs, decisions on merits |
 | M0 thesis spike | done | B0 agent gate 20/20 (100%); `eval/b0/results.md` |
 | M1 read side | done | 175 tests; resolution 100%/100%; B4 green; B5 cold+queries pass, incremental documented deviation; `eval/b5/`, `eval/m1_resolution/` |
-| M2 write surface + MCP + dogfooding | in progress | M2.1+M2.2 done (238 tests: write API, undo journal, search fix, MCP stdio server surface:1, OpenCode adapter); M2.3 dogfooding pending — halted at operator request |
+| M2 write surface + MCP + dogfooding | in progress | M2.1+M2.2 done (238 tests: write API, undo journal, search fix, MCP stdio server surface:1, OpenCode adapter); M2.3 dogfooding in progress |
 | M3 cross-file + full write engine | pending | |
 | M4 semantic layer | pending | |
 | M5 distribution + hosted blade | pending | |
@@ -53,9 +53,13 @@ Performance numbers on the dev machine are characterization, not gates.
 - **Language coverage target added:** TIOBE top 20 without core redesign
   (language-packs.md §5 matrix + waves; roadmap §4). Core verified
   language-neutral; coverage is staged pack work post-dogfooding.
-- **Halted at operator request** pending a Trailblazer grounding fix for
-  subagent sessions and an opencode restart. All work committed and pushed;
-  nothing in flight. Resume from the planner card + this log.
+- **Halt lifted.** The Trailblazer subagent-grounding report closed as a
+  misdiagnosis (verified in the server log): the grounding hook fires for
+  child sessions too; early workers saw the honest "repo not watched"
+  fallback until the worktree was watched, after which children receive
+  real trails. No plugin fix or restart was needed. Lesson: grounding is
+  verified via the server's `grounding:` log lines — blocks are never
+  persisted. **M2.3 dogfooding now in progress.**
 
 ## Known carryovers (filed as issues/bugs)
 
