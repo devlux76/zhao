@@ -39,10 +39,16 @@ milestone ([roadmap.md](roadmap.md)).
   random valid splice sets ⇒ byte-identity outside ranges, parse-clean, comment
   + CRLF + UTF-8 preservation. Round-trip: parse→index→resolve every symbol⇒
   ranges match live tree (I6).
-- **B5 — Index performance (continuous; Ladybug graph + Qdrant vectors).** Cold
-  + incremental index on 1k/10k/100k-file repos; query p50/p95. Targets: cold
-  ≥500 files/s/core; incremental single-file <50 ms; where/uses/impact p95
+- **B5 — Index performance (continuous instrumentation; Ladybug graph +
+  Qdrant vectors).** Cold + incremental index on 1k/10k/100k-file repos;
+  query p50/p95. Reference targets (high-end desktop class): cold ≥500
+  files/s/core; incremental single-file <50 ms; where/uses/impact p95
   <100 ms on 10k files; Qdrant vector upsert/search benchmarked separately.
+  **On the dev machine (older laptop) B5 characterizes, not gates:** record
+  what performance looks like here; absolute targets are aspirations for
+  reference hardware. Performance optimization is gated AFTER dogfooding
+  (M2), against holistic profiles of the real integrated workload — knock
+  down where time is actually spent, not isolated micro-targets.
 
 ## 3. Metrics definitions
 
@@ -60,7 +66,7 @@ milestone ([roadmap.md](roadmap.md)).
 |---|---|
 | M0 (spike) | B0: agent completes ≥80% of spike tasks via the surface; Ladybug graph smoke test (CRUD + bounded BFS) and Qdrant vector smoke test (upsert/search) pass. |
 | M1 (read side) | B4 round-trip + B5 targets; where/uses/impact ≥95% ref resolution Python, ≥90% TS on fixtures, remainder flagged unresolved. |
-| M2 (single-file writes) | B1 <1% apply failure, 0 fidelity violations, 0 silent wrong-targets; B4 green. |
+| M2 (write surface + dogfooding) | Agent completes real edit tasks via MCP on this repo: B1-lite <1% apply failure, 0 fidelity violations, 0 silent wrong-targets; B4 green. |
 | M3 (cross-file + servers) | B1 rename subset: 100% resolved sites updated, 0 missed callers on fixtures; B2 ≥40% read-token reduction; MCP stdio + streamable-HTTP parity. |
 | M4 (semantic + eval) | B3 ≥ parity overall, ≥+10 pts refactor suite vs text baseline; embeddings setup/verify/reembed exercised against dockerized embedder; results published. |
 | M5 (distribution + hosted) | Catalog image passes Toolkit constraints; hosted endpoint auth/metering/seat verified; contract-version negotiation + sunset tested. |

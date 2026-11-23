@@ -18,18 +18,21 @@ Ladybug graph + incremental indexer + freshness (I6). Tools: outline, inspect,
 where, uses, impact, search, diagnostics, activate_repo, status.
 **Exit:** M1 gate (resolution accuracy, B4/B5).
 
-### M2 — Write engine (single-file)
-Resolution, handles/revisions, splices, indentation normalization, transactions,
-journal/undo, validation pipeline. Tools: replace_body, insert_adjacent, delete,
-text_edit, apply_batch (single-file).
-**Exit:** B1 <1% apply failure, 0 fidelity violations; B4 green.
+### M2 — Write surface + dogfooding
+Safe-minimum write hardening: revision handles (stale-edit rejection),
+splices + indentation normalization, validation gate (I5), undo journal.
+**MCP stdio server** exposing the read side + write tools; surface versioning.
+First reference adapter: **OpenCode** (MCP config + tool guidance) — the
+engine's own agent runs in it, the easiest harness to test end-to-end.
+**Exit: dogfooding** — the agent completes real edit tasks on this repo via
+the MCP surface (B1-lite: <1% apply failure, 0 fidelity violations, 0 silent
+wrong-targets); B4 green. Integration risk retires before optimization.
 
-### M3 — Cross-file + servers + first adapter
-Graph-checked rename, cross-file transactions, scope-uncertainty policy. MCP
-stdio + streamable-HTTP servers; surface versioning. First reference adapter:
-**OpenCode**, dogfooded — the engine's own agent runs in it, so it is the
-easiest harness to test end-to-end. Claude Code / Codex adapters follow, owned
-by their harness teams. Optional LSP resolution backend begins.
+### M3 — Cross-file + full write engine
+Graph-checked rename, cross-file transactions, scope-uncertainty policy.
+Full single-file toolset (insert_adjacent, delete, text_edit, apply_batch),
+transactions; streamable-HTTP server. Claude Code / Codex adapters follow,
+owned by their harness teams. Optional LSP resolution backend begins.
 **Exit:** M3 gate (0 missed callers, B2 token win, transport parity).
 
 ### M4 — Semantic layer + published evidence
