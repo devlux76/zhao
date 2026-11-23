@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from glyphon.graph import Graph, _rows, refresh_resolution, remove_file, replace_file, resolve_ref
-from glyphon.packs import pack_for_path
+from glyphon.packs import pack_for_path, parse_source
 
 _EXCLUDE_DIRS = {".git", "__pycache__", ".venv", "venv", "node_modules", "dist", "build"}
 
@@ -78,7 +78,7 @@ def index_repo(repo: Path, g: Graph) -> IndexReport:
             skipped += 1
             continue
         pack = pack_for_path(rel)
-        tree = pack.parse(source)
+        tree = parse_source(pack, rel, source)
         symbols, refs, imports = pack.extract(tree, source)
         replace_file(
             g,
@@ -138,6 +138,16 @@ def index_repo(repo: Path, g: Graph) -> IndexReport:
             {"ps": sorted(written_rels)},
         ):
             affected.add(a)
+    # Added-importee refresh (m1.2.md §5b.2): a newly ADDED file has no
+    # IMPORTS edge from a skipped importer yet, so the edge-based selection
+    # above misses it. Whenever any file was written or removed this run,
+    # also refresh EVERY skipped file that still has unresolved refs (cheap,
+    # conservative). The importer then resolves without touching its bytes.
+    if indexed + removed > 0:
+        for (a,) in _rows(
+            g, "MATCH (r:Ref) WHERE r.resolved = false RETURN DISTINCT r.file"
+        ):
+            affected.add(a)
     affected -= written_rels
     affected -= set(removed_rels)
     for rel in sorted(affected):
@@ -146,7 +156,7 @@ def index_repo(repo: Path, g: Graph) -> IndexReport:
             continue
         pack = pack_for_path(rel)
         source = p.read_bytes()  # skipped ⇒ hash-verified unchanged
-        tree = pack.parse(source)
+        tree = parse_source(pack, rel, source)
         _, _, imports = pack.extract(tree, source)
         refresh_resolution(g, rel, imports, lambda file, ref: resolve_ref(g, file, ref))
 

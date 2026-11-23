@@ -1,0 +1,427 @@
+"""TypeScript language pack (m1.2.md §3): symbols, refs, imports + bindings.
+
+Registered for ``.ts`` and ``.tsx``. The installed tree-sitter-typescript
+0.23.2 exposes ``language_typescript()`` and ``language_tsx()`` (NOT
+``language()``/``tsx()``). ``parse_path`` dispatches ``.tsx`` to the tsx
+grammar (the plain TS grammar ERRORs on JSX); ``parse`` uses the TS grammar.
+Both parse paths remember_source() for the content-addressed source cache.
+
+Extraction is tolerant: every field access is guarded so extract() never
+raises on malformed input (ERROR regions are surfaced by read.diagnostics).
+
+``analyze_bindings`` supports conservative resolution rule 0 (m1.2.md §3,
+m1.md §3.5): parameters, const/let/var declarator names, function/class
+declarations, for-loop bindings and catch parameters. Module-level imports
+are step-2 material, NOT rule-0 bindings. ``analyze_imports`` returns import
+sites with byte ranges so the resolver can scope-limit conflict checks.
+"""
+
+from collections import Counter
+from dataclasses import dataclass
+
+import tree_sitter_typescript
+from tree_sitter import Language, Node, Parser, Tree
+
+from glyphon.packs import (
+    ExtractedImport,
+    ExtractedRef,
+    ExtractedSymbol,
+    Extraction,
+    remember_source,
+)
+
+_TS_PARSER = Parser(Language(tree_sitter_typescript.language_typescript()))
+_TSX_PARSER = Parser(Language(tree_sitter_typescript.language_tsx()))
+
+_DECL_TYPES = (
+    "function_declaration",
+    "class_declaration",
+    "interface_declaration",
+    "type_alias_declaration",
+    "method_definition",
+)
+_LEX_DECLS = ("lexical_declaration", "variable_declaration")
+_FUNC_VALUES = ("arrow_function", "function_expression")
+_PATTERN_TYPES = (
+    "object_pattern",
+    "array_pattern",
+    "rest_pattern",
+    "assignment_pattern",
+    "pair_pattern",
+)
+
+
+def _text(node: Node) -> str:
+    return node.text.decode("utf-8", "replace")
+
+
+class TypeScriptPack:
+    language_id = "typescript"
+    extensions = (".ts", ".tsx")
+
+    def parse(self, source: bytes) -> Tree:
+        remember_source(source)
+        return _TS_PARSER.parse(source)
+
+    def parse_path(self, path: str, source: bytes) -> Tree:
+        remember_source(source)
+        parser = _TSX_PARSER if str(path).lower().endswith(".tsx") else _TS_PARSER
+        return parser.parse(source)
+
+    def extract(self, tree: Tree, source: bytes) -> Extraction:
+        symbols: list[ExtractedSymbol] = []
+        refs: list[ExtractedRef] = []
+        imports: list[ExtractedImport] = []
+
+        # scopes: tuple of (name, kind) for enclosing class/function scopes;
+        # stack: tuple of (name_path, start_byte, end_byte) for in_symbol.
+        def emit_decl(node: Node, scopes: tuple, stack: tuple, outer: Node) -> None:
+            name_node, body, kind = _symbol_parts(node)
+            if name_node is None or body is None:
+                # incomplete definition (syntax error): keep walking for refs
+                for ch in node.children:
+                    visit(ch, scopes, stack)
+                return
+            name = _text(name_node)
+            name_path = "/".join([n for n, _k in scopes] + [name])
+            symbols.append(
+                ExtractedSymbol(
+                    name_path=name_path,
+                    kind=kind,
+                    start_byte=outer.start_byte,  # incl. export wrapper
+                    end_byte=outer.end_byte,
+                    body_start=body.start_byte,
+                    body_end=body.end_byte,
+                )
+            )
+            scope_kind = "class" if kind == "class" else "function"
+            new_scopes = scopes + ((name, scope_kind),)
+            new_stack = stack + ((name_path, outer.start_byte, outer.end_byte),)
+            for ch in node.children:
+                visit(ch, new_scopes, new_stack)
+
+        def declarator_symbol(decl: Node, scopes: tuple, stack: tuple, outer: Node) -> None:
+            name_node = decl.child_by_field_name("name")
+            value = decl.child_by_field_name("value")
+            if (
+                name_node is not None
+                and value is not None
+                and value.type in _FUNC_VALUES
+            ):
+                body = value.child_by_field_name("body")
+                if body is not None:
+                    name = _text(name_node)
+                    name_path = "/".join([n for n, _k in scopes] + [name])
+                    symbols.append(
+                        ExtractedSymbol(
+                            name_path=name_path,
+                            kind="function",
+                            start_byte=outer.start_byte,
+                            end_byte=outer.end_byte,
+                            body_start=body.start_byte,  # expr body = the expression
+                            body_end=body.end_byte,
+                        )
+                    )
+                    new_scopes = scopes + ((name, "function"),)
+                    new_stack = stack + ((name_path, outer.start_byte, outer.end_byte),)
+                    for ch in value.children:
+                        visit(ch, new_scopes, new_stack)
+                    return
+            # non-function initializer: not a symbol, but walk for refs/nested
+            for ch in decl.children:
+                visit(ch, scopes, stack)
+
+        def visit(node: Node, scopes: tuple, stack: tuple) -> None:
+            ntype = node.type
+            if ntype == "export_statement":
+                decl = node.child_by_field_name("declaration")
+                if decl is not None and decl.type in _DECL_TYPES:
+                    emit_decl(decl, scopes, stack, outer=node)
+                elif decl is not None and decl.type in _LEX_DECLS:
+                    for ch in decl.children:
+                        if ch.type == "variable_declarator":
+                            declarator_symbol(ch, scopes, stack, outer=node)
+                else:
+                    for ch in node.children:
+                        visit(ch, scopes, stack)
+                return
+            if ntype in _DECL_TYPES:
+                emit_decl(node, scopes, stack, outer=node)
+                return
+            if ntype == "variable_declarator":
+                declarator_symbol(node, scopes, stack, outer=node)
+                return
+            if ntype == "call_expression":
+                fn = node.child_by_field_name("function")
+                if fn is not None and fn.type in ("identifier", "member_expression"):
+                    refs.append(
+                        ExtractedRef(
+                            target_name=_text(fn),
+                            kind="call" if fn.type == "identifier" else "attribute_call",
+                            start_byte=node.start_byte,
+                            end_byte=node.end_byte,
+                            in_symbol=stack[-1][0] if stack else None,
+                        )
+                    )
+                for ch in node.children:
+                    visit(ch, scopes, stack)
+                return
+            if ntype == "new_expression":
+                ctor = node.child_by_field_name("constructor")
+                if ctor is not None and ctor.type == "identifier":
+                    refs.append(
+                        ExtractedRef(
+                            target_name=_text(ctor),
+                            kind="call",  # constructor use
+                            start_byte=node.start_byte,
+                            end_byte=node.end_byte,
+                            in_symbol=stack[-1][0] if stack else None,
+                        )
+                    )
+                for ch in node.children:
+                    visit(ch, scopes, stack)
+                return
+            if ntype == "import_statement":
+                imports.extend(_import_from_node(node))
+                return
+            for ch in node.children:
+                visit(ch, scopes, stack)
+
+        visit(tree.root_node, (), ())
+        return symbols, refs, imports
+
+
+def _symbol_parts(node: Node):
+    """(name_node, body_node, kind) for a declaration node, per m1.2.md §3."""
+    t = node.type
+    if t == "function_declaration":
+        return node.child_by_field_name("name"), node.child_by_field_name("body"), "function"
+    if t == "class_declaration":
+        return node.child_by_field_name("name"), node.child_by_field_name("body"), "class"
+    if t == "method_definition":
+        return node.child_by_field_name("name"), node.child_by_field_name("body"), "method"
+    if t == "interface_declaration":
+        return node.child_by_field_name("name"), node.child_by_field_name("body"), "interface"
+    if t == "type_alias_declaration":
+        return node.child_by_field_name("name"), node.child_by_field_name("value"), "type"
+    return None, None, ""
+
+
+def _module_string(src: Node | None) -> str:
+    """The source string literal WITHOUT quotes (m1.2.md §3)."""
+    if src is None:
+        return ""
+    for ch in src.children:
+        if ch.type == "string_fragment":
+            return _text(ch)
+    return _text(src).strip("\"'")
+
+
+def _import_from_node(node: Node) -> list[ExtractedImport]:
+    """One import_statement -> one ExtractedImport (import type included)."""
+    module = _module_string(node.child_by_field_name("source"))
+    names: list[str] = []
+    source_names: list[str] = []
+    alias: str | None = None
+    for ch in node.children:
+        if ch.type != "import_clause":
+            continue
+        for c2 in ch.children:
+            if c2.type == "identifier":
+                # default import: bound local name, original export "default"
+                names.append(_text(c2))
+                source_names.append("default")
+            elif c2.type == "namespace_import":
+                for c3 in c2.children:
+                    if c3.type == "identifier":
+                        alias = _text(c3)
+            elif c2.type == "named_imports":
+                for spec in c2.children:
+                    if spec.type != "import_specifier":
+                        continue
+                    nm = spec.child_by_field_name("name")
+                    al = spec.child_by_field_name("alias")
+                    if nm is not None:
+                        names.append(_text(al) if al is not None else _text(nm))
+                        source_names.append(_text(nm))
+    return [ExtractedImport(module, names, source_names, alias)]
+
+
+def analyze_imports(tree: Tree) -> list[tuple[int, int, ExtractedImport]]:
+    """Import sites (start_byte, end_byte, ExtractedImport) in source order.
+
+    Lets the resolver scope-limit conflict checks (m1.2.md §5b.3). TS import
+    declarations are module-level, so their enclosing function scope is None.
+    """
+    out: list[tuple[int, int, ExtractedImport]] = []
+
+    def visit(node: Node) -> None:
+        if node.type == "import_statement":
+            for imp in _import_from_node(node):
+                out.append((node.start_byte, node.end_byte, imp))
+            return
+        for ch in node.children:
+            visit(ch)
+
+    visit(tree.root_node)
+    return out
+
+
+# --- rule-0 binding analysis (m1.2.md §3, m1.md §3.5) ----------------------
+
+
+@dataclass(frozen=True)
+class FunctionScope:
+    start_byte: int
+    end_byte: int
+    names: frozenset[str]
+    has_star: bool = False  # TS has no wildcard imports; kept for shape parity
+
+
+@dataclass(frozen=True)
+class Bindings:
+    module_defs: dict[str, int]  # module-level function/class/interface/type counts
+    module_other: dict[str, int]  # other module-level bindings (const/let/var, for, ...)
+    functions: tuple[FunctionScope, ...]
+    classes: tuple = ()  # TS class-body names do not shadow bare refs; not tracked
+
+
+class _Scope:
+    __slots__ = ("kind", "names")
+
+    def __init__(self, kind: str, names: set[str] | None = None):
+        self.kind = kind
+        self.names = names if names is not None else set()
+
+
+def _target_names(node: Node | None):
+    if node is None:
+        return
+    t = node.type
+    if t == "identifier" or t == "shorthand_property_identifier_pattern":
+        yield _text(node)
+        return
+    if t in _PATTERN_TYPES:
+        for ch in node.children:
+            yield from _target_names(ch)
+        return
+    if t == "variable_declarator":
+        yield from _target_names(node.child_by_field_name("name"))
+        return
+    if t in _LEX_DECLS:
+        for ch in node.children:
+            if ch.type == "variable_declarator":
+                yield from _target_names(ch)
+        return
+
+
+def _param_names(params: Node | None) -> set[str]:
+    out: set[str] = set()
+    if params is None:
+        return out
+
+    def rec(n: Node) -> None:
+        if n.type == "identifier":
+            out.add(_text(n))
+            return
+        if n.type in ("required_parameter", "optional_parameter"):
+            for name in _target_names(n.child_by_field_name("pattern")):
+                out.add(name)
+            return  # skip type annotation / default value expressions
+        for ch in n.children:
+            rec(ch)
+
+    rec(params)
+    return out
+
+
+def analyze_bindings(tree: Tree) -> Bindings:
+    module_defs: Counter = Counter()
+    module_other: Counter = Counter()
+    functions: list[tuple[int, int, _Scope]] = []
+
+    def bind(name: str, scope) -> None:
+        if scope is None:
+            module_other[name] += 1
+        else:
+            scope.names.add(name)
+
+    def define(name: str, scope) -> None:
+        if scope is None:
+            module_defs[name] += 1
+        else:
+            scope.names.add(name)
+
+    def visit(node: Node, scope) -> None:
+        ntype = node.type
+        if ntype in (
+            "function_declaration",
+            "class_declaration",
+            "interface_declaration",
+            "type_alias_declaration",
+        ):
+            nm = node.child_by_field_name("name")
+            if nm is not None:
+                define(_text(nm), scope)
+            if ntype == "function_declaration":
+                inner = _Scope("function", _param_names(node.child_by_field_name("parameters")))
+                functions.append((node.start_byte, node.end_byte, inner))
+                for ch in node.children:
+                    visit(ch, inner)
+            elif ntype == "class_declaration":
+                inner = _Scope("class")  # contain class-body bindings (no module leak)
+                for ch in node.children:
+                    visit(ch, inner)
+            else:
+                # interface/type: type-level only, no runtime bindings
+                for ch in node.children:
+                    visit(ch, scope)
+            return
+        if ntype in ("function_expression", "arrow_function", "method_definition"):
+            params = node.child_by_field_name("parameters")
+            if params is None:
+                params = node.child_by_field_name("parameter")
+            inner = _Scope("function", _param_names(params))
+            functions.append((node.start_byte, node.end_byte, inner))
+            for ch in node.children:
+                visit(ch, inner)
+            return
+        if ntype in _LEX_DECLS:
+            for ch in node.children:
+                if ch.type == "variable_declarator":
+                    for name in _target_names(ch.child_by_field_name("name")):
+                        bind(name, scope)
+                    val = ch.child_by_field_name("value")
+                    if val is not None:
+                        visit(val, scope)
+            return
+        if ntype == "for_in_statement":
+            for name in _target_names(node.child_by_field_name("left")):
+                bind(name, scope)
+            for ch in node.children:
+                visit(ch, scope)
+            return
+        if ntype == "for_statement":
+            # the initializer (a lexical/variable declaration) binds in this scope
+            for ch in node.children:
+                visit(ch, scope)
+            return
+        if ntype == "catch_clause":
+            for name in _target_names(node.child_by_field_name("parameter")):
+                bind(name, scope)
+            for ch in node.children:
+                visit(ch, scope)
+            return
+        if ntype == "import_statement":
+            # module-level imports are step-2 material, NOT rule-0 bindings
+            return
+        for ch in node.children:
+            visit(ch, scope)
+
+    visit(tree.root_node, None)
+    return Bindings(
+        dict(module_defs),
+        dict(module_other),
+        tuple(FunctionScope(s, e, frozenset(sc.names), False) for s, e, sc in functions),
+        (),
+    )

@@ -27,6 +27,7 @@ from glyphon.packs import (
     ExtractedSymbol,
     cached_source,
     get_pack,
+    parse_source,
 )
 
 _ID_MASK = 0x7FFF_FFFF_FFFF_FFFF
@@ -134,9 +135,38 @@ def _module_to_file(g: Graph, file: str, module: str) -> str | None:
     return None
 
 
+def _ts_module_to_file(g: Graph, file: str, module: str) -> str | None:
+    """Map a TS module specifier to a walk-present repo file (m1.2.md §4).
+
+    Relative (./x, ../x): resolve against the importing file's dir, then try
+    x.ts, x.tsx, x/index.ts, x/index.tsx. Bare (pkg/sub): repo-root ONLY —
+    node_modules is out of scope and never guessed. First present file wins.
+    """
+    if not module:
+        return None
+    if module.startswith("./") or module.startswith("../") or module in (".", ".."):
+        base = posixpath.dirname(file)
+        target = posixpath.normpath(posixpath.join(base, module))
+        candidates = [target + ".ts", target + ".tsx", target + "/index.ts", target + "/index.tsx"]
+    else:
+        candidates = [module + ".ts", module + ".tsx", module + "/index.ts", module + "/index.tsx"]
+    for cand in candidates:
+        if _rows(g, "MATCH (f:File {path: $p}) RETURN f.path", {"p": cand}):
+            return cand
+    return None
+
+
+def _module_mapper(g: Graph, path: str):
+    """Pick the module->file mapper for a stored file's language."""
+    lang_rows = _rows(g, "MATCH (f:File {path: $p}) RETURN f.lang", {"p": path})
+    lang = lang_rows[0][0] if lang_rows else None
+    return _ts_module_to_file if lang == "typescript" else _module_to_file
+
+
 def _imports_edges(g: Graph, path: str, imports: list[ExtractedImport]) -> None:
+    mapper = _module_mapper(g, path)
     for imp in imports:
-        target = _module_to_file(g, path, imp.module)
+        target = mapper(g, path, imp.module)
         if target is not None:
             g.conn.execute(
                 "MATCH (a:File {path: $p}), (b:File {path: $t}) "
@@ -311,17 +341,25 @@ def resolve_ref(g: Graph, file: str, ref: ExtractedRef) -> int | None:
         pack = get_pack(lang)
     except KeyError:
         return None
-    if lang != "python":
-        return None  # M1.1 resolves Python only
-    from glyphon.packs.python import analyze_bindings
+    if lang == "python":
+        from glyphon.packs.python import analyze_bindings, analyze_imports
+    elif lang == "typescript":
+        from glyphon.packs.typescript import analyze_bindings, analyze_imports
+    else:
+        return None  # other languages unresolved at M1.2
 
-    tree = pack.parse(source)
+    tree = parse_source(pack, file, source)
     bindings = analyze_bindings(tree)
-    _, _, imports = pack.extract(tree, source)
-    # Rule 0a: any enclosing function scope binds t -> scope-uncertain.
+    import_sites = analyze_imports(tree)
+    # m1.2.md §5b.3: rule-1 conflict and rule-2 lookup see only imports
+    # VISIBLE in the ref's scope chain (module-level + enclosing functions).
+    imports = _visible_imports(bindings, import_sites, ref)
+    # Rule 0a: any enclosing function scope binds t -> scope-uncertain. A
+    # function-local wildcard import binds unknown names (m1.2.md §5b.1).
     for scope in bindings.functions:
-        if scope.start_byte <= ref.start_byte < scope.end_byte and t in scope.names:
-            return None
+        if scope.start_byte <= ref.start_byte < scope.end_byte:
+            if t in scope.names or scope.has_star:
+                return None
     # Rule 0b: class-body shadow — a ref directly in a class body whose
     # innermost enclosing symbol IS that class (m1.md §3.5). Class scope
     # does not leak into methods (in_symbol would be "C/m", not "C").
@@ -354,22 +392,24 @@ def resolve_ref(g: Graph, file: str, ref: ExtractedRef) -> int | None:
         if len(cand_segs) <= len(ref_segs) and ref_segs[: len(cand_segs)] == cand_segs:
             eligible.append(sid)
     if len(eligible) == 1:
-        # A from-import binding t rebinds the name: def + import (or
-        # try/except ImportError fallbacks) are ambiguous -> unresolved.
-        if any(t in imp.names for imp in imports):
+        # A visible from-import binding t rebinds the name: def + import (or
+        # try/except ImportError fallbacks) are ambiguous -> unresolved. A
+        # wildcard import (names ["*"]) rebinds ANY name (m1.2.md §5b.1).
+        if any(t in imp.names or "*" in imp.names for imp in imports):
             return None
         return eligible[0]
     if len(eligible) > 1:
         return None
     # Rule 2: from-imports map BOUND names -> ORIGINAL source_names; look
     # the original name up in the module's repo file; unique symbol wins.
+    mapper = _ts_module_to_file if lang == "typescript" else _module_to_file
     found: set[int] = set()
     for imp in imports:
-        if imp.module.startswith(".") or t not in imp.names:
+        if t not in imp.names:
             continue
         idx = imp.names.index(t)
         source_name = imp.source_names[idx] if idx < len(imp.source_names) else t
-        target = _module_to_file(g, file, imp.module)
+        target = mapper(g, file, imp.module)
         if target is None:
             continue
         for (sid,) in _rows(
@@ -379,6 +419,26 @@ def resolve_ref(g: Graph, file: str, ref: ExtractedRef) -> int | None:
         ):
             found.add(sid)
     return next(iter(found)) if len(found) == 1 else None
+
+
+def _visible_imports(bindings, import_sites, ref: ExtractedRef) -> list[ExtractedImport]:
+    """Imports visible in the ref's scope chain (m1.2.md §5b.3).
+
+    A module-level import (no enclosing function scope) is visible everywhere.
+    A function-local import is visible only to refs inside that same function
+    scope (or nested within it) — a local import in sibling function g must
+    not block or feed resolution of a call in f.
+    """
+    visible: list[ExtractedImport] = []
+    for sb, _eb, imp in import_sites:
+        enc = None
+        for sc in bindings.functions:
+            if sc.start_byte <= sb < sc.end_byte:
+                if enc is None or sc.start_byte > enc.start_byte:
+                    enc = sc  # innermost enclosing function scope
+        if enc is None or (enc.start_byte <= ref.start_byte < enc.end_byte):
+            visible.append(imp)
+    return visible
 
 
 def set_resolved(g: Graph, ref_id: int, symbol_id: int | None) -> None:

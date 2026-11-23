@@ -109,50 +109,81 @@ class PythonPack:
                     visit(ch, scopes, stack)
                 return
             if ntype == "import_statement":
-                for ch in node.children:
-                    if ch.type == "dotted_name":
-                        imports.append(ExtractedImport(_text(ch), [], [], None))
-                    elif ch.type == "aliased_import":
-                        nm = ch.child_by_field_name("name")
-                        al = ch.child_by_field_name("alias")
-                        if nm is not None:
-                            imports.append(
-                                ExtractedImport(
-                                    _text(nm), [], [], _text(al) if al is not None else None
-                                )
-                            )
+                imports.extend(_plain_imports(node))
                 return
             if ntype == "import_from_statement":
-                mod = node.child_by_field_name("module_name")
-                names: list[str] = []
-                source_names: list[str] = []
-                for ch in node.children:
-                    if mod is not None and ch.id == mod.id:
-                        continue
-                    if ch.type == "dotted_name":
-                        names.append(_text(ch))
-                        source_names.append(_text(ch))
-                    elif ch.type == "aliased_import":
-                        nm = ch.child_by_field_name("name")
-                        al = ch.child_by_field_name("alias")
-                        if nm is not None:
-                            # names = BOUND local name; source_names = ORIGINAL
-                            names.append(_text(al) if al is not None else _text(nm))
-                            source_names.append(_text(nm))
-                    elif ch.type == "wildcard_import":
-                        names.append("*")
-                        source_names.append("*")
-                imports.append(
-                    ExtractedImport(
-                        _text(mod) if mod is not None else "", names, source_names, None
-                    )
-                )
+                imports.extend(_from_imports(node))
                 return
             for ch in node.children:
                 visit(ch, scopes, stack)
 
         visit(tree.root_node, (), ())
         return symbols, refs, imports
+
+
+def _plain_imports(node: Node) -> list[ExtractedImport]:
+    """`import a, b as c` -> one ExtractedImport per bound module (names [])."""
+    out: list[ExtractedImport] = []
+    for ch in node.children:
+        if ch.type == "dotted_name":
+            out.append(ExtractedImport(_text(ch), [], [], None))
+        elif ch.type == "aliased_import":
+            nm = ch.child_by_field_name("name")
+            al = ch.child_by_field_name("alias")
+            if nm is not None:
+                out.append(
+                    ExtractedImport(_text(nm), [], [], _text(al) if al is not None else None)
+                )
+    return out
+
+
+def _from_imports(node: Node) -> list[ExtractedImport]:
+    """`from m import a, b as c, *` -> bound names + parallel source_names."""
+    mod = node.child_by_field_name("module_name")
+    names: list[str] = []
+    source_names: list[str] = []
+    for ch in node.children:
+        if mod is not None and ch.id == mod.id:
+            continue
+        if ch.type == "dotted_name":
+            names.append(_text(ch))
+            source_names.append(_text(ch))
+        elif ch.type == "aliased_import":
+            nm = ch.child_by_field_name("name")
+            al = ch.child_by_field_name("alias")
+            if nm is not None:
+                # names = BOUND local name; source_names = ORIGINAL
+                names.append(_text(al) if al is not None else _text(nm))
+                source_names.append(_text(nm))
+        elif ch.type == "wildcard_import":
+            names.append("*")
+            source_names.append("*")
+    return [ExtractedImport(_text(mod) if mod is not None else "", names, source_names, None)]
+
+
+def analyze_imports(tree: Tree) -> list[tuple[int, int, ExtractedImport]]:
+    """Import sites (start_byte, end_byte, ExtractedImport) in source order.
+
+    Parallel to extract()'s imports list; the byte ranges let the resolver
+    scope-limit rule-1/rule-2 conflict checks to imports VISIBLE in the ref's
+    scope chain (m1.2.md §5b.3) rather than file-wide.
+    """
+    out: list[tuple[int, int, ExtractedImport]] = []
+
+    def visit(node: Node) -> None:
+        if node.type == "import_statement":
+            for imp in _plain_imports(node):
+                out.append((node.start_byte, node.end_byte, imp))
+            return
+        if node.type == "import_from_statement":
+            for imp in _from_imports(node):
+                out.append((node.start_byte, node.end_byte, imp))
+            return
+        for ch in node.children:
+            visit(ch)
+
+    visit(tree.root_node)
+    return out
 
 
 # --- rule-0 binding analysis (m1.md §3.5) ----------------------------------
@@ -163,6 +194,7 @@ class FunctionScope:
     start_byte: int
     end_byte: int
     names: frozenset[str]
+    has_star: bool = False  # a function-local `from m import *` binds unknown names
 
 
 @dataclass(frozen=True)
@@ -192,17 +224,20 @@ _COMP_TYPES = (
 class _Scope:
     """Mutable binding accumulator for one function/class scope."""
 
-    __slots__ = ("kind", "names")
+    __slots__ = ("kind", "names", "has_star", "is_comp", "containing")
 
     def __init__(self, kind: str, names: set[str] | None = None):
         self.kind = kind
         self.names = names if names is not None else set()
+        self.has_star = False
+        self.is_comp = False  # comprehension pseudo-scope (PEP 572 walrus escapes it)
+        self.containing = None  # enclosing scope, for walrus-in-comprehension
 
 
 def analyze_bindings(tree: Tree) -> Bindings:
     module_defs: Counter = Counter()
     module_other: Counter = Counter()
-    functions: list[tuple[int, int, set[str]]] = []  # frozen after the walk
+    functions: list[tuple[int, int, _Scope]] = []  # frozen after the walk
     classes: list[tuple[int, int, str, set[str]]] = []
 
     def bind(name: str, scope) -> None:
@@ -329,7 +364,7 @@ def analyze_bindings(tree: Tree) -> Bindings:
                 define(name, scope)
             if ntype == "function_definition":
                 inner_scope = _Scope("function", param_names(node.child_by_field_name("parameters")))
-                functions.append((node.start_byte, node.end_byte, inner_scope.names))
+                functions.append((node.start_byte, node.end_byte, inner_scope))
                 new_path = path + (name,) if name is not None else path
                 for ch in node.children:
                     visit(ch, inner_scope, new_path)
@@ -344,19 +379,23 @@ def analyze_bindings(tree: Tree) -> Bindings:
             return
         if ntype == "lambda":
             inner_scope = _Scope("function", param_names(node.child_by_field_name("parameters")))
-            functions.append((node.start_byte, node.end_byte, inner_scope.names))
+            functions.append((node.start_byte, node.end_byte, inner_scope))
             for ch in node.children:
                 visit(ch, inner_scope, path)
             return
         if ntype in _COMP_TYPES:
             # Comprehensions/genexps create a pseudo function-scope whose
             # bindings are the for_in_clause targets (m1.md §3.5 rule 0).
+            # PEP 572: a walrus inside binds the CONTAINING scope, so remember
+            # it (m1.2.md §5b.4); nested comps chain through to the real scope.
             inner_scope = _Scope("function")
+            inner_scope.is_comp = True
+            inner_scope.containing = scope
             for ch in node.children:
                 if ch.type == "for_in_clause":
                     for name in target_names(ch.child_by_field_name("left")):
                         inner_scope.names.add(name)
-            functions.append((node.start_byte, node.end_byte, inner_scope.names))
+            functions.append((node.start_byte, node.end_byte, inner_scope))
             for ch in node.children:
                 visit(ch, inner_scope, path)
             return
@@ -374,8 +413,14 @@ def analyze_bindings(tree: Tree) -> Bindings:
         elif ntype == "named_expression":
             nm = node.child_by_field_name("name")
             if nm is not None:
+                # PEP 572 (m1.2.md §5b.4): a walrus in a (possibly nested)
+                # comprehension binds the containing scope of the OUTERMOST
+                # comp, not the comp pseudo-scope. Walk up through comps.
+                target_scope = scope
+                while target_scope is not None and target_scope.is_comp:
+                    target_scope = target_scope.containing
                 for name in target_names(nm):
-                    bind(name, scope)
+                    bind(name, target_scope)
         elif ntype in ("with_item", "except_clause"):
             for ch in node.children:
                 if ch.type == "as_pattern":
@@ -389,6 +434,12 @@ def analyze_bindings(tree: Tree) -> Bindings:
             if scope is not None:
                 for name in import_bound_names(node):
                     bind(name, scope)
+                # m1.2.md §5b.1: a function-local `from m import *` binds
+                # unknown names -> mark the scope so ANY ref in it is uncertain.
+                if ntype == "import_from_statement" and any(
+                    ch.type == "wildcard_import" for ch in node.children
+                ):
+                    scope.has_star = True
             return
         for ch in node.children:
             visit(ch, scope, path)
@@ -397,6 +448,6 @@ def analyze_bindings(tree: Tree) -> Bindings:
     return Bindings(
         dict(module_defs),
         dict(module_other),
-        tuple(FunctionScope(s, e, frozenset(n)) for s, e, n in functions),
+        tuple(FunctionScope(s, e, frozenset(sc.names), sc.has_star) for s, e, sc in functions),
         tuple(ClassScope(s, e, np, frozenset(n)) for s, e, np, n in classes),
     )

@@ -56,9 +56,32 @@ class LanguagePack(Protocol):
 
     def parse(self, source: bytes) -> Tree: ...
 
+    def parse_path(self, path: str, source: bytes) -> Tree:
+        """OPTIONAL path-aware parse (m1.2.md §3).
+
+        Packs whose grammar depends on the file extension (e.g. TypeScript
+        dispatching .tsx -> tsx grammar) implement this. Callers must use
+        ``getattr(pack, "parse_path", None)`` and fall back to ``parse()``
+        when it is absent (see ``parse_source``); the Python pack omits it.
+        """
+        ...
+
     def extract(self, tree: Tree, source: bytes) -> Extraction:
         """Tolerant: never raises on bad syntax (m1.md §3.2)."""
         ...
+
+
+def parse_source(pack: LanguagePack, path: str, source: bytes) -> Tree:
+    """Path-aware parse with getattr fallback to parse() (m1.2.md §3).
+
+    Centralizes the optional ``parse_path`` dispatch so the indexer and the
+    resolver pick the right grammar (TS .tsx) without widening pack signatures.
+    Implementations are expected to remember_source() for the source cache.
+    """
+    parse_path = getattr(pack, "parse_path", None)
+    if parse_path is not None:
+        return parse_path(path, source)
+    return pack.parse(source)
 
 
 # --- content-addressed parse cache ----------------------------------------
@@ -103,5 +126,6 @@ def pack_for_path(path: str) -> LanguagePack | None:
 
 
 from glyphon.packs.python import PythonPack  # noqa: E402  (registry bootstrap)
+from glyphon.packs.typescript import TypeScriptPack  # noqa: E402
 
-_REGISTRY: dict[str, LanguagePack] = {"python": PythonPack()}
+_REGISTRY: dict[str, LanguagePack] = {"python": PythonPack(), "typescript": TypeScriptPack()}
