@@ -28,3 +28,7 @@ packages = ["src/glyphon"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+# Repo root importable under ANY pytest invocation (console script included):
+# tests/m3/test_splice_whitespace.py imports eval.dogfood.oracle (namespace
+# package) for the engine/oracle agreement check.
+pythonpath = ["."]
