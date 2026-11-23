@@ -14,7 +14,11 @@ dependencies = [
     "ladybug",
     "qdrant-client>=1.12",
     "platformdirs>=4",
+    "mcp>=1",
 ]
+
+[project.scripts]
+glyphon-mcp = "glyphon.mcp_server:main"
 
 [project.optional-dependencies]
 dev = ["pytest>=8", "hypothesis>=6"]
