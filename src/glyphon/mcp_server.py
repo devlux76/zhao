@@ -38,7 +38,7 @@ from mcp_types import CallToolResult, TextContent
 from glyphon import read, write
 from glyphon.indexer import index_repo
 from glyphon.journal import (
-    UndoResult, open_journal, peek_last, recover, undo_batch, undo_last,
+    UndoResult, open_repo_journal, peek_last, recover, undo_batch, undo_last,
 )
 from glyphon.state import default_state_dir
 
@@ -97,6 +97,7 @@ _MESSAGES = {
     "stale_revision": "The file changed since the pinned revision. Re-read for the current revision and retry.",
     "syntax_rejected": "The replacement body does not parse. Fix the code (see validation.errors) and retry.",
     "unindexed_file": "The path is not in the index. Run activate_repo or reindex, then retry.",
+    "store_locked": "Another process holds this repo's store lock. Wait for it to finish (serialize calls), then retry activate_repo.",
 }
 
 
@@ -171,7 +172,12 @@ def _disk_revision(repo: read.Repo, path: str) -> str | None:
 def activate_repo(path: str) -> CallToolResult:
     global _active
     _close_active()
-    repo = read.activate_repo(Path(path), state_dir=_state_dir())
+    try:
+        repo = read.activate_repo(Path(path), state_dir=_state_dir())
+    except read.StoreLockedError:
+        # m3.md §3.5 (bug 0c93f84): the store lock stayed held past the bounded
+        # wait. Structured refusal; the previous handle is already closed.
+        return _err("store_locked")
     recover(repo)  # m3.md §3.6: reconcile interrupted writes BEFORE indexing
     index_repo(repo.root, repo.graph)
     _active = repo
@@ -397,7 +403,7 @@ def undo(
 ) -> CallToolResult:
     if _active is None:
         return _no_active()
-    j = open_journal(_store_dir(_active))
+    j = open_repo_journal(Path(_active.graph.db.database_path))
     try:
         if batch_id:
             res = (

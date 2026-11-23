@@ -16,6 +16,7 @@ from glyphon.packs import (
     get_pack,
     parse_source,
 )
+from glyphon.resolve_ts import ts_target_ids
 
 
 def _module_candidates(file: str, module: str) -> list[str]:
@@ -154,11 +155,11 @@ _ANALYSIS_CACHE: OrderedDict[tuple[str, str], tuple] = OrderedDict()
 
 
 def _analysis_for(g: graph.Graph, file: str, lang: str, digest: str):
-    """(bindings, import_sites) for a stored file's exact bytes, or None.
+    """(bindings, import_sites, exports) for a stored file's exact bytes, or None.
 
-    None means the source cannot be recovered (no cache, no hash-verified
-    disk copy) — resolution must conservatively return None, exactly as
-    before the cache existed.
+    exports is TSExports for TypeScript (m3.md §3.5), None for Python. None
+    means unrecoverable source (no cache, no hash-verified disk copy) —
+    resolution conservatively returns None, exactly as before the cache existed.
     """
     key = (lang, digest)
     cached = _ANALYSIS_CACHE.get(key)
@@ -172,18 +173,21 @@ def _analysis_for(g: graph.Graph, file: str, lang: str, digest: str):
         pack = get_pack(lang)
     except KeyError:
         return None
+    tree = parse_source(pack, file, source)
     if lang == "python":
         from glyphon.packs.python import analyze_bindings, analyze_imports
+        exports = None
     else:
-        from glyphon.packs.typescript import analyze_bindings, analyze_imports
-    tree = parse_source(pack, file, source)
+        from glyphon.packs.typescript import analyze_bindings, analyze_exports, analyze_imports
+        exports = analyze_exports(tree)
     bindings = analyze_bindings(tree)
     import_sites = analyze_imports(tree)
-    _ANALYSIS_CACHE[key] = (bindings, import_sites)
+    analysis = (bindings, import_sites, exports)
+    _ANALYSIS_CACHE[key] = analysis
     _ANALYSIS_CACHE.move_to_end(key)
     while len(_ANALYSIS_CACHE) > _ANALYSIS_CACHE_MAX:
         _ANALYSIS_CACHE.popitem(last=False)
-    return bindings, import_sites
+    return analysis
 
 
 def _resolve_core(ref: ExtractedRef, analysis, syms, mapper, target_ids) -> int | None:
@@ -199,7 +203,7 @@ def _resolve_core(ref: ExtractedRef, analysis, syms, mapper, target_ids) -> int 
         __init__ re-export hop; see _reexport_ids).
     """
     t = ref.target_name
-    bindings, import_sites = analysis
+    bindings, import_sites = analysis[0], analysis[1]
     # m1.2.md §5b.3: rule-1 conflict and rule-2 lookup see only imports
     # VISIBLE in the ref's scope chain (module-level + enclosing functions).
     imports = _visible_imports(bindings, import_sites, ref)
@@ -279,7 +283,7 @@ def _reexport_ids(f: str, n: str, plain_ids, analysis_for, hop_mapper) -> list[i
     analysis = analysis_for(f)
     if analysis is None:
         return []
-    bindings, import_sites = analysis
+    bindings, import_sites = analysis[0], analysis[1]
     if bindings.module_other.get(n, 0) > 0:
         return []  # n rebound to an untrackable module-level value
     hops: list[ExtractedImport] = []
@@ -371,7 +375,19 @@ def resolve_ref(g: graph.Graph, file: str, ref: ExtractedRef) -> int | None:
             )
 
     else:
-        target_ids = plain_ids
+
+        def analysis_for(f: str):
+            rows = graph._rows(
+                g, "MATCH (f:File {path: $p}) RETURN f.lang, f.sha256", {"p": f}
+            )
+            if not rows or rows[0][0] != "typescript":
+                return None
+            return _analysis_for(g, f, rows[0][0], rows[0][1])
+
+        def target_ids(f: str, n: str) -> list[int]:
+            return ts_target_ids(
+                f, n, plain_ids, analysis_for, lambda m: _ts_module_to_file(g, f, m)
+            )
 
     return _resolve_core(ref, analysis, syms, lambda m: mapper(g, file, m), target_ids)
 
@@ -384,7 +400,8 @@ class MapResolver:
     mapping for Python (first-present for TS) — but answers from maps built
     once from the staged extraction instead of per-ref graph queries.
     file_meta: rel -> (lang, sha256); file_symbols: rel -> [(symbol_id,
-    name_path)]; analyses: (lang, sha256) -> (bindings, import_sites).
+    name_path)]; analyses: (lang, sha256) -> (bindings, import_sites, exports)
+    (exports is a TSExports for TypeScript, None for Python; m3.md §3.5).
     """
 
     def __init__(self, file_meta: dict, file_symbols: dict, analyses: dict):
@@ -447,7 +464,17 @@ class MapResolver:
                 )
 
         else:
-            target_ids = plain_ids
+
+            def analysis_for(f: str):
+                meta = self.file_meta.get(f)
+                if meta is None or meta[0] != "typescript":
+                    return None
+                return self.analyses.get(meta)
+
+            def target_ids(f: str, n: str) -> list[int]:
+                return ts_target_ids(
+                    f, n, plain_ids, analysis_for, lambda m: self.map_module(f, m)
+                )
 
         return _resolve_core(
             ref, analysis, syms, lambda m: self.map_module(file, m), target_ids

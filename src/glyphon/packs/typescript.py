@@ -36,10 +36,13 @@ _TSX_PARSER = Parser(Language(tree_sitter_typescript.language_tsx()))
 
 _DECL_TYPES = (
     "function_declaration",
+    "generator_function_declaration",  # fb814aa: standard TS/JS recall gap
     "class_declaration",
     "interface_declaration",
     "type_alias_declaration",
     "method_definition",
+    "enum_declaration",  # fb814aa: value declaration, visible as a symbol
+    "internal_module",  # fb814aa: `namespace X {}` (grammar: internal_module)
 )
 _LEX_DECLS = ("lexical_declaration", "variable_declaration")
 _FUNC_VALUES = ("arrow_function", "function_expression")
@@ -199,6 +202,12 @@ def _symbol_parts(node: Node):
     t = node.type
     if t == "function_declaration":
         return node.child_by_field_name("name"), node.child_by_field_name("body"), "function"
+    if t == "generator_function_declaration":
+        return node.child_by_field_name("name"), node.child_by_field_name("body"), "function"
+    if t == "enum_declaration":
+        return node.child_by_field_name("name"), node.child_by_field_name("body"), "enum"
+    if t == "internal_module":
+        return node.child_by_field_name("name"), node.child_by_field_name("body"), "namespace"
     if t == "class_declaration":
         return node.child_by_field_name("name"), node.child_by_field_name("body"), "class"
     if t == "method_definition":
@@ -268,6 +277,64 @@ def analyze_imports(tree: Tree) -> list[tuple[int, int, ExtractedImport]]:
 
     visit(tree.root_node)
     return out
+
+
+@dataclass(frozen=True)
+class TSExports:
+    """Export visibility (m3.md §3.5): named import names; default-export
+    internal name (NOT named, ae74488); export-from re-export hops (fb814aa).
+    """
+
+    named: frozenset[str]
+    default_name: str | None
+    reexports: tuple[ExtractedImport, ...]
+
+
+def analyze_exports(tree: Tree) -> TSExports:
+    """Module-level export visibility (named set, default name, re-export hops)."""
+    named: set[str] = set()
+    default_name: str | None = None
+    reexports: list[ExtractedImport] = []
+    for node in tree.root_node.children:
+        if node.type != "export_statement":
+            continue
+        is_default = any(ch.type == "default" for ch in node.children)
+        decl = node.child_by_field_name("declaration")
+        if is_default:
+            if decl is not None:
+                nm = decl.child_by_field_name("name")
+                if nm is not None:
+                    default_name = _text(nm)
+            continue  # a default export adds NO named visibility (ae74488)
+        if decl is not None:
+            if decl.type in _LEX_DECLS:
+                for ch in decl.children:
+                    if ch.type == "variable_declarator":
+                        nm = ch.child_by_field_name("name")
+                        if nm is not None and nm.type == "identifier":
+                            named.add(_text(nm))
+            else:
+                nm = decl.child_by_field_name("name")
+                if nm is not None:
+                    named.add(_text(nm))
+        clause = next((ch for ch in node.children if ch.type == "export_clause"), None)
+        if clause is None:
+            continue
+        source = node.child_by_field_name("source")
+        module = _module_string(source) if source is not None else None
+        for spec in clause.children:
+            if spec.type != "export_specifier":
+                continue
+            nm = spec.child_by_field_name("name")
+            if nm is None:
+                continue
+            al = spec.child_by_field_name("alias")
+            original = _text(nm)
+            exported = _text(al) if al is not None else original
+            named.add(exported)
+            if module is not None:  # export-from: a re-export hop (fb814aa)
+                reexports.append(ExtractedImport(module, [exported], [original], None))
+    return TSExports(frozenset(named), default_name, tuple(reexports))
 
 
 # --- rule-0 binding analysis (m1.2.md §3, m1.md §3.5) ----------------------
@@ -359,20 +426,23 @@ def analyze_bindings(tree: Tree) -> Bindings:
         ntype = node.type
         if ntype in (
             "function_declaration",
+            "generator_function_declaration",
             "class_declaration",
             "interface_declaration",
             "type_alias_declaration",
+            "enum_declaration",
+            "internal_module",
         ):
             nm = node.child_by_field_name("name")
             if nm is not None:
                 define(_text(nm), scope)
-            if ntype == "function_declaration":
+            if ntype in ("function_declaration", "generator_function_declaration"):
                 inner = _Scope("function", _param_names(node.child_by_field_name("parameters")))
                 functions.append((node.start_byte, node.end_byte, inner))
                 for ch in node.children:
                     visit(ch, inner)
-            elif ntype == "class_declaration":
-                inner = _Scope("class")  # contain class-body bindings (no module leak)
+            elif ntype in ("class_declaration", "enum_declaration", "internal_module"):
+                inner = _Scope("class")  # contain body bindings (no module leak)
                 for ch in node.children:
                     visit(ch, inner)
             else:

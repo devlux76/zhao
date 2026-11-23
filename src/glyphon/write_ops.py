@@ -30,7 +30,7 @@ import textwrap
 import uuid
 
 from glyphon.indexer import index_repo
-from glyphon.journal import Journal, atomic_write, open_journal, record
+from glyphon.journal import Journal, atomic_write, open_repo_journal, record
 from glyphon.packs import pack_for_path, parse_source
 from glyphon.read import Repo, outline, uses
 from glyphon.write import (
@@ -45,7 +45,7 @@ from glyphon.write import (
     _refusal,
     _sha,
     _splice,
-    _store_dir,
+    _store_file,
     _unified_diff,
     file_revision,
     validate,
@@ -131,10 +131,13 @@ def _commit(repo: Repo, path: str, preview: SpliceResult) -> ApplyResult:
     if _preview_stale(preview, pre_image):
         return _apply_failure(preview, "stale_revision")
     batch_id = uuid.uuid4().hex
-    j: Journal = open_journal(_store_dir(repo))
-    record(j, batch_id, path, pre_image, _sha(pre_image), _sha(preview.new_source))
-    atomic_write(target, preview.new_source)
-    index_repo(repo.root, repo.graph)
+    j: Journal = open_repo_journal(_store_file(repo))
+    try:
+        record(j, batch_id, path, pre_image, _sha(pre_image), _sha(preview.new_source))
+        atomic_write(target, preview.new_source)
+        index_repo(repo.root, repo.graph)
+    finally:
+        j.conn.close()  # close-after-apply hygiene (m3.md §3.5, c6d7f84)
     return ApplyResult(
         applied=True,
         new_revision=file_revision(repo, path),

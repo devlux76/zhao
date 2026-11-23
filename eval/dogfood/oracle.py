@@ -95,7 +95,11 @@ def splice(source: bytes, start: int, end: int, code: str, indent: str = "    ")
     prefix_ws = source[line_start:start]
     if prefix_ws.strip():
         prefix_ws = indent.encode("utf-8")  # `def f(): pass` style body
-    continuation = [prefix_ws + line.encode("utf-8") for line in lines[1:]]
+    # Empty continuation lines keep ZERO trailing whitespace (bug 0104751);
+    # synced byte-for-byte with write.py:_splice (the agreement test pins it).
+    continuation = [
+        prefix_ws + line.encode("utf-8") if line else b"" for line in lines[1:]
+    ]
     spliced = lines[0].encode("utf-8")
     if continuation:
         eol = ending.encode("utf-8")

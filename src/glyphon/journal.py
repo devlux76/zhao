@@ -1,8 +1,13 @@
 """SQLite undo journal (m2.md §3.2): one pre-image stack per file.
 
-The journal is a plain sqlite3 database at ``<store_dir>/journal.db`` where
-``store_dir`` is the directory holding the Ladybug store file. It never opens
-a second Ladybug handle (two handles on one store corrupt it).
+The journal is a plain sqlite3 database. Since m3.md §3.5 (bug c6d7f84) each
+repo owns a PER-REPO journal at ``<state>/repos/<hash16>.journal/journal.db``
+— a sibling SUBDIR of its Ladybug store FILE ``<state>/repos/<hash16>`` — so
+two repos in one state dir never collide. ``open_repo_journal`` migrates a pre-existing shared
+``<state>/repos/journal.db`` once (no data loss), then the per-repo path is
+authoritative. Connections are closed after each apply/undo (hygiene: still-open
+<= 1 after N applies). It never opens a second Ladybug handle (two handles on
+one store corrupt it).
 
 Undo is a validated transaction: a batch may only be undone while the file is
 still at its recorded post-image revision. Successful undo pops that entry so
@@ -58,10 +63,83 @@ CREATE TABLE IF NOT EXISTS undo_entries (
 
 
 def open_journal(store_dir: Path) -> Journal:
-    """Open/create ``<store_dir>/journal.db`` and its schema (idempotent)."""
+    """Open/create ``<store_dir>/journal.db`` and its schema (idempotent).
+
+    This is the LEGACY shared location (one journal.db for every repo under a
+    state dir). Production paths use ``open_repo_journal`` (per-repo, bug
+    c6d7f84); this stays for reading/migrating pre-existing shared journals.
+    """
     store_dir = Path(store_dir)
     store_dir.mkdir(parents=True, exist_ok=True)
     path = store_dir / "journal.db"
+    conn = sqlite3.connect(path)
+    conn.execute(_SCHEMA)
+    conn.commit()
+    return Journal(path=path, conn=conn)
+
+
+def repo_journal_path(store_file: Path) -> Path:
+    """Per-repo journal location (m3.md §3.5, bug c6d7f84).
+
+    The Ladybug store is a FILE at ``<state>/repos/<hash16>`` (a same-name
+    subdir is impossible), so the journal lives in the sibling SUBDIR
+    ``<state>/repos/<hash16>.journal/journal.db``. Distinct repos hash to
+    distinct leaves, so two repos in ONE state dir never share a journal.
+    The file keeps the name ``journal.db`` (layout-agnostic observers glob it).
+    """
+    store_file = Path(store_file)
+    return store_file.with_name(store_file.name + ".journal") / "journal.db"
+
+
+def _migrate_shared_journal(shared_dir: Path, dest_path: Path) -> None:
+    """Read a pre-existing shared ``journal.db`` ONCE into the per-repo journal.
+
+    No data loss: every legacy entry is copied verbatim, then the shared file
+    is removed so it is never replayed (migration observable: one successful
+    undo of a legacy entry, then unknown_target). A missing shared file is a
+    no-op. The legacy format has no repo attribution, so the first repo to
+    activate consumes the shared stack; foreign entries simply fail undo's
+    stale-revision gate (bytes preserved) rather than corrupting this repo.
+    """
+    shared = Path(shared_dir) / "journal.db"
+    if not shared.is_file():
+        return
+    src = sqlite3.connect(shared)
+    try:
+        src.execute(_SCHEMA)
+        rows = src.execute(
+            "SELECT batch_id, path, pre_image, pre_revision, post_revision, recorded_at "
+            "FROM undo_entries"
+        ).fetchall()
+    finally:
+        src.close()
+    if rows:
+        dst = sqlite3.connect(dest_path)
+        try:
+            dst.execute(_SCHEMA)
+            dst.executemany(
+                "INSERT INTO undo_entries "
+                "(batch_id, path, pre_image, pre_revision, post_revision, recorded_at) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
+                rows,
+            )
+            dst.commit()
+        finally:
+            dst.close()
+    shared.unlink()  # consumed: the per-repo path is authoritative from now on
+
+
+def open_repo_journal(store_file: Path) -> Journal:
+    """Open/create the PER-REPO journal for a Ladybug store FILE (idempotent).
+
+    Migrates a legacy shared journal once if present (``_migrate_shared_journal``),
+    then opens ``<store_file>.journal.db``. Callers close the connection when
+    done (close-after-apply hygiene: still-open <= 1 after N applies, m3.md §3.5).
+    """
+    store_file = Path(store_file)
+    path = repo_journal_path(store_file)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    _migrate_shared_journal(store_file.parent, path)
     conn = sqlite3.connect(path)
     conn.execute(_SCHEMA)
     conn.commit()
@@ -235,11 +313,12 @@ def recover(repo) -> None:
     A clean repo is a no-op; repeated calls observe their own earlier work.
     Reindex exceptions propagate (the graph stays honestly stale).
     """
-    store_dir = Path(repo.graph.db.database_path).parent
-    db_path = store_dir / "journal.db"
-    if not db_path.is_file():
+    store_file = Path(repo.graph.db.database_path)
+    db_path = repo_journal_path(store_file)
+    shared = store_file.parent / "journal.db"
+    if not db_path.is_file() and not shared.is_file():
         return  # no journal at all: nothing to reconcile, no files created
-    j = open_journal(store_dir)
+    j = open_repo_journal(store_file)  # migrates a legacy shared journal once
     try:
         rows = j.conn.execute(
             "SELECT id, path, pre_revision, post_revision FROM undo_entries"

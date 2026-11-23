@@ -36,7 +36,7 @@ from pathlib import Path
 
 from glyphon.graph import _rows
 from glyphon.indexer import index_repo
-from glyphon.journal import Journal, atomic_write, open_journal, record
+from glyphon.journal import Journal, atomic_write, open_repo_journal, record
 from glyphon.packs import pack_for_path, parse_source
 from glyphon.read import Repo, outline
 
@@ -130,12 +130,16 @@ def _splice(source: bytes, start: int, end: int, new_body: str, indent: str) -> 
 
     # The body starts after its line's indentation; that indentation is
     # outside the splice and preserved by I1, so the first line inherits the
-    # column for free. Continuation lines get the same whitespace prefix.
+    # column for free. Continuation lines get the same whitespace prefix —
+    # EXCEPT empty lines, which keep ZERO trailing whitespace (bug 0104751;
+    # eval/dogfood/oracle.py splice is synced to this exact rule).
     line_start = source.rfind(b"\n", 0, start) + 1
     prefix_ws = source[line_start:start]
     if prefix_ws.strip():
         prefix_ws = indent.encode("utf-8")  # `def f(): pass` style body
-    continuation = [prefix_ws + line.encode("utf-8") for line in lines[1:]]
+    continuation = [
+        prefix_ws + line.encode("utf-8") if line else b"" for line in lines[1:]
+    ]
     spliced = lines[0].encode("utf-8")
     if continuation:
         eol = ending.encode("utf-8")
@@ -256,8 +260,13 @@ def preview_replace_body(
 
 
 def _store_dir(repo: Repo) -> Path:
-    """Directory containing the Ladybug store FILE (journal's home)."""
+    """Directory containing the Ladybug store FILE (the legacy journal home)."""
     return Path(repo.graph.db.database_path).parent
+
+
+def _store_file(repo: Repo) -> Path:
+    """The Ladybug store FILE; its sibling is the per-repo journal (c6d7f84)."""
+    return Path(repo.graph.db.database_path)
 
 
 def _apply_failure(
@@ -317,12 +326,15 @@ def apply_replace_body(
     pre_revision = _sha(pre_image)
     post_revision = _sha(preview.new_source)
     batch_id = uuid.uuid4().hex
-    j: Journal = open_journal(_store_dir(repo))
-    record(j, batch_id, path, pre_image, pre_revision, post_revision)
-    atomic_write(target, preview.new_source)
-    # Incremental indexer: the graph is non-empty, so it takes its per-file
-    # transactional path (only the written file + affected importers change).
-    index_repo(repo.root, repo.graph)
+    j: Journal = open_repo_journal(_store_file(repo))
+    try:
+        record(j, batch_id, path, pre_image, pre_revision, post_revision)
+        atomic_write(target, preview.new_source)
+        # Incremental indexer: the graph is non-empty, so it takes its per-file
+        # transactional path (only the written file + affected importers change).
+        index_repo(repo.root, repo.graph)
+    finally:
+        j.conn.close()  # close-after-apply hygiene (m3.md §3.5, c6d7f84)
 
     return ApplyResult(
         applied=True,

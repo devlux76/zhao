@@ -21,7 +21,7 @@ from pathlib import Path
 
 from glyphon.graph import _rows
 from glyphon.indexer import index_repo  # top-level binding (spy convention, pinned)
-from glyphon.journal import Journal, atomic_write, open_journal, record
+from glyphon.journal import Journal, atomic_write, open_repo_journal, record
 from glyphon.packs import ExtractedRef
 from glyphon.read import Repo, outline
 from glyphon.rename_sites import (
@@ -368,7 +368,7 @@ def apply_rename(
         return _apply_refusal(p, "stale_revision")
 
     batch_id = uuid.uuid4().hex
-    j: Journal = open_journal(Path(repo.graph.db.database_path).parent)
+    j: Journal = open_repo_journal(Path(repo.graph.db.database_path))
     pre_images: dict[str, bytes] = {}
     written: list[str] = []
     try:

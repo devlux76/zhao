@@ -6,6 +6,7 @@ contribute "file:<path>", names dedup at their shortest hop, layers sorted,
 depth-bounded. ``search`` uses Ladybug's native FTS over Symbol.name_path.
 """
 
+import time
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -21,11 +22,57 @@ class Repo:
     root: Path
 
 
+class StoreLockedError(RuntimeError):
+    """The store lock stayed held past the bounded activate wait (bug 0c93f84).
+
+    Raised by ``activate_repo`` only after the ~5s exponential retry budget is
+    exhausted; the MCP layer maps it to a structured ``store_locked`` refusal.
+    A non-lock open error propagates unchanged (never masked as a lock).
+    """
+
+
+# m3.md §3.5: bounded lock-wait/retry in the activate path (~5s, exponential).
+_LOCK_WAIT_BUDGET = 5.0
+_LOCK_WAIT_INITIAL = 0.05
+_LOCK_WAIT_MAX_DELAY = 1.0
+
+
+def _is_lock_error(exc: BaseException) -> bool:
+    """Ladybug raises RuntimeError '... Could not set lock ...' when held."""
+    return isinstance(exc, RuntimeError) and "could not set lock" in str(exc).lower()
+
+
+def _open_graph_wait(store: Path) -> Graph:
+    """Open the store, retrying with exponential backoff while its lock is held.
+
+    Clean (unlocked) opens return on the first attempt — the wait is observable
+    only under contention. On budget exhaustion raises StoreLockedError; any
+    non-lock RuntimeError is re-raised immediately (catch the lock specifically).
+    """
+    deadline = time.monotonic() + _LOCK_WAIT_BUDGET
+    delay = _LOCK_WAIT_INITIAL
+    while True:
+        try:
+            return open_graph(store)
+        except RuntimeError as exc:
+            if not _is_lock_error(exc):
+                raise
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise StoreLockedError(str(exc)) from exc
+            time.sleep(min(delay, remaining))
+            delay = min(delay * 2, _LOCK_WAIT_MAX_DELAY)
+
+
 def activate_repo(repo: Path, state_dir: Path | None = None) -> Repo:
-    """Open/create the repo's graph + schema. Does NOT index (m1.md §3.6)."""
+    """Open/create the repo's graph + schema. Does NOT index (m1.md §3.6).
+
+    Waits bounded (~5s exponential) for the store lock; raises StoreLockedError
+    if it stays held (bug 0c93f84). Clean activation is unchanged.
+    """
     repo = Path(repo)
     store = repo_store_dir(repo, state_dir)
-    g = open_graph(store)
+    g = _open_graph_wait(store)
     init_schema(g)
     g.root = repo
     return Repo(graph=g, root=repo)

@@ -53,11 +53,16 @@ def _extract_all(repo: Path, rels: list[str]):
         symbols, refs, imports = pack.extract(tree, source)
         if pack.language_id == "python":
             from glyphon.packs.python import analyze_bindings, analyze_imports
+            exports = None
         else:
-            from glyphon.packs.typescript import analyze_bindings, analyze_imports
+            from glyphon.packs.typescript import (
+                analyze_bindings, analyze_exports, analyze_imports,
+            )
+            exports = analyze_exports(tree)
         analyses[(pack.language_id, digest)] = (
             analyze_bindings(tree),
             analyze_imports(tree),
+            exports,
         )
         st = os.stat(path_s)
         sids = [graph.symbol_id(rel, s) for s in symbols]
