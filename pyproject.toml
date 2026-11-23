@@ -12,6 +12,7 @@ dependencies = [
     "tree-sitter-python>=0.23",
     "ladybug",
     "qdrant-client>=1.12",
+    "platformdirs>=4",
 ]
 
 [project.optional-dependencies]
