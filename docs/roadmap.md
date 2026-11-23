@@ -46,20 +46,14 @@ endpoint built here (near the end)** with auth/metering/seat layer; contract
 negotiation + one-year sunset mechanics tested.
 **Exit:** M5 gate.
 
-### M6 — TypeScript engine exploration (final planning stage)
-After M5, explore a **TypeScript implementation of the engine itself** (not
-the TS language pack — that ships in M1). Motivation: JS-native harnesses
-(opencode, Cursor) could embed the core without a Python runtime; npm is a
-second mass-distribution channel beside the Docker catalog. The stage
-produces a go/no-go decision, not code: survey the TS ecosystem against the
-proven contracts (tree-sitter TS bindings, embedded graph options, Qdrant JS
-client, MCP TS SDK), map each Python dependency to its TS counterpart or
-flag the gap, and estimate parity cost. If go: a spike-first plan reusing the
-B0 corpus against a TS surface — the same thesis gate, proven again before
-investment. The Python engine remains the reference implementation; a TS
-port must pass the same invariant suite (I1–I6) and benchmark gates.
-**Exit:** decision doc (go/no-go + rationale on design merits); if go, a
-funded plan with its own milestones.
+### M6 — Final review meeting: TypeScript port
+The last item on the roadmap: a scheduled review meeting deciding whether to
+port the engine to TypeScript (the engine itself — not the TS language pack,
+which ships in M1). The Python glue is thin and largely re-implementable in
+TS; the contracts (I1–I6, tool surface, storage schema) are language-neutral
+by design. **Until this meeting, no design choice may foreclose a port.**
+**Exit:** go/no-go decision recorded on design merits; if go, a spike-first
+plan reusing the B0 corpus against a TS surface.
 
 ## 2. Risks
 
