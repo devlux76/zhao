@@ -22,13 +22,15 @@ invariants, not the loop.
 
 Two packagings, one codebase ([supply-chain.md](supply-chain.md)):
 
-- **Docker MCP Catalog/Toolkit** — a single slim Nix-built OCI image for mass
-  distribution. Fits the Toolkit's 1-CPU/2GB-per-container budget (embedded
-  storage, hosted embeddings). Submitted via PR to the Docker MCP Registry;
-  Docker builds, signs, SBOMs it.
+- **Docker MCP Catalog/Toolkit** — a slim Nix-built OCI image for mass
+  distribution. The engine + embedded Ladybug graph fit the Toolkit's
+  1-CPU/2GB-per-container budget; the semantic layer adds a Qdrant container and
+  hosted embeddings. Submitted via PR to the Docker MCP Registry; Docker builds,
+  signs, SBOMs it.
 - **Compose (dev / self-host power users)** — full stack, no Toolkit limits:
-  `glyphon` (code + embedded Ladybug) + optional `qdrant` + optional embedding
-  service. Ladybug is embedded, never a separate service.
+  `glyphon` (code + embedded Ladybug graph) + `qdrant` (vectors) + embedding
+  service. Ladybug is embedded, never a separate service; Qdrant is a standard
+  compose block.
 
 Reference adapters (free): OpenCode, Claude Code, Cursor. An **adapter spec +
 conformance suite** lets third parties build their own. The tool surface is

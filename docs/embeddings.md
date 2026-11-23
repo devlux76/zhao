@@ -94,9 +94,9 @@ before forced upgrade.
 
 - **User-facing rule:** minor/patch upgrades **never** touch vectors; a major
   upgrade means a new contract and a full year to migrate.
-- **Collections keyed by `(repo, contract-version)`** ([storage.md](storage.md));
-  during the runway, old + new coexist (the managed exception to single-model
-  parity).
+- **Vector collections in Qdrant, keyed by `(repo, contract-version)`**
+  ([storage.md](storage.md)); during the runway, old + new coexist (the managed
+  exception to single-model parity).
 - **`reembed`** is a first-class resumable background operation; local users
   re-embed against their new endpoint, hosted users against ours.
 - **Version negotiation** at the endpoint (§5); a v1 client hitting a v2-only

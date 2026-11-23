@@ -55,7 +55,8 @@ transitive deps. The policy (converged, [decisions.md](decisions.md) D9):
 | Dep | Why it exists | License |
 |---|---|---|
 | tree-sitter | parsing/queries; decades of grammar correctness | MIT |
-| ladybug | embedded graph+FTS+vector; do not hand-roll a DB | MIT |
+| ladybug | embedded graph+FTS; do not hand-roll a DB | MIT |
+| qdrant-client | vector store client (semantic layer); mature, proven | Apache-2.0 |
 | mcp SDK | protocol implementation; protocol churn makes hand-roll a trap | MIT |
 | fastapi + uvicorn + pydantic | loopback API + schema validation; hand-rolled HTTP is a vulnerability source | MIT/BSD |
 | platformdirs | XDG paths across OSes | BSD |
@@ -70,17 +71,16 @@ never infect the core.
 
 ## 5. Packaging: two paths, one codebase
 
-- **Catalog image** — single slim Nix-built OCI image: engine + embedded
-  Ladybug, hosted embeddings. Fits the Docker MCP Toolkit budget.
+- **Catalog image** — slim Nix-built OCI image: engine + embedded Ladybug
+  graph; the semantic layer adds a Qdrant container + hosted embeddings.
 - **Compose (dev / self-host)** — full stack, no Toolkit limits:
 
 ```yaml
 services:
-  glyphon:        # our code + embedded Ladybug (NOT a separate DB service)
+  glyphon:        # our code + embedded Ladybug graph (NOT a separate DB service)
     image: glyphon: pinned-digest
     volumes: [ "<repo>:/repo", "glyphon-state:/state" ]
-  # optional:
-  qdrant:         # scale-out vectors, only if needed
+  qdrant:         # vectors — standard block (D20)
     image: qdrant/qdrant: pinned-digest
   embedder:       # dev/test default: dockerized EmbeddingGemma2 (embeddings.md)
     image: <vLLM or Ollama or Model Runner>: pinned-digest
@@ -95,8 +95,9 @@ so we test the real containerized path without a hosted inference bill
 
 Submit via PR to the Docker MCP Registry; Docker builds, signs, and SBOMs the
 image. Constraints that become design requirements:
-- **1 CPU / 2 GB RAM per tool container** — embedded storage + hosted embeddings
-  fit; a local Ollama barely does (hence hosted is the catalog default).
+- **1 CPU / 2 GB RAM per tool container** — the engine + embedded Ladybug graph
+  fit; the semantic layer adds a Qdrant container + hosted embeddings (a local
+  Ollama barely fits, hence hosted is the catalog default).
 - **Explicit filesystem mounts** — the repo is mounted by user choice.
 - **Transport** — MCP streamable-HTTP/SSE alongside stdio.
 - Teams can import custom catalogs (an enterprise blade; [product.md](product.md)).

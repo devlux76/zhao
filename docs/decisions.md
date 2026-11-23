@@ -20,17 +20,16 @@ file; name Glyphon locked, IP cleared. Give away the razor (full structural
 engine, `none` mode), sell blades (hosted embeddings subscription, support,
 future team/SaaS). Dependency licenses still apply. → [product.md](product.md).
 
-## D4 — LadybugDB as the single embedded engine
-Don't hand-roll graph/vector storage. Kuzu was archived (Oct 2025, team
-acqui-hired); **LadybugDB** is the active MIT successor — embedded, Cypher,
-native FTS + vector (NaviX). One engine for graph + FTS + vectors. Pin version;
+## D4 — LadybugDB as the embedded graph engine
+Don't hand-roll graph storage. Kuzu was archived (Oct 2025, team acqui-hired);
+**LadybugDB** is the active MIT successor — embedded, Cypher, native FTS.
+Ladybug holds the graph + FTS; vectors live in Qdrant (D20). Pin version;
 repository interface; export/import escape; B5 + spike smoke test. Verify PyPI
 name. → [storage.md](storage.md).
 
-## D5 — Qdrant demoted to optional scale-out
-Ladybug's native vector index covers the default stack (zero services, fits the
-2GB catalog budget). Qdrant backs the same vector interface only when a
-deployment outgrows embedded search. → [storage.md](storage.md).
+## D5 — Qdrant demoted to optional scale-out (SUPERSEDED by D20)
+Originally demoted Qdrant to optional scale-out. Reversed by operator decision:
+Qdrant is the default vector store. See D20. → [storage.md](storage.md).
 
 ## D6 — Nix as build system, not NixOS guest
 Supply-chain goal: hash-pinned inputs, flake.lock, reproducible builds →
@@ -39,9 +38,9 @@ surface with no integrity gain. s6-overlay if in-image supervision is wanted.
 → [supply-chain.md](supply-chain.md).
 
 ## D7 — Compose topology; Ladybug is embedded, not a service
-Compose for dev/self-host (no Toolkit limits): glyphon (code + embedded Ladybug)
-+ optional qdrant + optional embedder. Ladybug is a library in our process, never
-a separate microservice. Catalog path = single slim image.
+Compose for dev/self-host (no Toolkit limits): glyphon (code + embedded Ladybug
+graph) + qdrant (vectors) + embedder. Ladybug is a library in our process, never
+a separate microservice; Qdrant is a standard compose block (D20).
 → [supply-chain.md](supply-chain.md).
 
 ## D8 — Pin exact versions + hashes; never float @latest
@@ -115,6 +114,15 @@ FastAPI + uvicorn (+ pydantic) for the loopback HTTP API; pydantic validation
 maps to the structured tool schemas and error taxonomy; can mount MCP
 streamable-HTTP. Justified MIT/BSD deps; resolves the stdlib-only alternative.
 → [architecture.md](architecture.md), [tool-surface.md](tool-surface.md).
+
+## D20 — Qdrant is the default vector store (supersedes D5)
+Operator does not trust Ladybug with the whole package (graph + FTS + vectors)
+at its current maturity; NaviX vector search is new. Split responsibilities:
+**Ladybug = graph + FTS (embedded); Qdrant = vectors (a standard docker-compose
+block, not optional).** Qdrant is mature, Apache-2.0, proven in production. The
+structural razor (`none` mode) still runs on embedded Ladybug alone; Qdrant is
+present whenever the semantic layer is active.
+→ [storage.md](storage.md), [supply-chain.md](supply-chain.md).
 
 ## Open (see roadmap.md §3)
 Task-run isolation; Ladybug PyPI name; pricing.

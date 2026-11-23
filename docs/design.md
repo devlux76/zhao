@@ -64,8 +64,9 @@ the repo's own check command. Mechanics: [edit-engine.md](edit-engine.md).
 ## 4. Goals and non-goals
 
 ### Goals (v1)
-1. Standalone Python engine; one MCP server; zero required host services
-   (storage embedded). See [architecture.md](architecture.md).
+1. Standalone Python engine; one MCP server. Structural editing runs embedded
+   (Ladybug graph); the semantic layer adds Qdrant (vectors) + an embedder.
+   See [architecture.md](architecture.md).
 2. Read surface: outline, inspect, where, uses, impact, structural search over
    a persistent, incrementally updated cross-file graph. [tool-surface.md](tool-surface.md).
 3. Write surface: replace_body, rename (graph-checked, cross-file),

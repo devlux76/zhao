@@ -39,9 +39,10 @@ milestone ([roadmap.md](roadmap.md)).
   random valid splice sets ⇒ byte-identity outside ranges, parse-clean, comment
   + CRLF + UTF-8 preservation. Round-trip: parse→index→resolve every symbol⇒
   ranges match live tree (I6).
-- **B5 — Index performance (continuous, Ladybug).** Cold + incremental index on
-  1k/10k/100k-file repos; query p50/p95. Targets: cold ≥500 files/s/core;
-  incremental single-file <50 ms; where/uses/impact p95 <100 ms on 10k files.
+- **B5 — Index performance (continuous; Ladybug graph + Qdrant vectors).** Cold
+  + incremental index on 1k/10k/100k-file repos; query p50/p95. Targets: cold
+  ≥500 files/s/core; incremental single-file <50 ms; where/uses/impact p95
+  <100 ms on 10k files; Qdrant vector upsert/search benchmarked separately.
 
 ## 3. Metrics definitions
 
@@ -57,7 +58,7 @@ milestone ([roadmap.md](roadmap.md)).
 
 | Milestone | Gate |
 |---|---|
-| M0 (spike) | B0: agent completes ≥80% of spike tasks via the surface; Ladybug smoke test passes (CRUD + bounded BFS + vector upsert/search). |
+| M0 (spike) | B0: agent completes ≥80% of spike tasks via the surface; Ladybug graph smoke test (CRUD + bounded BFS) and Qdrant vector smoke test (upsert/search) pass. |
 | M1 (read side) | B4 round-trip + B5 targets; where/uses/impact ≥95% ref resolution Python, ≥90% TS on fixtures, remainder flagged unresolved. |
 | M2 (single-file writes) | B1 <1% apply failure, 0 fidelity violations, 0 silent wrong-targets; B4 green. |
 | M3 (cross-file + servers) | B1 rename subset: 100% resolved sites updated, 0 missed callers on fixtures; B2 ≥40% read-token reduction; MCP stdio + streamable-HTTP parity. |

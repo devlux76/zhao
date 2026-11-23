@@ -8,7 +8,8 @@ Status: draft v0.2 · Milestones, risks, open decisions. Gates:
 ### M0 — Thesis spike
 ~200-line write spike: tree-sitter parse, symbol lookup by query, one
 `replace_body` op, reparse validation; driven by a real agent on ~20 curated
-tasks (B0). Includes a Ladybug engine smoke test before the schema is committed.
+tasks (B0). Includes Ladybug (graph) and Qdrant (vector) smoke tests before the
+schema is committed.
 **Exit:** B0 gate. If the model can't drive the surface, stop and rethink.
 
 ### M1 — Read side
@@ -48,7 +49,7 @@ negotiation + one-year sunset mechanics tested.
 | Risk | Sev | Mitigation |
 |---|---|---|
 | Model can't drive the surface | high | M0 spike tests this first, before graph investment (B0). |
-| Ladybug youth / churn | med | Pin version; repository interface + export/import escape; B5 + smoke test. |
+| Ladybug youth / churn | med | Vectors on Qdrant, Ladybug for graph+FTS only (D20); pin version; repository interface + export/import escape; B5 + smoke test. |
 | Scope accuracy (dynamic langs) | high | Conservative resolution + explicit uncertainty; strict refusal; optional LSP backend (M3). |
 | Grammar coverage gaps | med | ERROR-node reporting; text_edit escape; per-pack fixtures. |
 | Agent mis-use (skip nav, force apply) | med | Tool descriptions encode the loop; actionable refusals; B3 measures real behavior. |

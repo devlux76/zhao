@@ -17,8 +17,8 @@ flowchart TB
     QE["Query engine<br/>where · uses · impact · trail<br/>outline · inspect · search"]
     EE["Edit engine<br/>resolve → splice → validate → apply"]
     subgraph STORE["Repository interface"]
-        LB["Ladybug — embedded, in-process<br/>graph + FTS + vector"]
-        QD["optional Qdrant client<br/>scale-out vectors"]
+        LB["Ladybug — embedded, in-process<br/>graph + FTS"]
+        QD["Qdrant — vectors<br/>(compose service)"]
     end
     IDX["Indexer<br/>walk → hash → parse → extract → store"]
     PP["Parser pool + Language packs"]
@@ -42,7 +42,7 @@ flowchart TB
 ```
 
 One Python process. Ladybug is embedded (in-process, like SQLite) — **not a
-service**. Optional Qdrant and the embedding runtime are separate containers in
+service**. Qdrant (vectors) and the embedding runtime are separate containers in
 the compose stack ([supply-chain.md](supply-chain.md)). No GPU required.
 
 ## 2. Runtime and core dependencies
@@ -55,15 +55,16 @@ only in the optional embedding containers ([supply-chain.md](supply-chain.md)).
 |---|---|---|
 | `tree-sitter` (py-tree-sitter) | parsing, incremental reparse, queries | MIT |
 | `tree-sitter-language-pack` (or grammar wheels) | grammars | MIT; verify each |
-| `ladybug` (PyPI name to verify) | embedded graph + FTS + vector | MIT |
+| `ladybug` (PyPI name to verify) | embedded graph + FTS | MIT |
+| `qdrant-client` | vector store client (semantic layer) | Apache-2.0 |
 | `mcp` (official Python SDK) | MCP stdio + streamable-HTTP | MIT |
 | `fastapi` + `uvicorn` (+ `pydantic`) | loopback HTTP API + schema validation; mounts MCP streamable-HTTP | MIT/BSD |
 | `platformdirs` | XDG state paths | BSD |
 | stdlib `sqlite3` | undo journal, config cache | PSF |
 
 Every dependency is justified, pinned, and hash-verified
-([supply-chain.md](supply-chain.md)). Optional extras (Qdrant client, LSP client)
-degrade gracefully when absent.
+([supply-chain.md](supply-chain.md)). The Qdrant client backs the semantic layer;
+the LSP client is an optional extra that degrades gracefully when absent.
 
 ## 3. Storage layout
 
