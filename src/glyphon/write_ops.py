@@ -15,6 +15,13 @@ feed the cores the on-disk bytes + the stored outline.
 New error codes: collision, has_callers (callers attached), ambiguous_match
 (occurrence offsets attached), batch_conflict. This module is re-exported
 through glyphon.write (the public import surface).
+
+m3.md §3.6: every preview binds the source bytes it read (source_revision),
+and the shared ``_commit`` re-checks disk immediately before journaling. A
+concurrent external edit therefore refuses with stale_revision and zero
+mutation. The check-to-write window against EXTERNAL editors is residual
+(Glyphon writers serialize via the store lock); file mode bits are preserved
+by atomic_write while ownership/ACLs/xattrs are not (documented there).
 """
 
 from __future__ import annotations
@@ -34,6 +41,7 @@ from glyphon.write import (
     _bytes_changed,
     _candidates,
     _indexed_file,
+    _preview_stale,
     _refusal,
     _sha,
     _splice,
@@ -107,13 +115,21 @@ def _finish(path: str, source: bytes, new_source: bytes) -> SpliceResult:
         candidates=[],
         diff=_unified_diff(path, source, new_source),
         bytes_changed=_bytes_changed(source, new_source),
+        source_revision=_sha(source),
     )
 
 
 def _commit(repo: Repo, path: str, preview: SpliceResult) -> ApplyResult:
-    """Journal-first apply: ONE entry, ONE atomic write, ONE reindex."""
+    """Journal-first apply: ONE entry, ONE atomic write, ONE reindex.
+
+    Re-verifies disk against the preview's exact source immediately before
+    journaling (m3.md §3.6): a race refusal mutates neither file nor journal
+    and carries the preview's attachments unchanged.
+    """
     target = repo.root / path
     pre_image = target.read_bytes()
+    if _preview_stale(preview, pre_image):
+        return _apply_failure(preview, "stale_revision")
     batch_id = uuid.uuid4().hex
     j: Journal = open_journal(_store_dir(repo))
     record(j, batch_id, path, pre_image, _sha(pre_image), _sha(preview.new_source))
@@ -448,7 +464,10 @@ def preview_batch(
         symbols = _live_symbols(path, source)  # re-resolve at shifted ranges
         last = result
     if last is None:  # empty batch: identity, nothing to validate
-        return SpliceResult(True, original, Validation(True, []), None, [], "", 0)
+        return SpliceResult(
+            True, original, Validation(True, []), None, [], "", 0,
+            source_revision=_sha(original),
+        )
     return SpliceResult(
         ok=True,
         new_source=source,
@@ -457,6 +476,7 @@ def preview_batch(
         candidates=[],
         diff=_unified_diff(path, original, source),
         bytes_changed=_bytes_changed(original, source),
+        source_revision=_sha(original),  # disk bytes the preview actually used
     )
 
 

@@ -9,11 +9,19 @@ still at its recorded post-image revision. Successful undo pops that entry so
 repeated undo walks the per-file stack backwards. Atomic writes are shared
 with the write API so both paths replace the directory entry (tmp + rename),
 never modify the original inode in place.
+
+m3.md §3.6: ``recover(repo)`` explicitly reconciles interrupted writes (no new
+Ladybug handle — it reads through the repo's existing graph). ``atomic_write``
+preserves the target's mode bits on both edit and undo; ownership, ACLs and
+xattrs are NOT preserved (tmp+replace), hard links are intentionally broken by
+the inode swap (the M2 atomicity guarantee), and symlinks are replaced as
+regular files.
 """
 
 import hashlib
 import os
 import sqlite3
+import stat
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
@@ -86,15 +94,27 @@ def atomic_write(path: Path, data: bytes) -> None:
     """Replace ``path`` with ``data`` via tmp file + fsync + os.replace.
 
     The original inode is never written, so hard links to the pre-image keep
-    their bytes and readers never observe a partially written file.
+    their bytes and readers never observe a partially written file. The
+    target's mode bits are copied onto the tmp file before replacement (both
+    edit and undo go through this function); a NEW file keeps mkstemp's 0600.
+
+    Metadata policy (m3.md §3.6): mode preserved; ownership/ACLs/xattrs are
+    NOT preserved (tmp+replace semantics); hard links are intentionally broken
+    by the inode swap; symlinks are replaced as regular files.
     """
     path = Path(path)
+    try:
+        mode = stat.S_IMODE(path.stat().st_mode)
+    except FileNotFoundError:
+        mode = None  # new file: keep mkstemp's default mode
     fd, tmp = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=path.parent)
     try:
         with os.fdopen(fd, "wb") as fh:
             fh.write(data)
             fh.flush()
             os.fsync(fh.fileno())
+        if mode is not None:
+            os.chmod(tmp, mode)
         os.replace(tmp, path)
     except BaseException:
         try:
@@ -157,3 +177,57 @@ def peek_last(j: Journal, repo, path: str) -> UndoResult:
     if not target.is_file() or _sha(target.read_bytes()) != post_revision:
         return UndoResult(ok=False, revision=None, error_code="stale_revision")
     return UndoResult(ok=True, revision=pre_revision, error_code=None)
+
+
+def recover(repo) -> None:
+    """Reconcile interrupted writes with the undo journal (m3.md §3.6).
+
+    Explicit and idempotent; uses the repo's EXISTING graph handle, never a
+    second Ladybug handle on the store. For each entry:
+
+    * disk == pre_revision — the write never landed: DELETE the unmatched row
+      (the surviving bytes are already the entry's pre-image);
+    * disk == post_revision — the write landed: KEEP the undo row and reindex
+      once if the graph is stale (a failed reindex leaves it stale, never
+      silently current);
+    * disk == neither (including a missing file) — an external edit owns the
+      file: KEEP the row so undo's stale gate refuses it.
+
+    A clean repo is a no-op; repeated calls observe their own earlier work.
+    Reindex exceptions propagate (the graph stays honestly stale).
+    """
+    store_dir = Path(repo.graph.db.database_path).parent
+    db_path = store_dir / "journal.db"
+    if not db_path.is_file():
+        return  # no journal at all: nothing to reconcile, no files created
+    j = open_journal(store_dir)
+    try:
+        rows = j.conn.execute(
+            "SELECT id, path, pre_revision, post_revision FROM undo_entries"
+        ).fetchall()
+        drop_ids: list[int] = []
+        post_paths: set[str] = set()
+        for entry_id, path, pre_revision, post_revision in rows:
+            target = repo.root / path
+            if not target.is_file():
+                continue  # external deletion: keep the entry
+            disk = _sha(target.read_bytes())
+            if disk == pre_revision:
+                drop_ids.append(entry_id)
+            elif disk == post_revision:
+                post_paths.add(path)
+        if drop_ids:
+            j.conn.executemany(
+                "DELETE FROM undo_entries WHERE id = ?",
+                [(entry_id,) for entry_id in drop_ids],
+            )
+            j.conn.commit()
+        if post_paths:
+            # Local import: write.py imports this module for journal writes;
+            # the cycle is only closed at call time.
+            from glyphon.indexer import index_repo, stale_files
+
+            if post_paths.intersection(stale_files(repo.root, repo.graph)):
+                index_repo(repo.root, repo.graph)
+    finally:
+        j.conn.close()

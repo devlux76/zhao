@@ -13,6 +13,16 @@ M3.2 (m3.md §3.2) adds insert_adjacent / delete / text_edit / batch in
 ``glyphon.write_ops``, re-exported here so every op is importable from
 ``glyphon.write``. SpliceResult/ApplyResult carry optional ``callers`` and
 ``occurrences`` lists (defaulted; frozen M2 constructions stay valid).
+
+M3.6 (m3.md §3.6) binds every successful preview to the exact source bytes it
+used via ``SpliceResult.source_revision``. Each apply re-reads the file and
+refuses with ``stale_revision`` (zero mutation) if those bytes changed in the
+preview→commit window. Residual limitation: a check-to-write window against
+EXTERNAL editors remains — no lock can eliminate it; Glyphon writers serialize
+via the store lock (0c93f84). File mode bits are preserved by ``atomic_write``;
+ownership/ACLs/xattrs are not (tmp+replace semantics), hard links are
+intentionally broken by the inode swap, and symlinks are replaced as regular
+files (see ``glyphon.journal.atomic_write``).
 """
 
 from __future__ import annotations
@@ -59,6 +69,10 @@ class SpliceResult:
     # byte offsets. Defaulted so frozen M2 assertions stay valid.
     callers: list[dict] = field(default_factory=list)
     occurrences: list[int] = field(default_factory=list)
+    # m3.md §3.6 race binding: sha256 of the EXACT bytes this preview read.
+    # Defaulted so frozen constructions stay valid; every successful preview
+    # produced here sets it, and every apply compares it to current disk bytes.
+    source_revision: str | None = None
 
 
 @dataclass(frozen=True)
@@ -203,13 +217,14 @@ def preview_replace_body(
 
     target = repo.root / path
     source = target.read_bytes()
+    source_revision = _sha(source)
     matches = [s for s in outline(repo, path) if s["name_path"] == name_path]
     if not matches:
         return _refusal(source, "unknown_target")
     candidates = _candidates(path, matches)
     if len(matches) > 1:
         return _refusal(source, "ambiguous_target", candidates=candidates)
-    if revision is not None and revision != _sha(source):
+    if revision is not None and revision != source_revision:
         return _refusal(source, "stale_revision", candidates=candidates)
 
     sym = matches[0]
@@ -226,6 +241,7 @@ def preview_replace_body(
             candidates=[],
             diff=diff,
             bytes_changed=changed,
+            source_revision=source_revision,
         )
     return SpliceResult(
         ok=True,
@@ -235,6 +251,7 @@ def preview_replace_body(
         candidates=[],
         diff=diff,
         bytes_changed=changed,
+        source_revision=source_revision,
     )
 
 
@@ -243,17 +260,34 @@ def _store_dir(repo: Repo) -> Path:
     return Path(repo.graph.db.database_path).parent
 
 
-def _apply_failure(result: SpliceResult) -> ApplyResult:
+def _apply_failure(
+    result: SpliceResult, error_code: str | None = None
+) -> ApplyResult:
+    """Structured refusal carrying the preview's attachments unchanged.
+
+    ``error_code`` overrides the preview's own code for a gate that fails at
+    apply time (currently only the m3.md §3.6 stale-revision re-check).
+    """
     return ApplyResult(
         applied=False,
         validation=result.validation,
         diff=result.diff,
         bytes_changed=result.bytes_changed,
-        error_code=result.error_code,
+        error_code=result.error_code if error_code is None else error_code,
         candidates=result.candidates,
         callers=result.callers,
         occurrences=result.occurrences,
     )
+
+
+def _preview_stale(preview: SpliceResult, disk: bytes) -> bool:
+    """True when disk bytes differ from the exact source the preview used.
+
+    Call immediately before journaling (m3.md §3.6); a preview without a bound
+    revision (foreign/legacy construction) has no exact source to compare and
+    is left to its own upstream revision gate.
+    """
+    return preview.source_revision is not None and _sha(disk) != preview.source_revision
 
 
 def apply_replace_body(
@@ -268,6 +302,9 @@ def apply_replace_body(
 
     Refusals never touch disk or the journal and carry the preview's error,
     validation, diff and byte count unchanged (the preview is a promise).
+    The disk is re-verified against the preview's exact source immediately
+    before journaling (m3.md §3.6): an external edit in the window refuses
+    with ``stale_revision`` and leaves the external bytes untouched.
     """
     preview = preview_replace_body(repo, path, name_path, code, revision, indent)
     if not preview.ok:
@@ -275,6 +312,8 @@ def apply_replace_body(
 
     target = repo.root / path
     pre_image = target.read_bytes()
+    if _preview_stale(preview, pre_image):
+        return _apply_failure(preview, "stale_revision")
     pre_revision = _sha(pre_image)
     post_revision = _sha(preview.new_source)
     batch_id = uuid.uuid4().hex
