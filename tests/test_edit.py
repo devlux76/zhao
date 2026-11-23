@@ -19,17 +19,21 @@ _STATEMENTS = ["return x", "return x + 1", "y = x * 2", "pass", "return 0"]
 
 @st.composite
 def function_and_replacement(draw):
-    """A valid single-function source and a valid single/multi-line new body."""
+    """A valid single-function source and an INDEPENDENT new body.
+
+    Original and replacement bodies are drawn separately so length-changing
+    splices are exercised (I1 must hold regardless of length delta).
+    """
     name = draw(st.sampled_from(_SAFE_NAMES))
     stmt = st.sampled_from(_STATEMENTS)
-    new_body = draw(
-        st.one_of(
-            stmt,
-            st.tuples(stmt, stmt).map(lambda p: p[0] + "\n" + p[1]),
-            st.tuples(stmt, stmt).map(lambda p: "if x:\n    " + p[0] + "\n" + p[1]),
-        )
+    body_st = st.one_of(
+        stmt,
+        st.tuples(stmt, stmt).map(lambda p: p[0] + "\n" + p[1]),
+        st.tuples(stmt, stmt).map(lambda p: "if x:\n    " + p[0] + "\n" + p[1]),
     )
-    indented = "\n".join("    " + line for line in new_body.split("\n"))
+    orig_body = draw(body_st)
+    new_body = draw(body_st)
+    indented = "\n".join("    " + line for line in orig_body.split("\n"))
     source = ("def " + name + "(x):\n" + indented + "\n").encode()
     return source, name, new_body
 
@@ -48,13 +52,18 @@ def test_basic_replace(sample_source):
 @given(function_and_replacement())
 @settings(max_examples=50, derandomize=True, database=None, deadline=None)
 def test_byte_preservation_property(case):
-    """I1: every byte outside sym.body is unchanged."""
+    """I1: every byte outside sym.body is unchanged (length-changing splices).
+
+    The suffix is compared at the shifted offset: a splice changes file
+    length, so absolute source offsets are invalid for the output suffix.
+    """
     source, name, new_body = case
     sym = find_function(parse(source), name)
     out = replace_body(source, sym, new_body)
 
     assert out[: sym.body.start_byte] == source[: sym.body.start_byte]
-    assert out[sym.body.end_byte :] == source[sym.body.end_byte :]
+    suffix_len = len(source) - sym.body.end_byte
+    assert out[len(out) - suffix_len :] == source[sym.body.end_byte :]
 
 
 def test_reindent(sample_source):
@@ -74,9 +83,10 @@ def test_line_endings_crlf(sample_source):
     sym = find_function(parse(source), "add")
     out = replace_body(source, sym, "x = a\r\nreturn x")
 
-    # CRLF preserved outside the splice ...
+    # CRLF preserved outside the splice (suffix at the shifted offset) ...
     assert out[: sym.body.start_byte] == source[: sym.body.start_byte]
-    assert out[sym.body.end_byte :] == source[sym.body.end_byte :]
+    suffix_len = len(source) - sym.body.end_byte
+    assert out[len(out) - suffix_len :] == source[sym.body.end_byte :]
     # ... and within it: no bare LF anywhere
     assert b"\n" not in out.replace(b"\r\n", b"")
     assert validate(out).ok is True
@@ -88,4 +98,19 @@ def test_empty_body(sample_source):
 
     assert isinstance(out, bytes)
     assert out[: sym.body.start_byte] == sample_source[: sym.body.start_byte]
-    assert out[sym.body.end_byte :] == sample_source[sym.body.end_byte :]
+    suffix_len = len(sample_source) - sym.body.end_byte
+    assert out[len(out) - suffix_len :] == sample_source[sym.body.end_byte :]
+    # An empty body is a valid splice; parse-validity is validate's concern.
+
+
+def test_decorated_function_replace():
+    source = b"@cache\ndef cached(x):\n    return x\n"
+    sym = find_function(parse(source), "cached")
+    assert sym is not None
+    out = replace_body(source, sym, "return x * 2")
+
+    # decorator + signature byte-identical; body replaced; still parses
+    assert out.startswith(b"@cache\ndef cached(x):\n")
+    assert validate(out).ok is True
+    new_sym = find_function(parse(out), "cached")
+    assert out[new_sym.body.start_byte : new_sym.body.end_byte].strip() == b"return x * 2"

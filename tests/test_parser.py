@@ -54,3 +54,17 @@ def test_tolerant_parse():
     result = validate(b"def broken(:")
     assert result.ok is False
     assert len(result.errors) > 0
+
+
+def test_decorated_function_found():
+    source = b"@cache\ndef cached(x):\n    return x\n"
+    sym = find_function(parse(source), "cached")
+
+    assert sym is not None
+    assert sym.name == "cached"
+    assert sym.kind == "function"
+    # range covers the whole definition INCLUDING the decorator
+    whole = source[sym.range.start_byte : sym.range.end_byte].strip()
+    assert whole == b"@cache\ndef cached(x):\n    return x"
+    body = source[sym.body.start_byte : sym.body.end_byte].strip()
+    assert body == b"return x"

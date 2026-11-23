@@ -32,13 +32,17 @@ services; Qdrant local mode, Ladybug embedded, tmp paths).
 | Case | Given | When | Then |
 |---|---|---|---|
 | basic replace | sample_source, add sym | replace_body(..., "return a - b") | result parses; body now `return a - b`; signature unchanged |
-| byte preservation (property) | random valid fn source + random new body | replace_body | all bytes outside sym.body identical to source (I1) |
+| byte preservation (property) | random valid fn source + **independently generated** new body (lengths may differ) | replace_body | prefix `out[:body.start]` == source prefix; suffix compared at the **shifted offset** `out[len(out)-(len(source)-body.end):]` == `source[body.end:]` (I1 holds for length-changing splices) |
 | re-indent | new_body with relative indent (multi-line) | replace_body | lines re-indented to body column; relative indent preserved |
-| line endings | CRLF source | replace_body | CRLF preserved outside and within splice |
-| empty body | new_body="" | replace_body | valid splice; bytes outside body preserved |
+| line endings | CRLF source | replace_body | CRLF preserved outside the splice (suffix compared at shifted offset) and within it |
+| empty body | new_body="" | replace_body | valid splice; I1 bytes preserved (suffix at shifted offset); parse-validity NOT asserted (empty body is invalid Python; that is validate's concern) |
+| decorated fn | `@cache` above a top-level def | find_function + replace_body | symbol found; range includes decorator; decorator + signature byte-identical after replace |
 
 Property test uses Hypothesis; generate small valid Python functions and
-single/multi-line replacement bodies.
+single/multi-line replacement bodies. **The original body and the replacement
+body are drawn independently** so length-changing splices are exercised; I1
+suffix comparisons use the shifted offset (a splice changes file length, so
+absolute source offsets are invalid for the suffix).
 
 ## 4. validate — tests/test_validate.py
 
