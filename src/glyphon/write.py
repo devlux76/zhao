@@ -8,6 +8,11 @@ reindexes through the incremental (per-file) indexer.
 
 Error codes: unknown_target, ambiguous_target, stale_revision,
 syntax_rejected, unindexed_file. All refusals are structured and actionable.
+
+M3.2 (m3.md §3.2) adds insert_adjacent / delete / text_edit / batch in
+``glyphon.write_ops``, re-exported here so every op is importable from
+``glyphon.write``. SpliceResult/ApplyResult carry optional ``callers`` and
+``occurrences`` lists (defaulted; frozen M2 constructions stay valid).
 """
 
 from __future__ import annotations
@@ -49,6 +54,11 @@ class SpliceResult:
     candidates: list[dict]
     diff: str
     bytes_changed: int
+    # M3.2 optional attachments (m3.md §3.2 resolved shapes): callers mirror
+    # read.uses hits (file + in_symbol minimum); occurrences are ascending
+    # byte offsets. Defaulted so frozen M2 assertions stay valid.
+    callers: list[dict] = field(default_factory=list)
+    occurrences: list[int] = field(default_factory=list)
 
 
 @dataclass(frozen=True)
@@ -61,6 +71,8 @@ class ApplyResult:
     bytes_changed: int = 0
     error_code: str | None = None
     candidates: list[dict] = field(default_factory=list)
+    callers: list[dict] = field(default_factory=list)
+    occurrences: list[int] = field(default_factory=list)
 
 
 def _sha(data: bytes) -> str:
@@ -161,6 +173,8 @@ def _refusal(
     *,
     candidates: list[dict] | None = None,
     validation: Validation | None = None,
+    callers: list[dict] | None = None,
+    occurrences: list[int] | None = None,
 ) -> SpliceResult:
     return SpliceResult(
         ok=False,
@@ -170,6 +184,8 @@ def _refusal(
         candidates=candidates or [],
         diff="",
         bytes_changed=0,
+        callers=callers or [],
+        occurrences=occurrences or [],
     )
 
 
@@ -235,6 +251,8 @@ def _apply_failure(result: SpliceResult) -> ApplyResult:
         bytes_changed=result.bytes_changed,
         error_code=result.error_code,
         candidates=result.candidates,
+        callers=result.callers,
+        occurrences=result.occurrences,
     )
 
 
@@ -275,3 +293,18 @@ def apply_replace_body(
         diff=preview.diff,
         bytes_changed=preview.bytes_changed,
     )
+
+
+# M3.2 re-export (m3.md §3.2 import surface): the new ops live in write_ops
+# to keep both files under the repository's 500-line rule. Imported LAST so
+# every helper above is already bound when write_ops imports this module.
+from glyphon.write_ops import (  # noqa: E402
+    apply_batch,
+    apply_delete,
+    apply_insert_adjacent,
+    apply_text_edit,
+    preview_batch,
+    preview_delete,
+    preview_insert_adjacent,
+    preview_text_edit,
+)
