@@ -17,7 +17,7 @@ Performance numbers on the dev machine are characterization, not gates.
 | Design set | done | 11 docs, decisions on merits |
 | M0 thesis spike | done | B0 agent gate 20/20 (100%); `eval/b0/results.md` |
 | M1 read side | done | 175 tests; resolution 100%/100%; B4 green; B5 cold+queries pass, incremental documented deviation; `eval/b5/`, `eval/m1_resolution/` |
-| M2 write surface + MCP + dogfooding | in progress | specs `docs/specs/m2.md`; M2.1 tests being written |
+| M2 write surface + MCP + dogfooding | in progress | specs `docs/specs/m2.md`; M2.1 red committed (27 tests); implementation in flight |
 | M3 cross-file + full write engine | pending | |
 | M4 semantic layer | pending | |
 | M5 distribution + hosted blade | pending | |
@@ -31,8 +31,13 @@ Performance numbers on the dev machine are characterization, not gates.
 - M2 restructured to dogfooding-first: safe-minimum write surface (revision
   gate, validate gate, undo journal) + MCP stdio server + OpenCode adapter;
   exit = real edits on a clone of this repo via the surface.
-- M2 specs + `mcp` SDK dependency committed; M2.1 acceptance tests in
-  progress (write preview/apply, undo journal, search FTS fix).
+- M2 specs + `mcp` SDK dependency committed. M2.1 acceptance tests written
+  and committed red-first (27 tests: write preview/apply, undo journal,
+  search FTS fix); 10 spec ambiguities resolved in `m2.md`. Implementation
+  in flight (write API + sqlite journal + search normalization).
+- Provider note: a worker-model throttle recurred twice; the agreed
+  fallback ladder (alternate worker models, spaced single sessions) is
+  active and tracked in issue #1. No work lost; red tests safe in git.
 
 ## Known carryovers (filed as issues/bugs)
 
