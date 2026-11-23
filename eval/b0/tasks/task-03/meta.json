@@ -1,0 +1,1 @@
+{"id": "task-03", "category": "R", "title": "replace body, keep docstring", "target": "scale", "refusal_expected": false, "syntax_recovery": false, "steps": [{"target": "scale", "new_body": "\"\"\"Return x scaled by a fixed factor.\"\"\"\nreturn x * 3"}], "notes": "Docstring is inside the body range; instruction says keep it and ground truth re-emits it byte-identical."}

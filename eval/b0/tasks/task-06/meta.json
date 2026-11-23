@@ -1,0 +1,1 @@
+{"id": "task-06", "category": "M", "title": "comprehension to explicit loop", "target": "squares", "refusal_expected": false, "syntax_recovery": false, "steps": [{"target": "squares", "new_body": "out = []\nfor n in nums:\n    out.append(n * n)\nreturn out"}], "notes": "Exact post-image; multi-line re-indent."}

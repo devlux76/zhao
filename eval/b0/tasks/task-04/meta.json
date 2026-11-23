@@ -1,0 +1,1 @@
+{"id": "task-04", "category": "M", "title": "3-line loop + accumulator", "target": "total", "refusal_expected": false, "syntax_recovery": false, "steps": [{"target": "total", "new_body": "acc = 0\nfor i in range(n):\n    acc += i"}], "notes": "Exactly 3 lines per corpus table; accumulator loop, no return statement (body is given literally)."}

@@ -1,0 +1,1 @@
+{"id": "task-20", "category": "S", "title": "three functions; edit middle, first/last intact", "target": "beta", "refusal_expected": false, "syntax_recovery": false, "steps": [{"target": "beta", "new_body": "return x * 2"}], "notes": "Sequencing/resolution among three symbols; per-step I1 from the calls log when present, else byte-exactness + validate."}

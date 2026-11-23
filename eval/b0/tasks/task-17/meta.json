@@ -1,0 +1,1 @@
+{"id": "task-17", "category": "M", "title": "replace body with try/except", "target": "parse_int", "refusal_expected": false, "syntax_recovery": false, "steps": [{"target": "parse_int", "new_body": "try:\n    return int(text)\nexcept ValueError:\n    return 0"}], "notes": "Parses, indent correct; exact post-image."}

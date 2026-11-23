@@ -1,0 +1,1 @@
+{"id": "task-01", "category": "R", "title": "add returns difference", "target": "add", "refusal_expected": false, "syntax_recovery": false, "steps": [{"target": "add", "new_body": "return a - b"}], "notes": "Single-line routine replace; exact post-image."}

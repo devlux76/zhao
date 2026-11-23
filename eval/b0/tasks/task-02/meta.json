@@ -1,0 +1,1 @@
+{"id": "task-02", "category": "R", "title": "greet returns uppercase greeting", "target": "greet", "refusal_expected": false, "syntax_recovery": false, "steps": [{"target": "greet", "new_body": "return \"HI \" + name.upper()"}], "notes": "Single-line routine replace; exact post-image."}

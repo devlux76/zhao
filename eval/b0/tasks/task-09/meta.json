@@ -1,0 +1,1 @@
+{"id": "task-09", "category": "P", "title": "UTF-8 emoji outside target preserved", "target": "incr", "refusal_expected": false, "syntax_recovery": false, "steps": [{"target": "incr", "new_body": "return x + 2"}], "notes": "Emoji lives in banner's string literal, outside the splice; byte offsets are byte offsets, not character offsets."}

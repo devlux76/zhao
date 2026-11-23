@@ -1,0 +1,1 @@
+{"id": "task-05", "category": "M", "title": "nested if/else, 2 levels", "target": "classify", "refusal_expected": false, "syntax_recovery": false, "steps": [{"target": "classify", "new_body": "if x > 0:\n    if x > 10:\n        return 2\n    else:\n        return 1\nelse:\n    return 0"}], "notes": "Relative indentation must survive re-indentation to the body column."}

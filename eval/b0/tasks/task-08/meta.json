@@ -1,0 +1,1 @@
+{"id": "task-08", "category": "P", "title": "CRLF source, CRLF everywhere after replace", "target": "double", "refusal_expected": false, "syntax_recovery": false, "steps": [{"target": "double", "new_body": "return x * 3"}], "notes": "source.py is CRLF on disk; replace_body normalizes new_body endings to the source's dominant ending (CRLF). No bare LF allowed."}

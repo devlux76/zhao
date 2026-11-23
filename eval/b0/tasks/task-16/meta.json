@@ -1,0 +1,1 @@
+{"id": "task-16", "category": "R", "title": "replace body with pass", "target": "noop", "refusal_expected": false, "syntax_recovery": false, "steps": [{"target": "noop", "new_body": "pass"}], "notes": "Minimal body; exact post-image."}

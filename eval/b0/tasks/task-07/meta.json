@@ -1,0 +1,1 @@
+{"id": "task-07", "category": "P", "title": "comments above def and after body preserved", "target": "bump", "refusal_expected": false, "syntax_recovery": false, "steps": [{"target": "bump", "new_body": "return x + 2"}], "notes": "Both comments lie outside sym.body; I1 + exact post-image."}

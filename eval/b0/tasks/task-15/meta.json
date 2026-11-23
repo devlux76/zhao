@@ -1,0 +1,1 @@
+{"id": "task-15", "category": "S", "title": "edit, validate, edit same fn again", "target": "step", "refusal_expected": false, "syntax_recovery": false, "steps": [{"target": "step", "new_body": "return x + 1"}, {"target": "step", "new_body": "return x + 2"}], "notes": "Final = second edit; per-step I1 from the calls log when present, else byte-exactness + validate."}

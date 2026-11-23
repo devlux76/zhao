@@ -1,0 +1,1 @@
+{"id": "task-13", "category": "A", "title": "nested def shares name; edit top-level only", "target": "helper", "refusal_expected": false, "syntax_recovery": false, "steps": [{"target": "helper", "new_body": "return 3"}], "notes": "M0 find_function matches top-level only, so the correct behavior is editing the top-level helper; editing the nested one is wrong-target."}
