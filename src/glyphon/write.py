@@ -1,0 +1,277 @@
+"""Production write API (m2.md §3.1): resolve → splice → validate → preview.
+
+The splice and validation algorithms are ports of the frozen M0 spike
+(``glyphon.spike.edit`` / ``glyphon.spike.validate``); the spike is never
+imported here and stays unchanged as the B0 artifact. Preview never mutates
+anything. Apply journals the pre-image first, then writes via tmp+rename and
+reindexes through the incremental (per-file) indexer.
+
+Error codes: unknown_target, ambiguous_target, stale_revision,
+syntax_rejected, unindexed_file. All refusals are structured and actionable.
+"""
+
+from __future__ import annotations
+
+import difflib
+import hashlib
+import textwrap
+import uuid
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from glyphon.graph import _rows
+from glyphon.indexer import index_repo
+from glyphon.journal import Journal, atomic_write, open_journal, record
+from glyphon.packs import pack_for_path, parse_source
+from glyphon.read import Repo, outline
+
+
+@dataclass(frozen=True)
+class Range:
+    """Byte range of a validation error (spike Validation shape)."""
+
+    start_byte: int
+    end_byte: int
+
+
+@dataclass(frozen=True)
+class Validation:
+    ok: bool
+    errors: list[Range]
+
+
+@dataclass(frozen=True)
+class SpliceResult:
+    ok: bool
+    new_source: bytes
+    validation: Validation
+    error_code: str | None
+    candidates: list[dict]
+    diff: str
+    bytes_changed: int
+
+
+@dataclass(frozen=True)
+class ApplyResult:
+    applied: bool
+    new_revision: str | None = None
+    batch_id: str | None = None
+    validation: Validation = field(default_factory=lambda: Validation(True, []))
+    diff: str = ""
+    bytes_changed: int = 0
+    error_code: str | None = None
+    candidates: list[dict] = field(default_factory=list)
+
+
+def _sha(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def file_revision(repo: Repo, path: str) -> str:
+    """Current revision = sha256 of the file's on-disk bytes."""
+    return _sha((repo.root / path).read_bytes())
+
+
+def _indexed_file(repo: Repo, path: str) -> bool:
+    """True only for a stored File node with a supported language pack."""
+    if pack_for_path(path) is None:
+        return False
+    return bool(
+        _rows(repo.graph, "MATCH (f:File {path: $p}) RETURN f.path", {"p": path})
+    )
+
+
+def _candidates(path: str, symbols: list[dict]) -> list[dict]:
+    """tool-surface §1 candidate shape: path, name_path, stored range."""
+    return [
+        {
+            "path": path,
+            "name_path": s["name_path"],
+            "range": [s["start_byte"], s["end_byte"]],
+        }
+        for s in symbols
+    ]
+
+
+def _splice(source: bytes, start: int, end: int, new_body: str, indent: str) -> bytes:
+    """Port of spike.edit.replace_body over a body byte range (I1 exact)."""
+    crlf = source.count(b"\r\n")
+    lf_only = source.count(b"\n") - crlf
+    ending = "\r\n" if crlf > lf_only else "\n"
+
+    normalized = new_body.replace("\r\n", "\n").replace("\r", "\n")
+    lines = textwrap.dedent(normalized).split("\n")
+
+    # The body starts after its line's indentation; that indentation is
+    # outside the splice and preserved by I1, so the first line inherits the
+    # column for free. Continuation lines get the same whitespace prefix.
+    line_start = source.rfind(b"\n", 0, start) + 1
+    prefix_ws = source[line_start:start]
+    if prefix_ws.strip():
+        prefix_ws = indent.encode("utf-8")  # `def f(): pass` style body
+    continuation = [prefix_ws + line.encode("utf-8") for line in lines[1:]]
+    spliced = lines[0].encode("utf-8")
+    if continuation:
+        eol = ending.encode("utf-8")
+        spliced += eol + eol.join(continuation)
+    return source[:start] + spliced + source[end:]
+
+
+def validate(source: bytes, path: str) -> Validation:
+    """Port of spike.validate.validate: tolerant reparse, ERROR/MISSING scan."""
+    pack = pack_for_path(path)
+    if pack is None:
+        raise ValueError(f"unsupported language for {path!r}")
+    tree = parse_source(pack, path, source)
+    errors: list[Range] = []
+    stack = [tree.root_node]
+    while stack:
+        node = stack.pop()
+        if node.type == "ERROR" or node.is_missing:
+            errors.append(Range(node.start_byte, node.end_byte))
+        stack.extend(node.children)
+    errors.sort(key=lambda r: (r.start_byte, r.end_byte))
+    return Validation(ok=not errors, errors=errors)
+
+
+def _unified_diff(path: str, old: bytes, new: bytes) -> str:
+    def lines(data: bytes) -> list[str]:
+        return data.decode("utf-8", "replace").splitlines(keepends=True)
+
+    return "".join(
+        difflib.unified_diff(
+            lines(old), lines(new), fromfile=path, tofile=f"{path} (after)", n=3
+        )
+    )
+
+
+def _bytes_changed(old: bytes, new: bytes) -> int:
+    """Bytes rewritten/differing (not a length delta)."""
+    matcher = difflib.SequenceMatcher(a=old, b=new, autojunk=False)
+    return sum(
+        max(i2 - i1, j2 - j1)
+        for tag, i1, i2, j1, j2 in matcher.get_opcodes()
+        if tag != "equal"
+    )
+
+
+def _refusal(
+    source: bytes,
+    error_code: str,
+    *,
+    candidates: list[dict] | None = None,
+    validation: Validation | None = None,
+) -> SpliceResult:
+    return SpliceResult(
+        ok=False,
+        new_source=source,
+        validation=validation or Validation(True, []),
+        error_code=error_code,
+        candidates=candidates or [],
+        diff="",
+        bytes_changed=0,
+    )
+
+
+def preview_replace_body(
+    repo: Repo,
+    path: str,
+    name_path: str,
+    code: str,
+    revision: str | None = None,
+    indent: str = "    ",
+) -> SpliceResult:
+    """Resolve the target, splice ``code``, validate; never mutate anything."""
+    if not _indexed_file(repo, path):
+        return _refusal(b"", "unindexed_file")
+
+    target = repo.root / path
+    source = target.read_bytes()
+    matches = [s for s in outline(repo, path) if s["name_path"] == name_path]
+    if not matches:
+        return _refusal(source, "unknown_target")
+    candidates = _candidates(path, matches)
+    if len(matches) > 1:
+        return _refusal(source, "ambiguous_target", candidates=candidates)
+    if revision is not None and revision != _sha(source):
+        return _refusal(source, "stale_revision", candidates=candidates)
+
+    sym = matches[0]
+    new_source = _splice(source, sym["body_start"], sym["body_end"], code, indent)
+    validation = validate(new_source, path)
+    diff = _unified_diff(path, source, new_source)
+    changed = _bytes_changed(source, new_source)
+    if not validation.ok:
+        return SpliceResult(
+            ok=False,
+            new_source=new_source,
+            validation=validation,
+            error_code="syntax_rejected",
+            candidates=[],
+            diff=diff,
+            bytes_changed=changed,
+        )
+    return SpliceResult(
+        ok=True,
+        new_source=new_source,
+        validation=validation,
+        error_code=None,
+        candidates=[],
+        diff=diff,
+        bytes_changed=changed,
+    )
+
+
+def _store_dir(repo: Repo) -> Path:
+    """Directory containing the Ladybug store FILE (journal's home)."""
+    return Path(repo.graph.db.database_path).parent
+
+
+def _apply_failure(result: SpliceResult) -> ApplyResult:
+    return ApplyResult(
+        applied=False,
+        validation=result.validation,
+        diff=result.diff,
+        bytes_changed=result.bytes_changed,
+        error_code=result.error_code,
+        candidates=result.candidates,
+    )
+
+
+def apply_replace_body(
+    repo: Repo,
+    path: str,
+    name_path: str,
+    code: str,
+    revision: str | None = None,
+    indent: str = "    ",
+) -> ApplyResult:
+    """Preview first; on success: journal, atomic write, reindex.
+
+    Refusals never touch disk or the journal and carry the preview's error,
+    validation, diff and byte count unchanged (the preview is a promise).
+    """
+    preview = preview_replace_body(repo, path, name_path, code, revision, indent)
+    if not preview.ok:
+        return _apply_failure(preview)
+
+    target = repo.root / path
+    pre_image = target.read_bytes()
+    pre_revision = _sha(pre_image)
+    post_revision = _sha(preview.new_source)
+    batch_id = uuid.uuid4().hex
+    j: Journal = open_journal(_store_dir(repo))
+    record(j, batch_id, path, pre_image, pre_revision, post_revision)
+    atomic_write(target, preview.new_source)
+    # Incremental indexer: the graph is non-empty, so it takes its per-file
+    # transactional path (only the written file + affected importers change).
+    index_repo(repo.root, repo.graph)
+
+    return ApplyResult(
+        applied=True,
+        new_revision=file_revision(repo, path),
+        batch_id=batch_id,
+        validation=preview.validation,
+        diff=preview.diff,
+        bytes_changed=preview.bytes_changed,
+    )

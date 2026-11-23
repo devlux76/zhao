@@ -173,27 +173,79 @@ def impact(repo: Repo, name_path: str, depth: int) -> list[list[str]]:
     return layers
 
 
-def search(repo: Repo, query: str) -> list[dict]:
-    """FTS over Symbol.name_path, ranked (Ladybug QUERY_FTS_INDEX).
+_FTS_QUERY = "CALL QUERY_FTS_INDEX('Symbol', 'symbol_fts', $q, top := 20) RETURN *"
 
-    Tokens are prefix-matched (probed: 'help' alone does not match 'helper',
-    'help*' does), so identifier prefixes rank naturally.
+
+def _fts_hits(repo: Repo, q: str) -> list[dict]:
+    """Ranked FTS records for one already-normalized query term."""
+    hits = []
+    for node, score in _rows(repo.graph, _FTS_QUERY, {"q": q}):
+        rec = {k: v for k, v in node.items() if not k.startswith("_")}
+        rec["score"] = float(score)
+        hits.append(rec)
+    return hits
+
+
+def _graph_hits(repo: Repo, token: str, *, prefix: bool) -> list[dict]:
+    """Case-insensitive name_path / last-segment match (FTS fallback).
+
+    Used for digit-bearing identifiers (ladybug's FTS splits digits, so even
+    an exact ``u1`` query misses ``u1`` and ``u1*`` matches garbage) and for
+    CamelCase names whose fully-spelled wildcard misses in the FTS index.
     """
-    tokens = query.split()
-    if not tokens:
-        return []
-    q = " ".join(t if t.endswith("*") else t + "*" for t in tokens)
+    where = (
+        "lower(s.name_path) STARTS WITH $n OR lower(s.name_path) CONTAINS $seg"
+        if prefix
+        else "lower(s.name_path) = $n OR lower(s.name_path) ENDS WITH $seg"
+    )
     rows = _rows(
         repo.graph,
-        "CALL QUERY_FTS_INDEX('Symbol', 'symbol_fts', $q, top := 20) RETURN *",
-        {"q": q},
+        f"MATCH (s:Symbol) WHERE {where} "
+        f"RETURN {_SYMBOL_COLS} ORDER BY s.file, s.start_byte",
+        {"n": token, "seg": "/" + token},
     )
-    hits = []
-    for node, score in rows:
-        rec = {k: v for k, v in node.items() if not k.startswith("_")}
-        rec["score"] = score
-        hits.append(rec)
-    return sorted(hits, key=lambda h: -h["score"])
+    return [{**_symbol_dict(row), "score": 1.0} for row in rows]
+
+
+def search(repo: Repo, query: str) -> list[dict]:
+    """Identifier search over Symbol.name_path (m2.md §3.3).
+
+    Tokens are lowercased (capitalized symbols are findable from either
+    case). Wildcard prefix expansion applies ONLY to pure-alpha tokens;
+    digit-bearing tokens are matched exactly without ``*`` (ladybug splits
+    digits and ``u1*`` returns unrelated symbols). Existing FTS behavior for
+    prefixes such as ``help`` → ``helper`` and ``parse`` → ``parseURL`` is
+    kept as the primary path; exact graph matching is the fallback.
+    """
+    tokens = [t.strip().lower() for t in query.split()]
+    if not tokens:
+        return []
+    hits: dict[int, dict] = {}
+
+    def add(candidate: dict) -> None:
+        sid = candidate.get("id")
+        previous = hits.get(sid)
+        if previous is None or candidate["score"] > previous["score"]:
+            hits[sid] = candidate
+
+    for raw in tokens:
+        token = raw.rstrip("*")
+        if not token:
+            continue
+        if any(ch.isdigit() for ch in token):
+            for hit in _graph_hits(repo, token, prefix=False):
+                add(hit)
+            continue
+        found = _fts_hits(repo, token + "*")
+        if not found:
+            # Some FTS builds miss a fully-spelled CamelCase term under a
+            # wildcard but match the bare lowercase term ('service'/'Service').
+            found = _fts_hits(repo, token)
+        if not found:
+            found = _graph_hits(repo, token, prefix=True)
+        for hit in found:
+            add(hit)
+    return sorted(hits.values(), key=lambda h: -h["score"])
 
 
 def diagnostics(repo: Repo, file: str) -> dict:
