@@ -82,6 +82,58 @@ def _scenarios(lang: str) -> dict:
                 set(),  # two module-level defs ⇒ refuse (rule 0c / rule 1)
             ),
         }
+    if lang == "go":
+        # Go has no re-export hop; the shared scenarios here are import
+        # binding, local shadow, ambiguous refusal + an unmappable import.
+        # Qualified calls are stored as qualifier__Func (dot-free; the core
+        # rule engine refuses dotted names).
+        helper = b"package helper\n\nfunc Double(x int) int { return x * 2 }\n"
+        return {
+            "import_binding": (
+                {
+                    "helper/helper.go": helper,
+                    "app.go": (
+                        b"package main\n\n"
+                        b'import "example.com/proj/helper"\n\n'
+                        b"func caller(x int) int { return helper.Double(x) }\n"
+                    ),
+                },
+                {("app.go", "helper__Double", "helper/helper.go", "Double")},
+            ),
+            "local_shadow": (
+                {
+                    "helper/helper.go": helper,
+                    "app.go": (
+                        b"package main\n\n"
+                        b'import "example.com/proj/helper"\n\n'
+                        b"func shadow(helper func(int) int) int { return helper(1) }\n"
+                    ),
+                },
+                set(),  # parameter shadow wins over the import (rule 0a)
+            ),
+            "ambiguous_refusal": (
+                {
+                    "dupe.go": b"package dupe\n\nfunc Twin() int { return 1 }\n",
+                    "dupe/dupe.go": b"package dupe\n\nfunc Twin() int { return 2 }\n",
+                    "app.go": (
+                        b"package main\n\n"
+                        b'import d "example.com/proj/dupe"\n\n'
+                        b"func caller() int { return d.Twin() }\n"
+                    ),
+                },
+                set(),  # two present module candidates => exactly-one refuses
+            ),
+            "unsupported_import": (
+                {
+                    "app.go": (
+                        b"package main\n\n"
+                        b'import "fmt"\n\n'
+                        b"func caller(x int) string { return fmt.Sprint(x) }\n"
+                    ),
+                },
+                set(),  # single-segment stdlib import: unmappable (zero-FP)
+            ),
+        }
     return {
         "import_binding": (
             {
@@ -127,11 +179,19 @@ def _scenarios(lang: str) -> dict:
     }
 
 
-_SCENARIO_NAMES = ["import_binding", "local_shadow", "reexport_hop", "ambiguous_refusal"]
+_PY_TS_SCENARIOS = ["import_binding", "local_shadow", "reexport_hop", "ambiguous_refusal"]
+_GO_SCENARIOS = ["import_binding", "local_shadow", "ambiguous_refusal", "unsupported_import"]
+_LANG_SCENARIOS = (
+    [(lang, s) for lang in ("python", "typescript") for s in _PY_TS_SCENARIOS]
+    + [("go", s) for s in _GO_SCENARIOS]
+)
+_BULK_CASES = (
+    [(lang, s) for lang in ("python", "typescript") for s in ("import_binding", "reexport_hop")]
+    + [("go", "import_binding"), ("go", "ambiguous_refusal")]
+)
 
 
-@pytest.mark.parametrize("lang", ["python", "typescript"])
-@pytest.mark.parametrize("scenario", _SCENARIO_NAMES)
+@pytest.mark.parametrize("lang,scenario", _LANG_SCENARIOS)
 def test_pack_scenario_shared_invariants(build_indexed, lang, scenario):
     """Every pack obeys the same scenario semantics + zero-FP / resolved⇔USES."""
     sources, expected = _scenarios(lang)[scenario]
@@ -144,8 +204,7 @@ def test_pack_scenario_shared_invariants(build_indexed, lang, scenario):
         assert _rows(ns.g, "MATCH (r:Ref) WHERE r.resolved = true RETURN count(r)")[0][0] == 0
 
 
-@pytest.mark.parametrize("lang", ["python", "typescript"])
-@pytest.mark.parametrize("scenario", ["import_binding", "reexport_hop"])
+@pytest.mark.parametrize("lang,scenario", _BULK_CASES)
 def test_pack_bulk_equals_incremental(tmp_path, lang, scenario):
     """The cold (bulk COPY) and per-file paths resolve identically through the
     shared rule engine (m1.4 §2.1 shape identity), for each pack."""
@@ -172,31 +231,40 @@ def test_pack_bulk_equals_incremental(tmp_path, lang, scenario):
 # --- direct contract checks -------------------------------------------------
 
 
-@pytest.mark.parametrize("lang", ["python", "typescript"])
+@pytest.mark.parametrize("lang", ["python", "typescript", "go"])
 def test_pack_analyze_returns_uniform_analysis(lang):
     pack = get_pack(lang)
-    src = (
-        b"def helper(x):\n    return x\n"
-        if lang == "python"
-        else b"export function helper(x: number) { return x; }\n"
-    )
+    if lang == "python":
+        src = b"def helper(x):\n    return x\n"
+    elif lang == "go":
+        src = b"package main\n\nfunc helper(x int) int { return x }\n"
+    else:
+        src = b"export function helper(x: number) { return x; }\n"
     a = pack.analyze(pack.parse(src))
     assert isinstance(a, Analysis)
     assert a.bindings is not None
     assert isinstance(a.import_sites, list)
-    if lang == "python":
+    if lang in ("python", "go"):  # Go has no re-export visibility
         assert a.exports is None
     else:
         assert a.exports is not None and "helper" in a.exports.named
 
 
-@pytest.mark.parametrize("lang", ["python", "typescript"])
+@pytest.mark.parametrize("lang", ["python", "typescript", "go"])
 def test_pack_module_candidates_generation(lang):
     pack = get_pack(lang)
     if lang == "python":
         assert pack.module_candidates("app.py", "core") == ["core.py", "core/__init__.py"]
         assert pack.module_candidates("pkg/mod.py", ".sib") == ["pkg/sib.py", "pkg/sib/__init__.py"]
         assert pack.module_candidates("app.py", "..up") == []  # multi-dot never maps
+    elif lang == "go":
+        assert pack.module_candidates("app.go", "example.com/proj/helper") == [
+            "helper/helper.go", "helper.go", "proj/helper/helper.go",
+        ]
+        assert "cmd/helper/helper.go" in pack.module_candidates(
+            "cmd/app.go", "example.com/proj/helper"
+        )
+        assert pack.module_candidates("app.go", "fmt") == []  # no stdlib guessing
     else:
         assert pack.module_candidates("app.ts", "./util") == [
             "util.ts", "util.tsx", "util/index.ts", "util/index.tsx",
@@ -219,13 +287,27 @@ def test_pack_map_module_selection_rules():
     assert ts.map_module("app.ts", "./util", lambda c: c in ("util.ts", "util.tsx")) == "util.ts"
     assert ts.map_module("app.ts", "./util", lambda c: False) is None
 
+    go = get_pack("go")
+    # Go shares the exactly-one-present rule (zero-FP), like Python.
+    assert (
+        go.map_module("app.go", "example.com/proj/helper", lambda c: c == "helper/helper.go")
+        == "helper/helper.go"
+    )
+    assert (
+        go.map_module(
+            "app.go", "example.com/proj/helper",
+            lambda c: c in ("helper/helper.go", "helper.go"),
+        )
+        is None
+    )
+
 
 def test_unsupported_language_not_indexed(build_indexed):
-    assert pack_for_path("x.go") is None
+    assert pack_for_path("x.go").language_id == "go"  # third pack registered
     assert pack_for_path("x.rb") is None
     assert pack_for_path("x.js") is None
     ns = build_indexed(
-        {"a.go": b"package main\n", "b.rb": b"puts 1\n", "c.js": b"function f(){}\n"},
+        {"a.rb": b"puts 1\n", "b.rb": b"puts 2\n", "c.js": b"function f(){}\n"},
         name="conf-unsupported",
     )
     assert ns.report.indexed == 0
@@ -237,8 +319,8 @@ def test_unsupported_stored_lang_resolves_none(tmp_path):
     g = open_graph(tmp_path / "conf-unsupported-store")
     init_schema(g)
     g.conn.execute(
-        "MERGE (f:File {path:'x.go'}) SET f.lang='go', f.sha256='d', "
+        "MERGE (f:File {path:'x.rb'}) SET f.lang='ruby', f.sha256='d', "
         "f.mtime_ns=0, f.size=0, f.indexed_at=0"
     )
     ref = ExtractedRef("main", "call", 0, 4, None)
-    assert resolve_ref(g, "x.go", ref) is None
+    assert resolve_ref(g, "x.rb", ref) is None

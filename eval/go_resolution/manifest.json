@@ -1,0 +1,18 @@
+{
+  "go": {
+    "root": "corpus/go",
+    "refs": [
+      {"file": "app.go", "target_name": "local", "in_symbol": "caller", "expected": {"file": "app.go", "name_path": "local"}, "pattern": "same-package bare call: rule 1 resolves the local function definition"},
+      {"file": "app.go", "target_name": "helper__Double", "in_symbol": "caller", "expected": {"file": "helper/helper.go", "name_path": "Double"}, "pattern": "cross-package qualified call, unambiguous import path -> helper/helper.go; encoded qualifier__Func target"},
+      {"file": "app.go", "target_name": "u__Scale", "in_symbol": "caller", "expected": {"file": "util/util.go", "name_path": "Scale"}, "pattern": "explicit import alias u binds example.com/proj/util -> util/util.go"},
+      {"file": "app.go", "target_name": "helper__Double", "in_symbol": "other", "expected": {"file": "helper/helper.go", "name_path": "Double"}, "pattern": "same qualified call from a second function scope (scope-limited virtual import site)"},
+      {"file": "sub/caller.go", "target_name": "base", "in_symbol": "S/Wrap", "expected": {"file": "sub/caller.go", "name_path": "base"}, "pattern": "bare call inside a method (Receiver/Method in_symbol convention) resolves same-package base"},
+
+      {"file": "app.go", "target_name": "helper__hidden", "in_symbol": "caller", "expected": null, "pattern": "unexported Go identifier cannot cross a package boundary (target_ids refuses)"},
+      {"file": "app.go", "target_name": "d__Twin", "in_symbol": "caller", "expected": null, "pattern": "ambiguous multi-candidate import: dupe.go and dupe/dupe.go both present -> exactly-one refuses"},
+      {"file": "app.go", "target_name": "fmt__Sprint", "in_symbol": "caller", "expected": null, "pattern": "single-segment stdlib import is unmappable: no GOPATH/module guessing"},
+      {"file": "app.go", "target_name": "local", "in_symbol": "shadow", "expected": null, "pattern": "function parameter shadows the same-package function (rule 0a local wins)"},
+      {"file": "methods.go", "target_name": "Inc", "in_symbol": "useMethod", "expected": null, "pattern": "method call on a value: attribute_call stays unresolved (no receiver-type analysis)"}
+    ]
+  }
+}
