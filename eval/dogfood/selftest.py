@@ -69,6 +69,105 @@ def _spliced(name_path: str, code: str, source: bytes = ST_ALPHA) -> bytes:
     return oracle.splice(source, node.start_byte, node.end_byte, code)
 
 
+# --- M3 new-op scenarios (additive; the 10 M2 scenarios below stay frozen) --
+
+ST_M3 = (
+    b"def alpha():\n    return 1\n\n\n"
+    b"def beta():\n    return 2\n\n\n"
+    b"def gamma():\n    return 3\n"
+)
+ST_M3_OTHER = (
+    b"from alpha import alpha\n\n\n"
+    b"def use_it():\n    return alpha()\n"
+)
+ST_M3_TASKS = [
+    {"id": "m3-i", "category": "insert", "navigation": False,
+     "target": {"file": "alpha.py", "name_path": "alpha"},
+     "instruction": "insert a delta definition after alpha",
+     "checks": [{"kind": "body_contains", "file": "alpha.py", "name_path": "delta",
+                 "text": "return 4"}, {"kind": "parses", "file": "alpha.py"}]},
+    {"id": "m3-b", "category": "batch", "navigation": False,
+     "target": {"file": "alpha.py", "name_path": "delta"},
+     "instruction": "batch two edits on delta",
+     "checks": [{"kind": "body_contains", "file": "alpha.py", "name_path": "delta",
+                 "text": "return 41"}, {"kind": "parses", "file": "alpha.py"}]},
+    {"id": "m3-t", "category": "text-edit", "navigation": False,
+     "target": {"file": "alpha.py", "name_path": "beta"},
+     "instruction": "change beta's return literal",
+     "checks": [{"kind": "body_contains", "file": "alpha.py", "name_path": "beta",
+                 "text": "return 20"}, {"kind": "parses", "file": "alpha.py"}]},
+    {"id": "m3-d", "category": "delete", "navigation": False,
+     "target": {"file": "alpha.py", "name_path": "gamma"},
+     "instruction": "delete the no-caller gamma definition",
+     "checks": [{"kind": "def_absent", "file": "alpha.py", "name_path": "gamma"},
+                {"kind": "parses", "file": "alpha.py"}]},
+    {"id": "m3-r", "category": "rename", "navigation": True,
+     "target": {"file": "alpha.py", "name_path": "alpha"}, "files": ["other.py"],
+     "instruction": "rename alpha to zeta across both files",
+     "checks": [{"kind": "file_contains", "file": "alpha.py", "text": "def zeta"},
+                {"kind": "file_contains", "file": "other.py", "text": "zeta()"},
+                {"kind": "parses", "file": "alpha.py"},
+                {"kind": "parses", "file": "other.py"}]},
+]
+ST_RENAME_TASK = ST_M3_TASKS[-1]
+
+
+def _new_apply(tool: str, args: dict, task: str, sites: list[dict] | None = None) -> dict:
+    pay = {"applied": True, "new_revision": "x", "batch_id": "b"}
+    if sites is not None:
+        pay["sites"] = sites
+    return _rec(tool, args, pay, task=task)
+
+
+def _m3_final() -> tuple[dict[str, bytes], list[dict]]:
+    """Final bytes for the clean new-op run, built via the same oracle helpers
+    the replay uses (deterministic, self-consistent fixture construction)."""
+    s = oracle.insert_adjacent(ST_M3, "alpha", "after", "def delta():\n    return 4")
+    s = oracle.batch_ops(s, "alpha.py", [
+        {"op": "replace_body", "name_path": "delta", "code": "return 40"},
+        {"op": "text_edit", "find": "return 40", "replace": "return 41"},
+    ])
+    s = oracle.text_edit(s, "return 2", "return 20")
+    s = oracle.delete_definition(s, "gamma")
+    off = ST_M3_OTHER.index(b"alpha()")
+    sites = [
+        {"file": "alpha.py", "start_byte": 4, "end_byte": 9, "kind": "definition"},
+        {"file": "other.py", "start_byte": off, "end_byte": off + 5, "kind": "use"},
+    ]
+    state = oracle.rename_sites(
+        {"alpha.py": s, "other.py": ST_M3_OTHER}, sites, "zeta", "alpha"
+    )
+    return state, sites
+
+
+def _m3_calls(sites: list[dict]) -> list[dict]:
+    return [
+        _new_apply("insert_adjacent", {"path": "alpha.py", "name_path": "alpha",
+                                       "position": "after",
+                                       "code": "def delta():\n    return 4",
+                                       "apply": True}, "m3-i"),
+        _new_apply("apply_batch", {"path": "alpha.py", "ops": [
+            {"op": "replace_body", "name_path": "delta", "code": "return 40"},
+            {"op": "text_edit", "find": "return 40", "replace": "return 41"},
+        ], "apply": True}, "m3-b"),
+        _new_apply("text_edit", {"path": "alpha.py", "find": "return 2",
+                                 "replace": "return 20", "apply": True}, "m3-t"),
+        _new_apply("delete", {"path": "alpha.py", "name_path": "gamma",
+                              "apply": True}, "m3-d"),
+        _rec("where", {"name": "alpha"}, [], task="m3-r"),
+        _new_apply("rename", {"path": "alpha.py", "name_path": "alpha",
+                              "new_name": "zeta", "apply": True}, "m3-r", sites=sites),
+    ]
+
+
+def _m3_dirty() -> tuple[dict[str, bytes], list[dict]]:
+    """Clean M3 final bytes plus one unexplained comment in other.py."""
+    final, sites = _m3_final()
+    final = dict(final)
+    final["other.py"] += b"# stray\n"
+    return final, sites
+
+
 def _mk_run(root: Path, files: dict[str, bytes], final: dict[str, bytes]) -> Path:
     """Synthetic run dir: clone + baseline + run.json (setup's layout)."""
     clone = root / "clone"
@@ -81,7 +180,8 @@ def _mk_run(root: Path, files: dict[str, bytes], final: dict[str, bytes]) -> Pat
         b = baseline / rel
         b.parent.mkdir(parents=True, exist_ok=True)
         b.write_bytes(data)
-    for rel, data in final.items():
+    finals = final if isinstance(final, dict) else {"alpha.py": final}
+    for rel, data in finals.items():
         (clone / rel).write_bytes(data)
     (root / "run.json").write_text(json.dumps({
         "repo_root": str(root / "source"), "clone": str(clone),
@@ -166,12 +266,34 @@ def selftest(score_run) -> tuple[bool, list[str]]:
          [_apply_rec("st-99", "Calc/add", "return a - b")],
          {"apply_failure": True, "fidelity": True, "wrong_target": False, "navigation": True},
          {"st-01"}),
+        # --- M3 new-op scenarios (additive) ---------------------------------
+        # Clean replay of insert / batch / text_edit / delete / cross-file
+        # rename. The oracle helpers build the expected bytes independently
+        # of the scorer's replay path.
+        ("m3_new_ops_clean", {"alpha.py": ST_M3, "other.py": ST_M3_OTHER},
+         ST_M3_TASKS, _m3_final()[0], _m3_calls(_m3_final()[1]),
+         {"apply_failure": True, "fidelity": True, "wrong_target": True, "navigation": True},
+         {"m3-i", "m3-b", "m3-t", "m3-d", "m3-r"}),
+        # An extra comment on other.py is not explained by any logged write.
+        ("m3_new_ops_unexplained_bytes", {"alpha.py": ST_M3, "other.py": ST_M3_OTHER},
+         ST_M3_TASKS, _m3_dirty()[0], _m3_calls(_m3_dirty()[1]),
+         {"apply_failure": True, "fidelity": False, "wrong_target": True, "navigation": True},
+         {"m3-i", "m3-b", "m3-t", "m3-d", "m3-r"}),
+        # Rename site in a file not declared by the task: per-call attribution
+        # must flag it even though exact-byte replay still succeeds.
+        ("m3_rename_wrong_file", {"alpha.py": ST_M3, "other.py": ST_M3_OTHER,
+                                  "third.py": b"alpha\n"},
+         ST_M3_TASKS, dict(_m3_final()[0], **{"third.py": b"zeta\n"}),
+         _m3_calls(_m3_final()[1] + [
+             {"file": "third.py", "start_byte": 0, "end_byte": 5, "kind": "use"}]),
+         {"apply_failure": True, "fidelity": True, "wrong_target": False, "navigation": True},
+         {"m3-i", "m3-b", "m3-t", "m3-d", "m3-r"}),
     ]
     with tempfile.TemporaryDirectory(prefix="glyphon-dogfood-selftest-") as td:
         for name, files, tasks, final, calls, gates, completed in scenarios:
             root = Path(td) / name
             try:
-                clone = _mk_run(root, files, {"alpha.py": final})
+                clone = _mk_run(root, files, final)
                 report = score_run(clone, calls, tasks, files)
                 problems = []
                 if report["gates"] != gates:

@@ -24,6 +24,8 @@ import tempfile
 from pathlib import Path
 
 import oracle
+from checks import eval_check
+from render import render_results
 
 HERE = Path(__file__).resolve().parent
 HARNESS_ROOT = HERE.parents[1]
@@ -35,6 +37,11 @@ READ_TOOLS = NAV_TOOLS | {"outline", "inspect", "diagnostics", "status"}
 SURFACE = {
     "activate_repo", "status", "outline", "inspect", "where", "uses",
     "impact", "search", "diagnostics", "replace_body", "undo", "reindex",
+    "insert_adjacent", "delete", "text_edit", "apply_batch", "rename",
+}
+# Tools whose apply=true call mutates file bytes (apply-failure gate + replay).
+WRITE_TOOLS = {
+    "replace_body", "insert_adjacent", "delete", "text_edit", "apply_batch", "rename",
 }
 _SKIP_DIRS = {".git", "__pycache__", ".venv", "venv", "node_modules", ".pytest_cache"}
 
@@ -165,36 +172,81 @@ def cmd_setup(args) -> int:
 # ------------------------------------------------------------------- score
 
 
-def _replay_writes(calls: list[dict], baseline: dict[str, bytes]) -> tuple[dict, list[str]]:
-    """Replay every successful logged write (replace_body apply / undo apply)
-    from the baseline bytes through the independent oracle. Returns the
-    replayed per-file state + problems (unreplayable steps, I1 breaches).
-    B0 replay_steps style, shifted-offset aware, undo pops the per-file stack."""
+def _replay_writes(
+    calls: list[dict], baseline: dict[str, bytes], tasks: list[dict] | None = None
+) -> tuple[dict, list[str]]:
+    """Replay every successful logged write from the baseline bytes through
+    the independent oracle (B0 replay_steps style, shifted-offset aware).
+
+    M2: replace_body splices; undo pops the per-file stack.
+    M3: insert_adjacent / delete / text_edit / apply_batch / rename are
+    replayed through the additive helpers in oracle.py. Rename is multi-file
+    (sites come from the logged payload) and records pre-images per batch_id
+    so an ``undo {batch_id}`` restores all of its files.
+    """
     state = dict(baseline)
     stacks: dict[str, list[bytes]] = {f: [b] for f, b in baseline.items()}
+    batches: dict[str, dict[str, bytes]] = {}  # batch_id -> pre-image per file
+    task_by_id = {t["id"]: t for t in (tasks or [])}
     problems: list[str] = []
     for idx, c in enumerate(calls):
         tool = c.get("tool")
         args = c.get("args") or {}
         pay = c.get("payload") or {}
-        success = not c.get("is_error", False)
-        if tool == "replace_body" and args.get("apply") and success and pay.get("applied"):
+        success = not c.get("is_error", False) and bool(pay.get("applied"))
+        if tool in WRITE_TOOLS and args.get("apply") and success:
             f = args.get("path")
-            if f not in state:
-                problems.append(f"call {idx}: successful apply to file outside baseline: {f}")
-                continue
+            task = task_by_id.get(c.get("task"), {})
             try:
-                node = oracle.unique_body(state[f], args.get("name_path", ""))
-            except KeyError as exc:
+                if tool == "rename":
+                    sites = pay.get("sites") or []
+                    old_np = task.get("target", {}).get("name_path", "")
+                    old = old_np.rsplit("/", 1)[-1] or None
+                    touched = {s["file"] for s in sites}
+                    missing = sorted(touched - set(state))
+                    if missing:
+                        raise KeyError(f"site file(s) outside baseline: {missing}")
+                    pre = {ff: state[ff] for ff in touched}
+                    state.update(oracle.rename_sites(state, sites, args.get("new_name", ""), old))
+                    bid = pay.get("batch_id")
+                    if bid:
+                        batches[bid] = pre
+                    continue
+                if f not in state:
+                    problems.append(f"call {idx}: successful apply to file outside baseline: {f}")
+                    continue
+                if tool == "replace_body":
+                    node = oracle.unique_body(state[f], args.get("name_path", ""))
+                    out = oracle.splice(state[f], node.start_byte, node.end_byte,
+                                        args.get("code", ""), args.get("indent", "    "))
+                    if not oracle.i1_holds(state[f], node.start_byte, node.end_byte, out):
+                        problems.append(f"call {idx}: replayed splice violates I1 on {f}")
+                elif tool == "insert_adjacent":
+                    out = oracle.insert_adjacent(
+                        state[f], args.get("name_path", ""),
+                        args.get("position", ""), args.get("code", ""),
+                    )
+                elif tool == "delete":
+                    out = oracle.delete_definition(state[f], args.get("name_path", ""))
+                elif tool == "text_edit":
+                    out = oracle.text_edit(state[f], args.get("find", ""), args.get("replace", ""))
+                elif tool == "apply_batch":
+                    out = oracle.batch_ops(state[f], f, args.get("ops") or [])
+                else:  # guarded by WRITE_TOOLS; keep explicit for reviewers
+                    raise ValueError(f"unsupported write tool: {tool}")
+            except (KeyError, ValueError) as exc:
                 problems.append(f"call {idx}: logged apply not replayable: {exc}")
                 continue
-            out = oracle.splice(state[f], node.start_byte, node.end_byte,
-                                args.get("code", ""), args.get("indent", "    "))
-            if not oracle.i1_holds(state[f], node.start_byte, node.end_byte, out):
-                problems.append(f"call {idx}: replayed splice violates I1 on {f}")
             state[f] = out
             stacks[f].append(out)
-        elif tool == "undo" and args.get("apply") and success and pay.get("ok"):
+        elif tool == "undo" and args.get("apply") and not c.get("is_error", False) and pay.get("ok"):
+            bid = args.get("batch_id")
+            if bid:
+                if bid in batches:
+                    state.update(batches.pop(bid))
+                else:
+                    problems.append(f"call {idx}: successful batch undo with unknown batch_id {bid!r}")
+                continue
             f = args.get("path")
             if f in stacks and len(stacks[f]) > 1:
                 stacks[f].pop()
@@ -204,50 +256,22 @@ def _replay_writes(calls: list[dict], baseline: dict[str, bytes]) -> tuple[dict,
     return state, problems
 
 
-def _eval_check(check: dict, disk: dict[str, bytes], baseline: dict[str, bytes]) -> tuple[bool, str]:
-    """Evaluate one ground-truth check against the clone's final bytes."""
-    kind = check["kind"]
-    f = check.get("file")
-    data = disk.get(f)
-    if data is None:
-        return False, f"file missing from clone: {f}"
-    try:
-        if kind == "parses":
-            ok = oracle.validate_ok(data)
-            return ok, "parse clean" if ok else "parse errors present"
-        if kind == "body_has_docstring":
-            ok = oracle.has_docstring(data, check["name_path"])
-            return ok, "docstring present" if ok else "no leading docstring"
-        if kind in ("body_contains", "body_not_contains"):
-            body = oracle.body_bytes(data, check["name_path"])
-            hit = check["text"].encode("utf-8") in body
-            ok = hit if kind == "body_contains" else not hit
-            return ok, f"text {'found' if hit else 'absent'} in body"
-        if kind == "byte_equal_outside_body":
-            base = baseline.get(f)
-            if base is None:
-                return False, f"no baseline for {f}"
-            node = oracle.unique_body(base, check["name_path"])
-            ok = oracle.i1_holds(base, node.start_byte, node.end_byte, data)
-            return ok, "outside-body bytes preserved" if ok else "outside-body bytes differ"
-        return False, f"unknown check kind: {kind}"
-    except KeyError as exc:
-        return False, str(exc)
-
-
 def score_run(clone: Path, calls: list[dict], tasks: list[dict],
               baseline: dict[str, bytes]) -> dict:
-    """Pure deterministic scoring of one dogfood run (m2-tests.md §6).
+    """Pure deterministic scoring of one dogfood run (m2-tests.md §6, §7).
 
-    - apply-failure rate: replace_body apply=true attempts that ended in
-      isError or applied!=true, over all apply attempts (previews excluded).
+    - apply-failure rate: write-tool apply=true attempts ending in isError or
+      applied!=true, over all apply attempts (previews excluded). M2 counted
+      replace_body; M3 counts all six mutating surface tools.
     - fidelity: replay every successful logged write from baseline through
       the independent oracle; final disk bytes must equal the replay (I1,
-      shifted-offset aware). Added/deleted files and non-surface tools are
-      fidelity violations (tasks are single-body edits only).
-    - wrong-target: a stamped successful apply aimed at another symbol, or
-      final-byte changes to non-target symbols / files (B0 style, generalized
-      to name_path scopes).
+      shifted-offset aware, multi-file for rename). Added/deleted files and
+      non-surface tools are fidelity violations.
+    - wrong-target: a stamped successful apply aimed at another symbol/file,
+      rename sites outside the task's allowed files, or final-byte changes to
+      non-target symbols (B0 style, generalized to name_path scopes). Whole
+      definition add/remove is allowed ONLY when the replay explains it
+      (insert_adjacent / delete / rename legitimately change the def set).
     - navigation: completed navigation-gated tasks must have used at least
       one of where/uses/impact/search (recorded per task via the log's task
       stamp). Completion: every ground-truth check passes on final bytes.
@@ -258,14 +282,19 @@ def score_run(clone: Path, calls: list[dict], tasks: list[dict],
     allowed: dict[str, set] = {}
     for t in tasks:
         allowed.setdefault(t["target"]["file"], set()).add(t["target"]["name_path"])
+        # Cross-file tasks (rename) list every file they may legitimately touch.
+        # The "*" marker skips body containment there: exact-byte replay is the
+        # fidelity guarantee, and the per-call site check below is the target gate.
+        for extra in t.get("files", []):
+            allowed.setdefault(extra, set()).add("*")
 
     attempts = [c for c in calls
-                if c.get("tool") == "replace_body" and (c.get("args") or {}).get("apply")]
+                if c.get("tool") in WRITE_TOOLS and (c.get("args") or {}).get("apply")]
     failures = [c for c in attempts
                 if c.get("is_error") or not (c.get("payload") or {}).get("applied")]
     rate = len(failures) / len(attempts) if attempts else 0.0
 
-    replayed, fidelity = _replay_writes(calls, baseline)
+    replayed, fidelity = _replay_writes(calls, baseline, tasks)
     added = sorted(set(disk) - set(baseline))
     deleted = sorted(set(baseline) - set(disk))
     changed = sorted(f for f in set(disk) & set(baseline) if disk[f] != baseline[f])
@@ -279,9 +308,19 @@ def score_run(clone: Path, calls: list[dict], tasks: list[dict],
         if f not in allowed:
             wrong.append(f"changed file has no task target: {f}")
             continue
+        if "*" in allowed[f]:
+            continue  # cross-file task file: exact replay + site check are the gates
         body_changed, defs_changed = oracle.changed_bodies(baseline[f], disk[f])
+        # insert_adjacent/delete/rename legitimately change the definition set.
+        # Only an UNEXPLAINED def change (not present in the replay) is a
+        # wrong target; the replay itself is driven by stamped logged applies.
+        expected_defs = (
+            oracle.def_keys(baseline[f])
+            != oracle.def_keys(replayed.get(f, baseline[f]))
+        )
         if defs_changed:
-            wrong.append(f"definitions added/removed in {f}")
+            if not expected_defs:
+                wrong.append(f"unexplained definitions added/removed in {f}")
             continue
         # Containment: a body edit at name_path P necessarily changes the
         # byte ranges of P's ancestors (enclosing scopes, e.g. the class of
@@ -299,10 +338,45 @@ def score_run(clone: Path, calls: list[dict], tasks: list[dict],
         if not body_changed:
             fidelity.append(f"file changed but no symbol body changed: {f}")
 
+    def _attribution(tool: str, args: dict, payload: dict, t: dict) -> str | None:
+        """Tool-specific exact-target check for one successful stamped apply."""
+        tf, tnp = t["target"]["file"], t["target"]["name_path"]
+        files = {tf} | set(t.get("files", []))
+        if tool in ("replace_body", "insert_adjacent", "delete"):
+            if (args.get("path"), args.get("name_path")) != (tf, tnp):
+                return (f"applied to {args.get('path')}:{args.get('name_path')} "
+                        f"instead of {tf}:{tnp}")
+        elif tool == "text_edit":
+            if args.get("path") != tf:
+                return f"text_edit on {args.get('path')} instead of {tf}"
+            find = args.get("find", "")
+            try:
+                body = oracle.body_bytes(baseline.get(tf, b""), tnp)
+            except KeyError:
+                body = b""
+            if find and find.encode("utf-8") not in body:
+                return f"text_edit find outside target body {tnp}"
+        elif tool == "apply_batch":
+            if args.get("path") != tf:
+                return f"batch on {args.get('path')} instead of {tf}"
+            for op in args.get("ops") or []:
+                op_np = op.get("name_path")
+                if op_np is not None and op_np != tnp:
+                    return f"batch op targeted {op_np} instead of {tnp}"
+        elif tool == "rename":
+            if (args.get("path"), args.get("name_path")) != (tf, tnp):
+                return (f"renamed {args.get('path')}:{args.get('name_path')} "
+                        f"instead of {tf}:{tnp}")
+            for site in payload.get("sites") or []:
+                if site.get("file") not in files:
+                    return f"rename site in untargeted file {site.get('file')}"
+        return None
+
     task_wrong = {t["id"]: False for t in tasks}
     for idx, c in enumerate(calls):
+        tool = c.get("tool")
         args = c.get("args") or {}
-        if (c.get("tool") != "replace_body" or not args.get("apply")
+        if (tool not in WRITE_TOOLS or not args.get("apply")
                 or c.get("is_error") or not (c.get("payload") or {}).get("applied")):
             continue
         t = task_by_id.get(c.get("task"))
@@ -313,11 +387,10 @@ def score_run(clone: Path, calls: list[dict], tasks: list[dict],
             wrong.append(f"call {idx}: successful apply with missing/unknown "
                          f"task stamp {c.get('task')!r}")
             continue
-        if (args.get("path"), args.get("name_path")) != (
-                t["target"]["file"], t["target"]["name_path"]):
+        complaint = _attribution(tool, args, c.get("payload") or {}, t)
+        if complaint:
             task_wrong[t["id"]] = True
-            wrong.append(f"call {idx}: task {t['id']} applied to "
-                         f"{args.get('path')}:{args.get('name_path')} instead of its target")
+            wrong.append(f"call {idx}: task {t['id']} {complaint}")
 
     unknown_tools = sorted({str(c.get("tool")) for c in calls if c.get("tool") not in SURFACE})
     if unknown_tools:
@@ -330,10 +403,10 @@ def score_run(clone: Path, calls: list[dict], tasks: list[dict],
         nav = sorted({c["tool"] for c in tcalls if c.get("tool") in NAV_TOOLS})
         reads = sorted({c["tool"] for c in tcalls if c.get("tool") in READ_TOOLS})
         n_apply = sum(1 for c in tcalls
-                      if c.get("tool") == "replace_body" and (c.get("args") or {}).get("apply"))
+                      if c.get("tool") in WRITE_TOOLS and (c.get("args") or {}).get("apply"))
         checks = []
         for chk in t["checks"]:
-            okc, note = _eval_check(chk, disk, baseline)
+            okc, note = eval_check(chk, disk, baseline)
             checks.append({"kind": chk["kind"], "ok": okc, "note": note})
         completed = all(c["ok"] for c in checks)
         if t.get("navigation") and completed and not nav:
@@ -388,58 +461,6 @@ def cmd_score(args) -> int:
                      indent=2))
     print(f"results: {results}")
     return 0 if report["passed"] else 1
-
-
-def render_results(report: dict, run: dict) -> str:
-    g = report["gates"]
-    a = report["apply"]
-    verdict = lambda ok: "PASS" if ok else "FAIL"  # noqa: E731
-    lines = [
-        "# M2.3 dogfood results", "",
-        f"- clone: `{report['clone']}`",
-        f"- source repo: `{run['repo_root']}`",
-        f"- calls logged: {report['calls']}", "",
-        "## Gates (m2.md §5, m2-tests.md §6)", "",
-        "| gate | verdict | detail |", "|---|---|---|",
-        f"| apply failure <1% | {verdict(g['apply_failure'])} | "
-        f"{a['failures']}/{a['attempts']} attempts failed ({a['rate']:.2%}) |",
-        f"| 0 fidelity violations | {verdict(g['fidelity'])} | "
-        f"{len(report['fidelity_violations'])} violation(s) |",
-        f"| 0 silent wrong-targets | {verdict(g['wrong_target'])} | "
-        f"{len(report['wrong_target_violations'])} violation(s) |",
-        f"| navigation on gated tasks | {verdict(g['navigation'])} | "
-        f"missing on: {', '.join(report['navigation_missing']) or 'none'} |",
-        "",
-        f"**Task completion: {report['completed']}/{report['total']}** "
-        "(M2 exit expects ≥10 completed tasks).", "",
-        f"**Overall: {'PASS' if report['passed'] else 'FAIL'}**", "",
-        "## Per-task", "",
-        "| task | category | target | nav req | nav tools used | read tools | applies | completed | wrong-target |",
-        "|---|---|---|---|---|---|---|---|---|",
-    ]
-    for t in report["tasks"]:
-        lines.append(
-            f"| {t['id']} | {t['category']} | `{t['target']}` | "
-            f"{'yes' if t['navigation_required'] else 'no'} | "
-            f"{', '.join(t['nav_tools']) or '—'} | {', '.join(t['read_tools']) or '—'} | "
-            f"{t['apply_attempts']} | {'yes' if t['completed'] else 'NO'} | "
-            f"{'YES' if t['wrong_target'] else 'no'} |"
-        )
-    lines += ["", "### Check details", ""]
-    for t in report["tasks"]:
-        marks = "; ".join(f"{c['kind']}: {'ok' if c['ok'] else 'FAIL (' + c['note'] + ')'}"
-                          for c in t["checks"])
-        lines.append(f"- **{t['id']}**: {marks}")
-    if report["fidelity_violations"]:
-        lines += ["", "## Fidelity violations", ""]
-        lines += [f"- {v}" for v in report["fidelity_violations"]]
-    if report["wrong_target_violations"]:
-        lines += ["", "## Wrong-target violations", ""]
-        lines += [f"- {v}" for v in report["wrong_target_violations"]]
-    lines += ["", "## Call counts", ""]
-    lines += [f"- {tool}: {n}" for tool, n in report["tool_counts"].items()]
-    lines.append("")
-    return "\n".join(lines)
 
 
 # --------------------------------------------------------------------- CLI

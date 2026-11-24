@@ -38,6 +38,7 @@ TIMEOUT = 60  # seconds; hard ceiling over the whole client lifecycle
 SURFACE = {
     "activate_repo", "status", "outline", "inspect", "where", "uses",
     "impact", "search", "diagnostics", "replace_body", "undo", "reindex",
+    "insert_adjacent", "delete", "text_edit", "apply_batch", "rename",
 }
 
 

@@ -164,3 +164,200 @@ def changed_bodies(before: bytes, after: bytes) -> tuple[set[str], bool]:
                 changed.add(np)
                 break
     return changed, False
+
+
+# ---------------------------------------------------------------------------
+# M3 new-op replay helpers (dogfood re-run, m3-tests.md §7 / m3.md §3.2–3.3).
+#
+# These mirror the ENGINE semantics in src/glyphon/write_ops.py and
+# src/glyphon/rename.py byte-for-byte, but stay independent of glyphon code.
+# They are strictly ADDITIVE: every M2 helper above is left byte-identical so
+# the frozen M2 selftest and historical results remain reproducible.
+# ---------------------------------------------------------------------------
+
+
+def _ending(source: bytes) -> str:
+    """Dominant line ending (write_ops._ending / write._splice rule)."""
+    crlf = source.count(b"\r\n")
+    lf_only = source.count(b"\n") - crlf
+    return "\r\n" if crlf > lf_only else "\n"
+
+
+def symbol_definitions(source: bytes) -> dict[str, list]:
+    """name_path -> [WHOLE definition nodes] (decorators included).
+
+    ``symbol_bodies`` above returns body blocks (replace_body's splice range);
+    insert_adjacent/delete use the full definition range that the language
+    pack records as ``start_byte``/``end_byte`` (packs/python.py:81-82)."""
+    out: dict[str, list] = {}
+
+    def visit(node, scopes: tuple) -> None:
+        inner = None
+        if node.type == "decorated_definition":
+            cand = node.child_by_field_name("definition")
+            if cand is not None and cand.type in _DEF_TYPES:
+                inner = cand
+        elif node.type in _DEF_TYPES:
+            inner = node
+        if inner is not None:
+            name_node = inner.child_by_field_name("name")
+            body = inner.child_by_field_name("body")
+            if name_node is not None and body is not None:
+                name = name_node.text.decode("utf-8", "replace")
+                np = "/".join(scopes + (name,))
+                out.setdefault(np, []).append(node)  # whole def, incl. decorators
+                new_scopes = scopes + (name,)
+                for ch in node.children:
+                    if ch.id == inner.id:
+                        for c2 in inner.children:
+                            visit(c2, new_scopes)
+                    else:
+                        visit(ch, new_scopes)
+                return
+        for ch in node.children:
+            visit(ch, scopes)
+
+    visit(parse(source).root_node, ())
+    return out
+
+
+def unique_def(source: bytes, name_path: str):
+    """The single whole-definition node for name_path (I2 unknown/ambiguous)."""
+    matches = symbol_definitions(source).get(name_path, [])
+    if not matches:
+        raise KeyError(f"unknown definition {name_path!r}")
+    if len(matches) > 1:
+        raise KeyError(f"ambiguous definition {name_path!r} ({len(matches)} matches)")
+    return matches[0]
+
+
+def def_keys(source: bytes) -> set[str]:
+    """The set of whole-definition name_paths (def add/remove detection)."""
+    return set(symbol_definitions(source))
+
+
+def insert_adjacent(
+    source: bytes, name_path: str, position: str, code: str
+) -> bytes:
+    """Byte-exact port of write_ops._insert_adjacent_on's splice."""
+    node = unique_def(source, name_path)
+    if position not in ("before", "after"):
+        raise ValueError(f"bad insert position {position!r}")
+    eol = _ending(source).encode("utf-8")
+    normalized = textwrap.dedent(code.replace("\r\n", "\n").replace("\r", "\n"))
+    if not normalized.endswith("\n"):
+        normalized += "\n"
+    line_start = source.rfind(b"\n", 0, node.start_byte) + 1
+    indent_ws = source[line_start : node.start_byte]
+    if indent_ws.strip():
+        indent_ws = b""
+    prefix = indent_ws.decode("utf-8")
+    lines = normalized.split("\n")[:-1]
+    body = ("\n".join(prefix + ln for ln in lines) + "\n").encode("utf-8")
+    if eol == b"\r\n":
+        body = body.replace(b"\n", b"\r\n")
+    if position == "before":
+        point = line_start
+        insert = body + eol
+    else:
+        nl = source.find(b"\n", node.end_byte)
+        point = nl + 1 if nl != -1 else len(source)
+        insert = eol + body
+    return source[:point] + insert + source[point:]
+
+
+def delete_definition(source: bytes, name_path: str) -> bytes:
+    """Byte-exact port of write_ops._delete_on's splice (callers already
+    checked by the engine before the logged apply succeeded)."""
+    node = unique_def(source, name_path)
+    start, end = node.start_byte, node.end_byte
+    eol = _ending(source).encode("utf-8")
+    nl = source.find(b"\n", end)
+    stop = nl + 1 if nl != -1 else len(source)
+    line_start = source.rfind(b"\n", 0, start) + 1
+    n = len(eol)
+    if (
+        line_start >= 2 * n
+        and source[line_start - n : line_start] == eol
+        and source[line_start - 2 * n : line_start - n] == eol
+    ):
+        start -= n
+    return source[:start] + source[stop:]
+
+
+def text_edit(source: bytes, find: str, replace: str) -> bytes:
+    """Byte-exact port of write_ops._text_edit_on (unique literal replacement)."""
+    needle = find.encode("utf-8")
+    if source.count(needle) != 1:
+        raise ValueError(
+            f"text_edit find occurs {source.count(needle)} times (need 1): {find!r}"
+        )
+    off = source.find(needle)
+    return source[:off] + replace.encode("utf-8") + source[off + len(needle) :]
+
+
+def rename_sites(
+    state: dict[str, bytes],
+    sites: list[dict],
+    new_name: str,
+    old_name: str | None = None,
+) -> dict[str, bytes]:
+    """Multi-file identifier splice from the logged ``sites`` payload.
+
+    Mirrors rename._splice_sites: reverse-offset replacement per file over the
+    exact IDENTIFIER ranges the engine logged. When ``old_name`` is supplied,
+    each range's current bytes are checked (with a bounded shifted-offset
+    fallback) so a prior same-run edit cannot silently corrupt a replay."""
+    out = dict(state)
+    new = new_name.encode("utf-8")
+    old = old_name.encode("utf-8") if old_name else None
+    for f in sorted({s["file"] for s in sites}):
+        if f not in out:
+            raise KeyError(f"rename site file outside baseline: {f}")
+        src = out[f]
+        fsites = sorted(
+            (s for s in sites if s["file"] == f),
+            key=lambda s: s["start_byte"], reverse=True,
+        )
+        for s in fsites:
+            sb, eb = s["start_byte"], s["end_byte"]
+            if old is not None and src[sb : eb] != old:
+                window = max(64, len(old) * 4)
+                lo, hi = max(0, sb - window), min(len(src), eb + window)
+                found = src.find(old, lo, hi)
+                if found < 0:
+                    raise ValueError(
+                        f"rename site {f}:{sb}-{eb} no longer holds {old!r}"
+                    )
+                sb, eb = found, found + len(old)
+            src = src[:sb] + new + src[eb:]
+        out[f] = src
+    return out
+
+
+def batch_ops(source: bytes, path: str, ops: list[dict]) -> bytes:
+    """Sequential replay of apply_batch's op list against the evolving source.
+
+    Mirrors write_ops._run_op / preview_batch: each op re-resolves its target
+    from the CURRENT bytes (fresh parse), so shifted offsets are handled."""
+    current = source
+    for op in ops:
+        kind = op.get("op")
+        if kind == "replace_body":
+            node = unique_body(current, op.get("name_path", ""))
+            current = splice(
+                current, node.start_byte, node.end_byte,
+                op.get("code", ""), op.get("indent", "    "),
+            )
+        elif kind == "insert_adjacent":
+            current = insert_adjacent(
+                current, op.get("name_path", ""), op.get("position", ""),
+                op.get("code", ""),
+            )
+        elif kind == "delete":
+            current = delete_definition(current, op.get("name_path", ""))
+        elif kind == "text_edit":
+            current = text_edit(current, op.get("find", ""), op.get("replace", ""))
+        else:
+            raise ValueError(f"unknown batch op {kind!r}")
+    return current
