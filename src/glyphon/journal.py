@@ -3,11 +3,12 @@
 The journal is a plain sqlite3 database. Since m3.md §3.5 (bug c6d7f84) each
 repo owns a PER-REPO journal at ``<state>/repos/<hash16>.journal/journal.db``
 — a sibling SUBDIR of its Ladybug store FILE ``<state>/repos/<hash16>`` — so
-two repos in one state dir never collide. ``open_repo_journal`` migrates a pre-existing shared
-``<state>/repos/journal.db`` once (no data loss), then the per-repo path is
-authoritative. Connections are closed after each apply/undo (hygiene: still-open
-<= 1 after N applies). It never opens a second Ladybug handle (two handles on
-one store corrupt it).
+two repos in one state dir never collide. ``open_repo_journal`` QUARANTINES a
+pre-existing shared ``<state>/repos/journal.db`` once (bug aade73d, issue #7):
+the legacy file is preserved verbatim as ``journal.db.quarantine`` and NEVER
+auto-assigned to a repo, then the per-repo path is authoritative. Connections
+are closed after each apply/undo (hygiene: still-open <= 1 after N applies). It
+never opens a second Ladybug handle (two handles on one store corrupt it).
 
 Undo is a validated transaction: a batch may only be undone while the file is
 still at its recorded post-image revision. Successful undo pops that entry so
@@ -91,55 +92,64 @@ def repo_journal_path(store_file: Path) -> Path:
     return store_file.with_name(store_file.name + ".journal") / "journal.db"
 
 
-def _migrate_shared_journal(shared_dir: Path, dest_path: Path) -> None:
-    """Read a pre-existing shared ``journal.db`` ONCE into the per-repo journal.
+def _quarantine_path(shared_dir: Path) -> Path:
+    """Non-clobbering quarantine destination for the legacy shared journal.
 
-    No data loss: every legacy entry is copied verbatim, then the shared file
-    is removed so it is never replayed (migration observable: one successful
-    undo of a legacy entry, then unknown_target). A missing shared file is a
-    no-op. The legacy format has no repo attribution, so the first repo to
-    activate consumes the shared stack; foreign entries simply fail undo's
-    stale-revision gate (bytes preserved) rather than corrupting this repo.
+    Normally ``journal.db.quarantine``; if that already exists (a prior legacy
+    file was re-created and re-consumed) a ``.N`` suffix keeps every artifact,
+    so quarantine never overwrites earlier preserved data.
+    """
+    base = shared_dir / "journal.db.quarantine"
+    if not base.exists():
+        return base
+    n = 1
+    while (shared_dir / f"journal.db.quarantine.{n}").exists():
+        n += 1
+    return shared_dir / f"journal.db.quarantine.{n}"
+
+
+def _migrate_shared_journal(shared_dir: Path) -> None:
+    """QUARANTINE a pre-existing shared ``journal.db`` (bug aade73d, issue #7).
+
+    Legacy shared entries carry NO repo attribution, so ownership cannot be
+    established. Auto-assigning them to the first activating repo is UNSAFE:
+    when two repos (clones/worktrees) hold identical post-edit bytes at the
+    same relative path, a FOREIGN entry's post_revision passes undo's
+    stale-revision gate and restores the FOREIGN pre_image — wrong-repo
+    corruption. Instead the whole shared journal is preserved verbatim as a
+    quarantine artifact and NEVER merged into any per-repo journal; per-repo
+    journals start clean and undo of a legacy entry returns ``unknown_target``.
+
+    No data loss: the shared file is RENAMED (not deleted) to
+    ``journal.db.quarantine`` — a complete sqlite DB with the legacy
+    ``undo_entries`` table. The rename consumes ``journal.db`` so it is never
+    replayed. A missing shared file is a no-op.
+
+    Manual recovery path: open ``<state>/repos/journal.db.quarantine``
+    read-only, inspect ``undo_entries`` (batch_id, path, pre_image,
+    pre_revision, post_revision), verify which repo a row belongs to, and
+    restore that pre_image by hand. Quarantine rows are deliberately NOT
+    auto-undoable.
     """
     shared = Path(shared_dir) / "journal.db"
     if not shared.is_file():
         return
-    src = sqlite3.connect(shared)
-    try:
-        src.execute(_SCHEMA)
-        rows = src.execute(
-            "SELECT batch_id, path, pre_image, pre_revision, post_revision, recorded_at "
-            "FROM undo_entries"
-        ).fetchall()
-    finally:
-        src.close()
-    if rows:
-        dst = sqlite3.connect(dest_path)
-        try:
-            dst.execute(_SCHEMA)
-            dst.executemany(
-                "INSERT INTO undo_entries "
-                "(batch_id, path, pre_image, pre_revision, post_revision, recorded_at) "
-                "VALUES (?, ?, ?, ?, ?, ?)",
-                rows,
-            )
-            dst.commit()
-        finally:
-            dst.close()
-    shared.unlink()  # consumed: the per-repo path is authoritative from now on
+    shared.rename(_quarantine_path(shared.parent))
 
 
 def open_repo_journal(store_file: Path) -> Journal:
     """Open/create the PER-REPO journal for a Ladybug store FILE (idempotent).
 
-    Migrates a legacy shared journal once if present (``_migrate_shared_journal``),
-    then opens ``<store_file>.journal.db``. Callers close the connection when
-    done (close-after-apply hygiene: still-open <= 1 after N applies, m3.md §3.5).
+    Quarantines a legacy shared journal once if present
+    (``_migrate_shared_journal``, bug aade73d) — legacy entries are preserved
+    but NOT auto-assigned — then opens ``<store_file>.journal/journal.db``.
+    Callers close the connection when done (close-after-apply hygiene:
+    still-open <= 1 after N applies, m3.md §3.5).
     """
     store_file = Path(store_file)
     path = repo_journal_path(store_file)
     path.parent.mkdir(parents=True, exist_ok=True)
-    _migrate_shared_journal(store_file.parent, path)
+    _migrate_shared_journal(store_file.parent)
     conn = sqlite3.connect(path)
     conn.execute(_SCHEMA)
     conn.commit()
@@ -318,7 +328,7 @@ def recover(repo) -> None:
     shared = store_file.parent / "journal.db"
     if not db_path.is_file() and not shared.is_file():
         return  # no journal at all: nothing to reconcile, no files created
-    j = open_repo_journal(store_file)  # migrates a legacy shared journal once
+    j = open_repo_journal(store_file)  # quarantines a legacy shared journal once
     try:
         rows = j.conn.execute(
             "SELECT id, path, pre_revision, post_revision FROM undo_entries"

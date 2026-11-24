@@ -3,8 +3,9 @@
 Contract (docs/specs/m3.md §3.5): the undo journal lives in a per-repo subdir
 (not the shared repos/ level); two repos in ONE state dir with the same
 relative path must not collide; one journal connection per active repo is
-reused/closed (no per-apply leak); a pre-existing shared journal is read once
-(no data loss) then the per-repo path is used.
+reused/closed (no per-apply leak); a pre-existing shared journal is quarantined
+once (no data loss, never auto-assigned; bug aade73d) then the per-repo path is
+used.
 
 The isolation tests drive two real MCP servers (one active repo each) against
 the SAME state dir — the exact collision scenario from the filed bug. The
@@ -16,9 +17,10 @@ Flagged (simplest resolutions):
 * Journal location scheme is NOT pinned (the store is a FILE at
   <state>/repos/<hash16>, so a same-name subdir is impossible). Tests observe
   undo behavior only, never a path literal.
-* Migration observable = one successful undo of a pre-existing shared entry,
-  then unknown_target (no replay). The shared-journal test is GREEN today and
-  must STAY green after the move (a freeze guard, not a red case).
+* Migration observable (UPDATED bug aade73d / issue #7): a pre-existing shared
+  entry is QUARANTINED (preserved verbatim, never auto-assigned), so per-repo
+  undo is unknown_target and the repo's bytes are untouched. The shared-journal
+  freeze guard asserts quarantine safety, not the old unsafe auto-assign.
 * Connection observation = net still-open connections after N applies <= 1,
   which admits both "reuse one handle" and "close after apply".
 """
@@ -131,7 +133,12 @@ def test_undo_in_both_repos_restores_each_own_preimage(two_repo_env):
 # --- migration freeze guard ---------------------------------------------------
 
 
-def test_preexisting_shared_journal_entry_survives_migration(tmp_path):
+def test_legacy_journal_is_quarantined_not_auto_assigned(tmp_path):
+    # Freeze-guard UPDATED for bug aade73d / issue #7 independent review: the
+    # old auto-assign assumption (a legacy entry is undoable in the first
+    # activating repo) is UNSAFE — a foreign entry passes the stale gate when
+    # post-images match. Legacy entries are now QUARANTINED: preserved verbatim,
+    # never auto-assigned, so per-repo undo is unknown_target and bytes are safe.
     root = _mkrepo(tmp_path / "repo", LEGACY_POST)
     state = tmp_path / "state"
     j = open_journal(state / "repos")  # the OLD shared location
@@ -142,13 +149,31 @@ def test_preexisting_shared_journal_entry_survives_migration(tmp_path):
     async def body():
         async with connected(_params(root, state)) as (session, _):
             await ok(session, "activate_repo", {"path": str(root)})
-            p = await ok(session, "undo", {"path": "arith.py", "apply": True})
-            assert p["revision"] == _sha(LEGACY_PRE)
-            e = await err(session, "undo", {"path": "arith.py", "apply": False})
-            assert e["code"] == "unknown_target"  # read once: no replay
+            # No auto-assign: the legacy entry is NOT undoable in this repo.
+            e = await err(session, "undo", {"path": "arith.py", "apply": True})
+            assert e["code"] == "unknown_target"
 
     run(body())
-    assert (root / "arith.py").read_bytes() == LEGACY_PRE
+    # No corruption: the repo keeps its OWN bytes (the legacy pre_image is not
+    # restored into it).
+    assert (root / "arith.py").read_bytes() == LEGACY_POST
+    # No data loss: the legacy entry survives in the quarantine artifact.
+    q = state / "repos" / "journal.db.quarantine"
+    assert q.is_file()
+    con = sqlite3.connect(f"file:{q}?mode=ro", uri=True)
+    try:
+        rows = con.execute(
+            "SELECT batch_id, path, pre_image, pre_revision, post_revision "
+            "FROM undo_entries"
+        ).fetchall()
+    finally:
+        con.close()
+    assert len(rows) == 1
+    assert rows[0][0] == "legacy-batch"
+    assert rows[0][2] == LEGACY_PRE
+    assert rows[0][3] == _sha(LEGACY_PRE)
+    # Shared journal consumed: never replayed.
+    assert not (state / "repos" / "journal.db").exists()
 
 
 # --- connection hygiene -------------------------------------------------------
