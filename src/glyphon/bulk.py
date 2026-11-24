@@ -15,6 +15,9 @@ eval/b5/shape_gate.py reusing query_scaling.verify).
 COPY statements are the ones proven against ladybug 0.22.3 by
 eval/b5/query_scaling.py (HEADER=true; rel tables with FROM/TO). COPY
 maintains the existing FTS index (probed), so search() works afterwards.
+
+Files that vanish between the walk snapshot and open/stat are skipped so a
+concurrent deletion cannot crash a cold index run.
 """
 
 import csv
@@ -45,8 +48,11 @@ def _extract_all(repo: Path, rels: list[str]):
     repo_s = str(repo)
     for rel in rels:
         path_s = repo_s + "/" + rel
-        with open(path_s, "rb") as fh:
-            source = fh.read()
+        try:
+            with open(path_s, "rb") as fh:
+                source = fh.read()
+        except OSError:
+            continue  # walk/read race: file vanished after the walk snapshot
         digest = hashlib.sha256(source).hexdigest()
         pack = pack_for_path(rel)
         tree = parse_source(pack, rel, source)
@@ -64,7 +70,10 @@ def _extract_all(repo: Path, rels: list[str]):
             analyze_imports(tree),
             exports,
         )
-        st = os.stat(path_s)
+        try:
+            st = os.stat(path_s)
+        except OSError:
+            continue  # vanished between open and stat; nothing staged yet
         sids = [graph.symbol_id(rel, s) for s in symbols]
         file_meta[rel] = (pack.language_id, digest)
         file_symbols[rel] = list(zip(sids, [s.name_path for s in symbols]))

@@ -17,6 +17,11 @@ m1.4 write-path changes:
 - walk_repo's non-git branch uses os.scandir (same file set/order as the
   former os.walk implementation, ~40× cheaper at 10k); the extension filter
   replicates pack_for_path's pathlib-suffix decision exactly.
+- M3.1 freshness: an ADD/REMOVE changes the File set the exactly-one module
+  mapper consults, so all skipped files' refs are re-resolved on such runs
+  (a new shadowing file can invalidate a previously RESOLVED importer).
+  Single-file edits keep the narrow unresolved-only refresh. Files that
+  vanish between the walk snapshot and a read are skipped, never fatal.
 """
 
 import hashlib
@@ -100,7 +105,10 @@ def _walk_stats(repo: Path) -> list[tuple[str, int, int]]:
                     if e.name not in _EXCLUDE_DIRS and not e.name.endswith(".egg-info"):
                         stack.append(e.path)
                 elif _has_pack_suffix(e.name, exts) and e.is_file():
-                    st = e.stat()  # cached from is_file(); follows symlinks
+                    try:
+                        st = e.stat()  # cached from is_file(); follows symlinks
+                    except OSError:
+                        continue  # vanished between scandir and stat (race)
                     out.append(
                         (e.path[prefix:].replace(os.sep, "/"), st.st_mtime_ns, st.st_size)
                     )
@@ -142,10 +150,14 @@ def _index_per_file(
     walked carries (rel, mtime_ns, size) from the single-stat walk; stored
     is the (cached) path -> (sha256, mtime_ns, size) map."""
     g.root = repo
+    # file_map returns the LIVE cache dict (replace_file/remove_file mutate it),
+    # so snapshot the pre-run file set before any writes for ADD/REMOVE detection.
+    original_paths = set(stored)
 
     indexed = skipped = removed = n_symbols = n_refs = 0
     written: list[tuple[str, list]] = []  # (rel, imports) for the deferred pass
     written_data: dict[str, tuple] = {}  # rel -> (symbols, refs, targets)
+    vanished: set[str] = set()  # walked but gone before read (walk/read race)
     for rel, mt, sz in walked:
         rec = stored.get(rel)
         # m1.4 §2.3: mtime_ns AND size match ⇒ skip without reading/hashing.
@@ -160,7 +172,13 @@ def _index_per_file(
             skipped += 1
             continue
         p = repo / rel
-        source = p.read_bytes()
+        try:
+            source = p.read_bytes()
+        except OSError:
+            # Walk/read race: the file vanished after the walk snapshot.
+            # Skip it; if it was stored, count it as removed below.
+            vanished.add(rel)
+            continue
         digest = hashlib.sha256(source).hexdigest()
         if rec is not None and rec[0] == digest:
             skipped += 1
@@ -197,7 +215,7 @@ def _index_per_file(
     # Capture importers of removed targets BEFORE removal: DETACH DELETE
     # takes the incoming IMPORTS edges with it, so afterwards the graph no
     # longer records who depended on the removed file (m1.md §3.4).
-    removed_rels = sorted(set(stored) - {rel for rel, _, _ in walked})
+    removed_rels = sorted(original_paths - {rel for rel, _, _ in walked} - vanished)
     doomed_importers: set[str] = set()
     if removed_rels:
         for (a,) in _rows(
@@ -246,12 +264,19 @@ def _index_per_file(
             {"ps": sorted(written_rels)},
         ):
             affected.add(a)
-    # Added-importee refresh (m1.2.md §5b.2): a newly ADDED file has no
-    # IMPORTS edge from a skipped importer yet, so the edge-based selection
-    # above misses it. Whenever any file was written or removed this run,
-    # also refresh EVERY skipped file that still has unresolved refs (cheap,
-    # conservative). The importer then resolves without touching its bytes.
-    if indexed + removed > 0:
+    # Added/removed-file refresh (m1.2.md §5b.2, m3.md §3.1 freshness): a
+    # newly ADDED file has no IMPORTS edge from a skipped importer yet, and a
+    # shadowing ADD can make a RESOLVED import ambiguous (two candidates ⇒
+    # exactly-one rule refuses). The edge-based selection above sees neither.
+    # On any ADD/REMOVE, refresh ALL skipped files with refs, resolved or not
+    # (m1.2.md §5 simplest-correct full refresh); the module→file mapping is
+    # always derived from the CURRENT File set. A pure EDIT keeps the narrower
+    # unresolved-only selection, so the single-file path stays incremental.
+    added_rels = written_rels - original_paths
+    if added_rels or removed_rels:
+        for (a,) in _rows(g, "MATCH (r:Ref) RETURN DISTINCT r.file"):
+            affected.add(a)
+    elif written_rels:
         for (a,) in _rows(
             g, "MATCH (r:Ref) WHERE r.resolved = false RETURN DISTINCT r.file"
         ):
@@ -311,7 +336,10 @@ def _index_per_file(
         for rel in affected_files:
             rrows, enc = g._ref_cache[rel]
             pack = pack_for_path(rel)
-            source = (repo / rel).read_bytes()  # reparse for current imports
+            try:
+                source = (repo / rel).read_bytes()  # reparse for current imports
+            except OSError:
+                continue  # vanished after the walk; next run removes it
             tree = parse_source(pack, rel, source)
             _, _, imports = pack.extract(tree, source)
             refresh_resolution(
