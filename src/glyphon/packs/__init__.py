@@ -14,7 +14,7 @@ import hashlib
 from collections import OrderedDict
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Protocol
+from typing import Callable, Protocol
 
 from tree_sitter import Tree
 
@@ -50,6 +50,26 @@ class ExtractedImport:
 Extraction = tuple[list[ExtractedSymbol], list[ExtractedRef], list[ExtractedImport]]
 
 
+@dataclass(frozen=True)
+class Analysis:
+    """Uniform binding/import/export analysis the core rule engine consumes
+    (language-abstraction.md §2). Produced by ``LanguagePack.analyze``; the
+    core never inspects the concrete pack types, only these fields:
+
+    bindings: the pack's rule-0 Bindings, duck-typed on ``module_defs`` /
+        ``module_other`` / ``functions`` / ``classes`` (both packs expose them).
+    import_sites: [(start_byte, end_byte, ExtractedImport)] in source order,
+        letting the core scope-limit rule-1/rule-2 to imports VISIBLE in the
+        ref's scope chain (m1.2.md §5b.3).
+    exports: pack export visibility for the rule-2 target hop (a TSExports for
+        TypeScript, m3.md §3.5); None for Python, whose hop uses import_sites.
+    """
+
+    bindings: object
+    import_sites: list
+    exports: object | None = None
+
+
 def canonical_target(text: str) -> str:
     """Single-line canonical form of a ref target name (bug e82ec42).
 
@@ -82,6 +102,38 @@ class LanguagePack(Protocol):
 
     def extract(self, tree: Tree, source: bytes) -> Extraction:
         """Tolerant: never raises on bad syntax (m1.md §3.2)."""
+        ...
+
+    # --- resolution capabilities (language-abstraction.md §2) --------------
+    # The core rule engine (resolve._resolve_core) is language-neutral; these
+    # capabilities move the REMAINING language-specific resolution behavior
+    # (analysis dispatch, module-candidate generation, the import/re-export
+    # target hop) behind the pack so resolve.py never branches on ``lang``.
+
+    def analyze(self, tree: Tree) -> Analysis:
+        """Uniform binding/import/export analysis for the ref's file's bytes.
+        Wraps the pack's analyze_bindings/analyze_imports[/analyze_exports]."""
+        ...
+
+    def module_candidates(self, file: str, module: str) -> list[str]:
+        """Pack-specific module->file candidate list (Python ancestor source
+        roots; TS relative/bare). Pure GENERATION — the core applies the
+        presence probe + selection rule (see map_module)."""
+        ...
+
+    def map_module(self, file: str, module: str, exists: Callable[[str], bool]) -> str | None:
+        """module -> the selected present repo file, or None. ``exists`` is the
+        core's presence probe (graph- or map-backed). The selection ALGORITHM
+        stays language-neutral in core (exactly-one for Python, first-present
+        for TS — frozen m1.2 behavior); this method is the polymorphic seam
+        that picks it without a ``lang`` string branch in the core."""
+        ...
+
+    def target_ids(self, file: str, name: str, plain_ids, analysis_for, hop_mapper) -> list[int]:
+        """Pack-specific import/re-export target hop (Python one-hop __init__
+        re-export; TS named/default/re-export). Core supplies plain_ids (direct
+        DEFINES lookup), analysis_for (target file's Analysis) and hop_mapper
+        (module -> unique present file). Conservative: zero false positives."""
         ...
 
 

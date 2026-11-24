@@ -9,7 +9,7 @@ cycle safe in either order. resolve.py re-exports every name defined here.
 from collections import OrderedDict
 
 from glyphon import graph
-from glyphon.packs import get_pack, parse_source
+from glyphon.packs import Analysis, get_pack, parse_source
 
 
 # Digest-keyed (bindings, imports) analysis cache (m1.3.md §2; M1.1 review
@@ -22,15 +22,17 @@ from glyphon.packs import get_pack, parse_source
 # values are frozen dataclasses / tuples of frozen ExtractedImports and are
 # only ever READ by resolution (_visible_imports builds a fresh list).
 _ANALYSIS_CACHE_MAX = 256
-_ANALYSIS_CACHE: OrderedDict[tuple[str, str], tuple] = OrderedDict()
+_ANALYSIS_CACHE: OrderedDict[tuple[str, str], Analysis] = OrderedDict()
 
 
 def _analysis_for(g: graph.Graph, file: str, lang: str, digest: str):
-    """(bindings, import_sites, exports) for a stored file's exact bytes, or None.
+    """The pack's uniform Analysis for a stored file's exact bytes, or None.
 
-    exports is TSExports for TypeScript (m3.md §3.5), None for Python. None
-    means unrecoverable source (no cache, no hash-verified disk copy) —
-    resolution conservatively returns None, exactly as before the cache existed.
+    Analysis.exports is a TSExports for TypeScript (m3.md §3.5), None for
+    Python. None means unrecoverable source (no cache, no hash-verified disk
+    copy) — resolution conservatively returns None, exactly as before the cache
+    existed. The binding/import/export analysis is dispatched through the pack
+    (pack.analyze), so no ``lang`` branch lives here (language-abstraction.md §2).
     """
     key = (lang, digest)
     cached = _ANALYSIS_CACHE.get(key)
@@ -45,15 +47,7 @@ def _analysis_for(g: graph.Graph, file: str, lang: str, digest: str):
     except KeyError:
         return None
     tree = parse_source(pack, file, source)
-    if lang == "python":
-        from glyphon.packs.python import analyze_bindings, analyze_imports
-        exports = None
-    else:
-        from glyphon.packs.typescript import analyze_bindings, analyze_exports, analyze_imports
-        exports = analyze_exports(tree)
-    bindings = analyze_bindings(tree)
-    import_sites = analyze_imports(tree)
-    analysis = (bindings, import_sites, exports)
+    analysis = pack.analyze(tree)
     _ANALYSIS_CACHE[key] = analysis
     _ANALYSIS_CACHE.move_to_end(key)
     while len(_ANALYSIS_CACHE) > _ANALYSIS_CACHE_MAX:

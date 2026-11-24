@@ -5,7 +5,16 @@ defined here, so ``from glyphon.graph import resolve_ref`` keeps working.
 ``graph`` is imported as a module and its attributes are accessed at CALL
 time, keeping the graph <-> resolve import cycle safe in either order.
 
-The module->file mapping layer lives in glyphon.resolve_modules and the
+Language-pack abstraction (language-abstraction.md §2): this module is the
+language-NEUTRAL core. The shared local-rule engine (_resolve_core: rules
+0a/0b/0c/1/2) and the exactly-one-present / first-present selection algorithms
+live here and in glyphon.resolve_modules; the language-specific behavior
+(analysis dispatch, module-candidate GENERATION, the import/re-export target
+hop) is dispatched through the LanguagePack contract (pack.analyze /
+pack.map_module / pack.target_ids), so NO ``lang`` string branch remains here.
+Unsupported language ⇒ no pack ⇒ resolution None (unchanged).
+
+The module->file selection layer lives in glyphon.resolve_modules and the
 digest-keyed binding analysis in glyphon.resolve_analysis (500-line hook
 headroom); every moved name is re-exported below so ``glyphon.resolve``'s
 attribute surface is unchanged.
@@ -20,12 +29,15 @@ from glyphon.resolve_analysis import (
 )
 from glyphon.resolve_modules import (
     _exactly_one,
+    _graph_exists,
     _imports_edges,
     _map_python_module,
+    _map_ts_module,
     _module_candidates,
     _module_mapper,
     _module_to_file,
     _package_init,
+    _pack_for_lang,
     _reexport_ids,
     _ts_module_candidates,
     _ts_module_to_file,
@@ -36,17 +48,18 @@ from glyphon.resolve_ts import ts_target_ids
 def _resolve_core(ref: ExtractedRef, analysis, syms, mapper, target_ids) -> int | None:
     """Pure resolution rule engine (m1.md §3.5, m1.2.md §5b) — ONE implementation
     shared by the graph-backed resolve_ref and the bulk path's MapResolver
-    (m1.4 §2.1), so the two paths cannot drift apart.
+    (m1.4 §2.1), so the two paths cannot drift apart. Language-neutral: the
+    pack-specific mapper / target hop arrive as callbacks.
 
     ref: a "call" ref with a non-empty dot-free target_name (callers pre-check).
-    analysis: (bindings, import_sites) for the ref's file's exact bytes.
+    analysis: the ref's file's Analysis (bindings + import_sites).
     syms: [(symbol_id, name_path)] of the ref's OWN file.
-    mapper: module -> repo file path | None (exactly-one present candidate).
-    target_ids: (file, name_path) -> iterable of symbol ids (may follow ONE
-        __init__ re-export hop; see _reexport_ids).
+    mapper: module -> repo file path | None (the pack's selected present candidate).
+    target_ids: (file, name_path) -> iterable of symbol ids (the pack's
+        import/re-export hop; may follow ONE hop, see the pack impl).
     """
     t = ref.target_name
-    bindings, import_sites = analysis[0], analysis[1]
+    bindings, import_sites = analysis.bindings, analysis.import_sites
     # m1.2.md §5b.3: rule-1 conflict and rule-2 lookup see only imports
     # VISIBLE in the ref's scope chain (module-level + enclosing functions).
     imports = _visible_imports(bindings, import_sites, ref)
@@ -124,6 +137,11 @@ def resolve_ref(g: graph.Graph, file: str, ref: ExtractedRef) -> int | None:
     stored Symbol has exactly one DEFINES edge from its File (maintained by
     replace_file/remove_file/bulk load), so the traversal returns the exact
     same candidate set as the former property scan, ~100× cheaper at 10k.
+
+    Language-specific behavior is dispatched through the pack contract
+    (language-abstraction.md §2): pack.map_module selects the module->file
+    candidate, pack.target_ids follows the import/re-export hop. No ``lang``
+    string branch; unsupported language ⇒ no pack ⇒ None.
     """
     if ref.kind != "call":
         return None
@@ -136,8 +154,9 @@ def resolve_ref(g: graph.Graph, file: str, ref: ExtractedRef) -> int | None:
     if not frows:
         return None
     lang, digest = frows[0]
-    if lang not in ("python", "typescript"):
-        return None  # other languages unresolved at M1.2
+    pack = _pack_for_lang(lang)
+    if pack is None:
+        return None  # unsupported language: unresolved (unchanged)
     analysis = _analysis_for(g, file, lang, digest)
     if analysis is None:
         return None
@@ -146,7 +165,7 @@ def resolve_ref(g: graph.Graph, file: str, ref: ExtractedRef) -> int | None:
         "MATCH (f:File {path: $p})-[:DEFINES]->(s:Symbol) RETURN s.id, s.name_path",
         {"p": file},
     )
-    mapper = _ts_module_to_file if lang == "typescript" else _module_to_file
+    exists = _graph_exists(g)
 
     def plain_ids(f: str, n: str) -> list[int]:
         return [
@@ -159,49 +178,35 @@ def resolve_ref(g: graph.Graph, file: str, ref: ExtractedRef) -> int | None:
             if np == n
         ]
 
-    if lang == "python":
+    def analysis_for(f: str):
+        rows = graph._rows(
+            g, "MATCH (f:File {path: $p}) RETURN f.lang, f.sha256", {"p": f}
+        )
+        # The hop stays within the ref's language: only same-pack files feed it.
+        if not rows or rows[0][0] != pack.language_id:
+            return None
+        return _analysis_for(g, f, rows[0][0], rows[0][1])
 
-        def analysis_for(f: str):
-            rows = graph._rows(
-                g, "MATCH (f:File {path: $p}) RETURN f.lang, f.sha256", {"p": f}
-            )
-            if not rows or rows[0][0] != "python":
-                return None
-            return _analysis_for(g, f, rows[0][0], rows[0][1])
+    def target_ids(f: str, n: str) -> list[int]:
+        return pack.target_ids(
+            f, n, plain_ids, analysis_for, lambda m: pack.map_module(f, m, exists)
+        )
 
-        def target_ids(f: str, n: str) -> list[int]:
-            return _reexport_ids(
-                f, n, plain_ids, analysis_for, lambda m: _module_to_file(g, f, m)
-            )
-
-    else:
-
-        def analysis_for(f: str):
-            rows = graph._rows(
-                g, "MATCH (f:File {path: $p}) RETURN f.lang, f.sha256", {"p": f}
-            )
-            if not rows or rows[0][0] != "typescript":
-                return None
-            return _analysis_for(g, f, rows[0][0], rows[0][1])
-
-        def target_ids(f: str, n: str) -> list[int]:
-            return ts_target_ids(
-                f, n, plain_ids, analysis_for, lambda m: _ts_module_to_file(g, f, m)
-            )
-
-    return _resolve_core(ref, analysis, syms, lambda m: mapper(g, file, m), target_ids)
+    return _resolve_core(
+        ref, analysis, syms, lambda m: pack.map_module(file, m, exists), target_ids
+    )
 
 
 class MapResolver:
     """Resolution over in-memory maps for the bulk cold path (m1.4 §2.1).
 
     Mirrors resolve_ref's graph lookups exactly — same rule engine
-    (_resolve_core), same module-candidate order, same exactly-one-candidate
-    mapping for Python (first-present for TS) — but answers from maps built
+    (_resolve_core), same module-candidate order, same pack-selected mapping
+    (exactly-one for Python, first-present for TS) — but answers from maps built
     once from the staged extraction instead of per-ref graph queries.
     file_meta: rel -> (lang, sha256); file_symbols: rel -> [(symbol_id,
-    name_path)]; analyses: (lang, sha256) -> (bindings, import_sites, exports)
-    (exports is a TSExports for TypeScript, None for Python; m3.md §3.5).
+    name_path)]; analyses: (lang, sha256) -> Analysis (the pack's uniform
+    binding/import/export analysis; m3.md §3.5, language-abstraction.md §2).
     """
 
     def __init__(self, file_meta: dict, file_symbols: dict, analyses: dict):
@@ -215,20 +220,18 @@ class MapResolver:
                 self._by_name.setdefault((f, np), []).append(sid)
 
     def map_module(self, file: str, module: str) -> str | None:
-        """module -> unique present file for ``file``'s language (m3.md §3.1).
-        Python: exactly-one-candidate (I2 zero-FP). TS: first-present (frozen
-        m1.2 behavior). Shared by resolve()'s rule-2 mapper AND bulk IMPORTS
-        staging so the cold and per-file graphs stay shape-identical."""
+        """module -> the pack-selected present file for ``file``'s language
+        (m3.md §3.1). Python: exactly-one-candidate (I2 zero-FP). TS:
+        first-present (frozen m1.2 behavior). Shared by resolve()'s rule-2
+        mapper AND bulk IMPORTS staging so the cold and per-file graphs stay
+        shape-identical. Pack-dispatched: no ``lang`` string branch."""
         meta = self.file_meta.get(file)
         if meta is None:
             return None
-        lang = meta[0]
-        if lang == "typescript":
-            for cand in _ts_module_candidates(file, module):
-                if cand in self.file_paths:
-                    return cand
+        pack = _pack_for_lang(meta[0])
+        if pack is None:
             return None
-        return _map_python_module(file, module, lambda c: c in self.file_paths)
+        return pack.map_module(file, module, lambda c: c in self.file_paths)
 
     def resolve(self, file: str, ref: ExtractedRef) -> int | None:
         if ref.kind != "call":
@@ -240,7 +243,8 @@ class MapResolver:
         if meta is None:
             return None
         lang, digest = meta
-        if lang not in ("python", "typescript"):
+        pack = _pack_for_lang(lang)
+        if pack is None:
             return None
         analysis = self.analyses.get((lang, digest))
         if analysis is None:
@@ -250,31 +254,17 @@ class MapResolver:
         def plain_ids(f: str, n: str) -> list[int]:
             return self._by_name.get((f, n), [])
 
-        if lang == "python":
+        def analysis_for(f: str):
+            m = self.file_meta.get(f)
+            # The hop stays within the ref's language (same-pack guard).
+            if m is None or m[0] != pack.language_id:
+                return None
+            return self.analyses.get(m)
 
-            def analysis_for(f: str):
-                meta = self.file_meta.get(f)
-                if meta is None or meta[0] != "python":
-                    return None
-                return self.analyses.get(meta)
-
-            def target_ids(f: str, n: str) -> list[int]:
-                return _reexport_ids(
-                    f, n, plain_ids, analysis_for, lambda m: self.map_module(f, m)
-                )
-
-        else:
-
-            def analysis_for(f: str):
-                meta = self.file_meta.get(f)
-                if meta is None or meta[0] != "typescript":
-                    return None
-                return self.analyses.get(meta)
-
-            def target_ids(f: str, n: str) -> list[int]:
-                return ts_target_ids(
-                    f, n, plain_ids, analysis_for, lambda m: self.map_module(f, m)
-                )
+        def target_ids(f: str, n: str) -> list[int]:
+            return pack.target_ids(
+                f, n, plain_ids, analysis_for, lambda m: self.map_module(f, m)
+            )
 
         return _resolve_core(
             ref, analysis, syms, lambda m: self.map_module(file, m), target_ids

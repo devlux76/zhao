@@ -57,19 +57,9 @@ def _extract_all(repo: Path, rels: list[str]):
         pack = pack_for_path(rel)
         tree = parse_source(pack, rel, source)
         symbols, refs, imports = pack.extract(tree, source)
-        if pack.language_id == "python":
-            from glyphon.packs.python import analyze_bindings, analyze_imports
-            exports = None
-        else:
-            from glyphon.packs.typescript import (
-                analyze_bindings, analyze_exports, analyze_imports,
-            )
-            exports = analyze_exports(tree)
-        analyses[(pack.language_id, digest)] = (
-            analyze_bindings(tree),
-            analyze_imports(tree),
-            exports,
-        )
+        # Uniform binding/import/export analysis behind the pack contract
+        # (language-abstraction.md §2) — no ``lang`` branch on the cold path.
+        analyses[(pack.language_id, digest)] = pack.analyze(tree)
         try:
             st = os.stat(path_s)
         except OSError:

@@ -23,6 +23,7 @@ import tree_sitter_typescript
 from tree_sitter import Language, Node, Parser, Tree
 
 from glyphon.packs import (
+    Analysis,
     ExtractedImport,
     ExtractedRef,
     ExtractedSymbol,
@@ -196,6 +197,32 @@ class TypeScriptPack:
         visit(tree.root_node, (), ())
         return symbols, refs, imports
 
+    # --- resolution capabilities (language-abstraction.md §2) --------------
+    # Impl lives in glyphon.resolve_ts; imported lazily so this module (loaded
+    # during registry bootstrap) never imports resolve_ts at module scope.
+
+    def analyze(self, tree: Tree) -> Analysis:
+        from glyphon.resolve_ts import analyze_exports
+
+        return Analysis(analyze_bindings(tree), analyze_imports(tree), analyze_exports(tree))
+
+    def module_candidates(self, file: str, module: str) -> list[str]:
+        from glyphon.resolve_ts import ts_module_candidates
+
+        return ts_module_candidates(file, module)
+
+    def map_module(self, file: str, module: str, exists) -> str | None:
+        # Selection algorithm stays language-neutral in core (first-present,
+        # frozen m1.2); this is the polymorphic dispatch seam.
+        from glyphon.resolve_modules import _map_ts_module
+
+        return _map_ts_module(file, module, exists)
+
+    def target_ids(self, file: str, name: str, plain_ids, analysis_for, hop_mapper) -> list[int]:
+        from glyphon.resolve_ts import ts_target_ids
+
+        return ts_target_ids(file, name, plain_ids, analysis_for, hop_mapper)
+
 
 def _symbol_parts(node: Node):
     """(name_node, body_node, kind) for a declaration node, per m1.2.md §3."""
@@ -279,62 +306,9 @@ def analyze_imports(tree: Tree) -> list[tuple[int, int, ExtractedImport]]:
     return out
 
 
-@dataclass(frozen=True)
-class TSExports:
-    """Export visibility (m3.md §3.5): named import names; default-export
-    internal name (NOT named, ae74488); export-from re-export hops (fb814aa).
-    """
-
-    named: frozenset[str]
-    default_name: str | None
-    reexports: tuple[ExtractedImport, ...]
-
-
-def analyze_exports(tree: Tree) -> TSExports:
-    """Module-level export visibility (named set, default name, re-export hops)."""
-    named: set[str] = set()
-    default_name: str | None = None
-    reexports: list[ExtractedImport] = []
-    for node in tree.root_node.children:
-        if node.type != "export_statement":
-            continue
-        is_default = any(ch.type == "default" for ch in node.children)
-        decl = node.child_by_field_name("declaration")
-        if is_default:
-            if decl is not None:
-                nm = decl.child_by_field_name("name")
-                if nm is not None:
-                    default_name = _text(nm)
-            continue  # a default export adds NO named visibility (ae74488)
-        if decl is not None:
-            if decl.type in _LEX_DECLS:
-                for ch in decl.children:
-                    if ch.type == "variable_declarator":
-                        nm = ch.child_by_field_name("name")
-                        if nm is not None and nm.type == "identifier":
-                            named.add(_text(nm))
-            else:
-                nm = decl.child_by_field_name("name")
-                if nm is not None:
-                    named.add(_text(nm))
-        clause = next((ch for ch in node.children if ch.type == "export_clause"), None)
-        if clause is None:
-            continue
-        source = node.child_by_field_name("source")
-        module = _module_string(source) if source is not None else None
-        for spec in clause.children:
-            if spec.type != "export_specifier":
-                continue
-            nm = spec.child_by_field_name("name")
-            if nm is None:
-                continue
-            al = spec.child_by_field_name("alias")
-            original = _text(nm)
-            exported = _text(al) if al is not None else original
-            named.add(exported)
-            if module is not None:  # export-from: a re-export hop (fb814aa)
-                reexports.append(ExtractedImport(module, [exported], [original], None))
-    return TSExports(frozenset(named), default_name, tuple(reexports))
+# TSExports + analyze_exports live in glyphon.resolve_ts (the TS pack's
+# resolution impl module, language-abstraction.md §2); TypeScriptPack.analyze
+# imports them from there.
 
 
 # --- rule-0 binding analysis (m1.2.md §3, m1.md §3.5) ----------------------

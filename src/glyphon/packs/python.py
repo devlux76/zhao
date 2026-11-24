@@ -20,6 +20,7 @@ import tree_sitter_python
 from tree_sitter import Language, Node, Parser, Tree
 
 from glyphon.packs import (
+    Analysis,
     ExtractedImport,
     ExtractedRef,
     ExtractedSymbol,
@@ -27,6 +28,8 @@ from glyphon.packs import (
     canonical_target,
     remember_source,
 )
+from glyphon.packs.python_resolve import module_candidates as _py_module_candidates
+from glyphon.packs.python_resolve import reexport_ids
 
 _PARSER = Parser(Language(tree_sitter_python.language()))
 
@@ -122,6 +125,24 @@ class PythonPack:
 
         visit(tree.root_node, (), ())
         return symbols, refs, imports
+
+    # --- resolution capabilities (language-abstraction.md §2) --------------
+
+    def analyze(self, tree: Tree) -> Analysis:
+        return Analysis(analyze_bindings(tree), analyze_imports(tree), None)
+
+    def module_candidates(self, file: str, module: str) -> list[str]:
+        return _py_module_candidates(file, module)
+
+    def map_module(self, file: str, module: str, exists) -> str | None:
+        # Selection algorithm stays language-neutral in core (exactly-one +
+        # single-dot package guard); this is the polymorphic dispatch seam.
+        from glyphon.resolve_modules import _map_python_module
+
+        return _map_python_module(file, module, exists)
+
+    def target_ids(self, file: str, name: str, plain_ids, analysis_for, hop_mapper) -> list[int]:
+        return reexport_ids(file, name, plain_ids, analysis_for, hop_mapper)
 
 
 def _plain_imports(node: Node) -> list[ExtractedImport]:
