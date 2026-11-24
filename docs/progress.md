@@ -20,7 +20,16 @@ Performance numbers on the dev machine are characterization, not gates.
 | M2 write surface + MCP + dogfooding | **done** | 243 tests; dogfood 12/12 all gates; independent exit review APPROVE; merged to main |
 | M3 cross-file + full write engine | **done** | 381 tests; rename 0-missed-callers; resolution 100/100; HTTP parity (17 tools); dogfood 7/7; exit review approved; merged to main |
 | Post-M3 hardening + abstraction | **done** | scorer evasions + journal quarantine closed (issue #7); language-pack abstraction + Go validation done (411 tests, issue #4 closed); Zhao supports Python/TS/Go |
-| Zhao Observatory stress test | in progress | issue #8: 12-language system built THROUGH Zhao; spec + Phase 0 plan committed; bootstrap + v1 build next |
+| Zhao Observatory stress test | deferred | issue #8: spec placed (stresstest/SPEC.md); FINAL shakedown when product ready — operator has another model build a flawed codebase, then Zhao must understand/fix it without breaking |
+
+## Evening checkpoint (2026-11-24)
+
+Operator stood down for the evening (system updates + reboot pending). All
+work committed and pushed (main + m0); resumption note at
+~/.local/share/planner/HANDOFF.md. Next: Zhao rebrand, wave-1 language packs,
+a messy-code robustness pass, then M4/M5 — building toward the Observatory
+shakedown (understand and repair a complex, flawed, 12-language codebase
+without Zhao breaking). ~15% of monthly quota used to reach this point.
 | M4 semantic layer | pending | |
 | M5 distribution + hosted blade | pending | |
 | M6 TypeScript-port review meeting | pending (final) | |
