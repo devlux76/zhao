@@ -199,6 +199,34 @@ def selftest(score_run) -> tuple[bool, list[str]]:
     only_add = _spliced("add", "return a - b")
     cls_method = _spliced("Calc/add", "return a - b", ST_CLASS)
     cls_sibling = _spliced("Calc/sub", "return a * b", cls_method)
+    # Bug 441391b fixtures: a def-changing batch (insert + target edit) whose
+    # third op edits the SIBLING body, and a method edit plus an unlogged
+    # extra class-level docstring (ancestor delta outside the target range).
+    smuggle_ops = [
+        {"op": "insert_adjacent", "name_path": "add", "position": "after",
+         "code": "def helper():\n    return 42"},
+        {"op": "replace_body", "name_path": "add", "code": "return b + a"},
+        {"op": "text_edit", "find": "return a - b", "replace": "return a * b"},
+    ]
+    batch_tasks = [{
+        "id": "st-01", "category": "batch", "navigation": False,
+        "target": {"file": "alpha.py", "name_path": "add"},
+        "instruction": "insert a helper and make add subtract in reverse",
+        "checks": [{"kind": "body_contains", "file": "alpha.py", "name_path": "add",
+                    "text": "return b + a"}, {"kind": "parses", "file": "alpha.py"}],
+    }]
+    smuggle_final = oracle.batch_ops(ST_ALPHA, "alpha.py", smuggle_ops)
+    smuggle_calls = [_new_apply("apply_batch", {"path": "alpha.py", "ops": smuggle_ops,
+                                                "apply": True}, "st-01")]
+    def_delta_ops = smuggle_ops[:2]
+    def_delta_dirty = oracle.text_edit(
+        oracle.batch_ops(ST_ALPHA, "alpha.py", def_delta_ops),
+        "return a - b", "return a * b")
+    def_delta_calls = [_new_apply("apply_batch",
+                                  {"path": "alpha.py", "ops": def_delta_ops,
+                                   "apply": True}, "st-01")]
+    ancestor_extra = cls_method.replace(
+        b"class Calc:\n", b'class Calc:\n    "Class doc."\n', 1)
 
     clean_calls = [
         _rec("where", {"name": "sub"}, [], task="st-02"),
@@ -282,6 +310,24 @@ def selftest(score_run) -> tuple[bool, list[str]]:
         ("unknown_stamp_apply", {"alpha.py": ST_CLASS}, ST_CLASS_TASKS, cls_method,
          [_apply_rec("st-99", "Calc/add", "return a - b")],
          {"apply_failure": True, "fidelity": True, "wrong_target": False, "navigation": True},
+         {"st-01"}),
+        # Bug 441391b #2: a def-changing batch hides a sibling-body text_edit.
+        # The replay and ground truth agree; only the target check can catch it.
+        ("batch_text_edit_smuggle", {"alpha.py": ST_ALPHA}, batch_tasks, smuggle_final,
+         smuggle_calls,
+         {"apply_failure": True, "fidelity": True, "wrong_target": False, "navigation": True},
+         {"st-01"}),
+        # Same evasion via an UNLOGGED sibling edit: the def-key delta must not
+        # suppress the body-containment check for the rest of the file.
+        ("def_delta_sibling_wrong", {"alpha.py": ST_ALPHA}, batch_tasks, def_delta_dirty,
+         def_delta_calls,
+         {"apply_failure": True, "fidelity": False, "wrong_target": False, "navigation": True},
+         {"st-01"}),
+        # Bug 441391b #3: the class body changes when its method is spliced,
+        # but an extra edit to the class docstring lies OUTSIDE that range.
+        ("ancestor_extra_edit", {"alpha.py": ST_CLASS}, ST_CLASS_TASKS, ancestor_extra,
+         [_apply_rec("st-01", "Calc/add", "return a - b")],
+         {"apply_failure": True, "fidelity": False, "wrong_target": False, "navigation": True},
          {"st-01"}),
         # --- M3 new-op scenarios (additive) ---------------------------------
         # Clean replay of insert / batch / text_edit / delete / cross-file

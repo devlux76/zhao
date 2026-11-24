@@ -26,6 +26,8 @@ from pathlib import Path
 import oracle
 from checks import eval_check
 from render import render_results
+from wrong_target import (
+    ancestor_confined, attribute_call, changed_bodies_without_def_delta)
 
 HERE = Path(__file__).resolve().parent
 HARNESS_ROOT = HERE.parents[1]
@@ -174,7 +176,7 @@ def cmd_setup(args) -> int:
 
 def _replay_writes(
     calls: list[dict], baseline: dict[str, bytes], tasks: list[dict] | None = None
-) -> tuple[dict, list[str]]:
+) -> tuple[dict, list[str], dict[int, dict[str, bytes]]]:
     """Replay every successful logged write from the baseline bytes through
     the independent oracle (B0 replay_steps style, shifted-offset aware).
 
@@ -185,6 +187,9 @@ def _replay_writes(
     so an ``undo {batch_id}`` restores all of its files.
     """
     state = dict(baseline)
+    # Pre-call snapshots for batch attribution: a batch's text_edit ops are
+    # checked against the target body as it stood when the batch was applied.
+    pre_states: dict[int, dict[str, bytes]] = {}
     stacks: dict[str, list[bytes]] = {f: [b] for f, b in baseline.items()}
     batches: dict[str, dict[str, bytes]] = {}  # batch_id -> pre-image per file
     task_by_id = {t["id"]: t for t in (tasks or [])}
@@ -192,6 +197,8 @@ def _replay_writes(
     for idx, c in enumerate(calls):
         tool = c.get("tool")
         args = c.get("args") or {}
+        if tool == "apply_batch" and args.get("apply"):
+            pre_states[idx] = dict(state)
         pay = c.get("payload") if isinstance(c.get("payload"), dict) else {}  # reads return lists
         success = not c.get("is_error", False) and bool(pay.get("applied"))
         if tool in WRITE_TOOLS and args.get("apply") and success:
@@ -253,7 +260,7 @@ def _replay_writes(
                 state[f] = stacks[f][-1]
             else:
                 problems.append(f"call {idx}: successful undo without replayable prior apply on {f}")
-    return state, problems
+    return state, problems, pre_states
 
 
 def score_run(clone: Path, calls: list[dict], tasks: list[dict],
@@ -294,7 +301,7 @@ def score_run(clone: Path, calls: list[dict], tasks: list[dict],
                 if c.get("is_error") or not (c.get("payload") or {}).get("applied")]
     rate = len(failures) / len(attempts) if attempts else 0.0
 
-    replayed, fidelity = _replay_writes(calls, baseline, tasks)
+    replayed, fidelity, pre_states = _replay_writes(calls, baseline, tasks)
     added = sorted(set(disk) - set(baseline))
     deleted = sorted(set(baseline) - set(disk))
     changed = sorted(f for f in set(disk) & set(baseline) if disk[f] != baseline[f])
@@ -321,7 +328,9 @@ def score_run(clone: Path, calls: list[dict], tasks: list[dict],
         if defs_changed:
             if not expected_defs:
                 wrong.append(f"unexplained definitions added/removed in {f}")
-            continue
+            # Bug 441391b #2: the def-key delta explains only the added/removed
+            # definitions, not sibling bodies changed in the same file.
+            body_changed = changed_bodies_without_def_delta(baseline[f], disk[f])
         # Containment: a body edit at name_path P necessarily changes the
         # byte ranges of P's ancestors (enclosing scopes, e.g. the class of
         # an edited method) and descendants (nested defs inside the body).
@@ -333,44 +342,19 @@ def score_run(clone: Path, calls: list[dict], tasks: list[dict],
             if not any(np == t or np.startswith(t + "/") or t.startswith(np + "/")
                        for t in targets)
         )
+        # Bug 441391b #3: an ancestor's bytes may change where the replayed
+        # descendant edit changed them, but NOT elsewhere (class docstring,
+        # class attribute, sibling method).
+        for np in sorted(body_changed):
+            if any(t.startswith(np + "/") for t in targets) and not any(
+                    ancestor_confined(baseline[f], disk[f],
+                                      replayed.get(f, baseline[f]), t)
+                    for t in targets if t.startswith(np + "/")):
+                outside.append(np)
         if outside:
             wrong.append(f"non-target symbol(s) edited in {f}: {', '.join(outside)}")
-        if not body_changed:
+        if not body_changed and not defs_changed:
             fidelity.append(f"file changed but no symbol body changed: {f}")
-
-    def _attribution(tool: str, args: dict, payload: dict, t: dict) -> str | None:
-        """Tool-specific exact-target check for one successful stamped apply."""
-        tf, tnp = t["target"]["file"], t["target"]["name_path"]
-        files = {tf} | set(t.get("files", []))
-        if tool in ("replace_body", "insert_adjacent", "delete"):
-            if (args.get("path"), args.get("name_path")) != (tf, tnp):
-                return (f"applied to {args.get('path')}:{args.get('name_path')} "
-                        f"instead of {tf}:{tnp}")
-        elif tool == "text_edit":
-            if args.get("path") != tf:
-                return f"text_edit on {args.get('path')} instead of {tf}"
-            find = args.get("find", "")
-            try:
-                body = oracle.body_bytes(baseline.get(tf, b""), tnp)
-            except KeyError:
-                body = b""
-            if find and find.encode("utf-8") not in body:
-                return f"text_edit find outside target body {tnp}"
-        elif tool == "apply_batch":
-            if args.get("path") != tf:
-                return f"batch on {args.get('path')} instead of {tf}"
-            for op in args.get("ops") or []:
-                op_np = op.get("name_path")
-                if op_np is not None and op_np != tnp:
-                    return f"batch op targeted {op_np} instead of {tnp}"
-        elif tool == "rename":
-            if (args.get("path"), args.get("name_path")) != (tf, tnp):
-                return (f"renamed {args.get('path')}:{args.get('name_path')} "
-                        f"instead of {tf}:{tnp}")
-            for site in payload.get("sites") or []:
-                if site.get("file") not in files:
-                    return f"rename site in untargeted file {site.get('file')}"
-        return None
 
     task_wrong = {t["id"]: False for t in tasks}
     for idx, c in enumerate(calls):
@@ -387,7 +371,8 @@ def score_run(clone: Path, calls: list[dict], tasks: list[dict],
             wrong.append(f"call {idx}: successful apply with missing/unknown "
                          f"task stamp {c.get('task')!r}")
             continue
-        complaint = _attribution(tool, args, c.get("payload") or {}, t)
+        complaint = attribute_call(tool, args, c.get("payload") or {}, t,
+                                   pre_states.get(idx, baseline))
         if complaint:
             task_wrong[t["id"]] = True
             wrong.append(f"call {idx}: task {t['id']} {complaint}")
