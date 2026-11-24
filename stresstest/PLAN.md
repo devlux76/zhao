@@ -1,4 +1,9 @@
-# Zhao Observatory — Execution Plan (Phase 0)
+# Zhao Observatory — FUTURE Final Shakedown (NOT active work)
+
+> **Status: DEFERRED.** Per the operator, this is the final stress test /
+> shakedown to run **when the product is ready** — not a build to start now.
+> Only the spec placement was requested at this stage. The plan below is
+> forward-looking preparation for that eventual run.
 
 Spec: [SPEC.md](SPEC.md) (issue #8). This is a stress test of **Zhao** (the
 engine, currently glyphon-named in code; rebrand pending) — can it be used to
