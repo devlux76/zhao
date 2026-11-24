@@ -209,9 +209,26 @@ def selftest(score_run) -> tuple[bool, list[str]]:
         _rec("search", {"query": "su"}, [], task="st-02"),
         _apply_rec("st-02", "sub", "return a + b"),
     ]
+    # Regression: read tools return NON-EMPTY list payloads in real runs;
+    # the replay must not call .get on them (crashed the M3 exit re-run).
+    read_rich_calls = [
+        _rec("where", {"name": "sub"},
+             [{"file": "alpha.py", "name_path": "sub", "start_byte": 33, "end_byte": 64}],
+             task="st-02"),
+        _rec("replace_body", {"path": "alpha.py", "name_path": "add",
+                               "code": "return a - b", "apply": False},
+             {"ok": True, "diff": "@@", "bytes_changed": 1}, task="st-01"),
+        _apply_rec("st-01", "add", "return a - b"),
+        _rec("search", {"query": "su"},
+             [{"file": "alpha.py", "name_path": "sub", "score": 1.0}], task="st-02"),
+        _apply_rec("st-02", "sub", "return a + b"),
+    ]
     scenarios = [
         # name, files, tasks, final bytes, calls, expected gates, completed ids
         ("clean_pass", {"alpha.py": ST_ALPHA}, ST_TASKS, both, clean_calls,
+         {"apply_failure": True, "fidelity": True, "wrong_target": True, "navigation": True},
+         {"st-01", "st-02"}),
+        ("read_payload_list_clean", {"alpha.py": ST_ALPHA}, ST_TASKS, both, read_rich_calls,
          {"apply_failure": True, "fidelity": True, "wrong_target": True, "navigation": True},
          {"st-01", "st-02"}),
         ("apply_failure", {"alpha.py": ST_ALPHA}, ST_TASKS, both,

@@ -192,7 +192,7 @@ def _replay_writes(
     for idx, c in enumerate(calls):
         tool = c.get("tool")
         args = c.get("args") or {}
-        pay = c.get("payload") or {}
+        pay = c.get("payload") if isinstance(c.get("payload"), dict) else {}  # reads return lists
         success = not c.get("is_error", False) and bool(pay.get("applied"))
         if tool in WRITE_TOOLS and args.get("apply") and success:
             f = args.get("path")
