@@ -18,7 +18,8 @@ Performance numbers on the dev machine are characterization, not gates.
 | M0 thesis spike | done | B0 agent gate 20/20 (100%); `eval/b0/results.md` |
 | M1 read side | done | 175 tests; resolution 100%/100%; B4 green; B5 cold+queries pass, incremental documented deviation; `eval/b5/`, `eval/m1_resolution/` |
 | M2 write surface + MCP + dogfooding | **done** | 243 tests; dogfood 12/12 all gates; independent exit review APPROVE; merged to main |
-| M3 cross-file + full write engine | **done** | 381 tests; rename 0-missed-callers; resolution 100/100; HTTP parity (17 tools); dogfood 7/7; exit review approved (B2 wording reconciled); merged to main |
+| M3 cross-file + full write engine | **done** | 381 tests; rename 0-missed-callers; resolution 100/100; HTTP parity (17 tools); dogfood 7/7; exit review approved; merged to main |
+| Post-M3 hardening + abstraction | in progress | scorer evasions + journal quarantine closed (issue #7); language-pack abstraction done (403 tests); Go validation in flight; Zhao rebrand + M4 queued |
 | M4 semantic layer | pending | |
 | M5 distribution + hosted blade | pending | |
 | M6 TypeScript-port review meeting | pending (final) | |
