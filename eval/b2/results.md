@@ -11,7 +11,7 @@ The structural body is spliced with the independent dogfood oracle (same byte ru
 
 | task | target | lines | struct chars | diff chars | char ratio | struct tok | diff tok | addr ratio | equal bytes |
 | --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |
-| b2-01 | `src/glyphon/indexer.py:_has_pack_suffix` | 56-60 | 468 | 449 | 0.959 (95.9%) | 117 | 113 | 0.814 (81.4%) | yes |
+| b2-01 | `src/glyphon/indexer.py:_has_pack_suffix` | 61-65 | 468 | 449 | 0.959 (95.9%) | 117 | 113 | 0.814 (81.4%) | yes |
 | b2-02 | `src/glyphon/graph.py:symbol_id` | 167-169 | 380 | 492 | 1.295 (129.5%) | 95 | 123 | 0.909 (90.9%) | yes |
 | b2-03 | `src/glyphon/graph.py:ref_id` | 173-174 | 286 | 423 | 1.479 (147.9%) | 72 | 106 | 0.946 (94.6%) | yes |
 | b2-04 | `src/glyphon/graph.py:enclosing_for` | 150-163 | 728 | 440 | 0.604 (60.4%) | 182 | 110 | 0.864 (86.4%) | yes |
