@@ -304,7 +304,7 @@ def score_run(clone: Path, calls: list[dict], tasks: list[dict],
     wrong: list[str] = []
     for f in changed:
         if replayed.get(f, baseline[f]) != disk[f]:
-            fidelity.append(f"bytes outside logged splices differ: {f}")
+            fidelity.append(f"final bytes differ from logged-call replay: {f}")
         if f not in allowed:
             wrong.append(f"changed file has no task target: {f}")
             continue

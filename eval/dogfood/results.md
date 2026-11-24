@@ -1,5 +1,10 @@
 # M2.3 dogfood results
 
+> Note (M3 exit): this frozen log predates the 0104751 splice/oracle
+> blank-line convention. Re-scoring it with the current (stricter) oracle
+> reports fidelity deltas that are exactly the pre-fix trailing-whitespace
+> bytes — the historical PASS stands for the engine version that produced it.
+
 - clone: `/tmp/glyphon-dogfood-osgqgmrv/clone`
 - source repo: `/home/mirai/.local/share/opencode/worktree/236992/m0`
 - calls logged: 53

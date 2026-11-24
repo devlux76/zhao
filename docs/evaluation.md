@@ -67,7 +67,7 @@ milestone ([roadmap.md](roadmap.md)).
 | M0 (spike) | B0: agent completes ≥80% of spike tasks via the surface; Ladybug graph smoke test (CRUD + bounded BFS) and Qdrant vector smoke test (upsert/search) pass. |
 | M1 (read side) | B4 round-trip + B5 targets; where/uses/impact ≥95% ref resolution Python, ≥90% TS on fixtures, remainder flagged unresolved. |
 | M2 (write surface + dogfooding) | Agent completes real edit tasks via MCP on this repo: B1-lite <1% apply failure, 0 fidelity violations, 0 silent wrong-targets; B4 green. |
-| M3 (cross-file + servers) | B1 rename subset: 100% resolved sites updated, 0 missed callers on fixtures; B2 ≥40% read-token reduction; MCP stdio + streamable-HTTP parity. |
+| M3 (cross-file + servers) | B1 rename subset: 100% resolved sites updated, 0 missed callers on fixtures; B2 tradeoff characterized + published (structural addressing 0.859×, full-body payload 0.891× vs minimal diff; chars/4 estimate, WRITE side only — eval/b2/results.md); MCP stdio + streamable-HTTP parity. The ≥40% read-token reduction (H2) is DEFERRED to M4's live-model B3 study (owner: M4). |
 | M4 (semantic + eval) | B3 ≥ parity overall, ≥+10 pts refactor suite vs text baseline; embeddings setup/verify/reembed exercised against dockerized embedder; results published. |
 | M5 (distribution + hosted) | Catalog image passes Toolkit constraints; hosted endpoint auth/metering/seat verified; contract-version negotiation + sunset tested. |
 

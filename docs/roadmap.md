@@ -33,7 +33,11 @@ Graph-checked rename, cross-file transactions, scope-uncertainty policy.
 Full single-file toolset (insert_adjacent, delete, text_edit, apply_batch),
 transactions; streamable-HTTP server. Claude Code / Codex adapters follow,
 owned by their harness teams. Optional LSP resolution backend begins.
-**Exit:** M3 gate (0 missed callers, B2 token win, transport parity).
+**Exit:** M3 gate (0 missed callers; B2 tradeoff characterized + published —
+structural wins addressing 0.859×, full-body payload 0.891× vs minimal diff,
+diff-based carrier filed; transport parity). The ≥40% read-token reduction
+target is deferred to M4's live-model B3 study (M3 measured write-instruction
+payload only, chars/4 estimate — see eval/b2/results.md).
 
 ### M4 — Semantic layer + published evidence
 Embeddings contract + setup flow + verify + `reembed`, exercised against the

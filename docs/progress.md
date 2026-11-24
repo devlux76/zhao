@@ -101,6 +101,8 @@ Performance numbers on the dev machine are characterization, not gates.
 ## Known carryovers (filed as issues/bugs)
 
 - search() FTS token normalization (capitalized/digit names) — folded into M2.1.
-- Incremental resolution staleness on module-mapping shadowing — M2/M3.
-- TS default-export named-import false resolution; TS recall gaps — pack backlog.
-- Diff-based `replace_file` for incremental performance — M2/M3.
+- Incremental resolution staleness on module-mapping shadowing — CLOSED (c1dcd41, M3).
+- TS default-export named-import false resolution; TS recall gaps — CLOSED (ae74488/fb814aa, M3.5).
+- Diff-based `replace_file` for incremental performance — M4 (post-M3 holistic perf; closes the B2 full-body payload gap).
+- Scorer tightening (M3 exit review #2/#3): batch text_edit target-body check + ancestor-delta confinement — before the next dogfood wave.
+- Insert blank-line prefix (2b74ace, low); language-pack abstraction refactor (3f80bdc, before TIOBE wave-1); Zhao rebrand (535fe11, post-M3).
