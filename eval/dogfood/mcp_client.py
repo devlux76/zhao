@@ -3,8 +3,8 @@
     python eval/dogfood/mcp_client.py --clone PATH --log PATH \
         [--state DIR] [--task TASK_ID] <tool> '<json-args>'
 
-Spawns `python -m glyphon.mcp_server` (sys.executable) with
-GLYPHON_STATE_DIR=<state> (default: <clone>/../dogfood-state — OUTSIDE the
+Spawns `python -m zhao.mcp_server` (sys.executable) with
+ZHAO_STATE_DIR=<state> (default: <clone>/../dogfood-state — OUTSIDE the
 clone tree), initializes, activates the clone, calls ONE tool, appends ONE
 JSONL record {ts, tool, args, is_error, payload[, task]} to --log, prints
 the payload JSON to stdout.
@@ -69,8 +69,8 @@ def _payload(res) -> tuple[bool, dict]:
 async def _run(clone: Path, state: Path, tool: str, args: dict) -> tuple[bool, dict]:
     params = StdioServerParameters(
         command=sys.executable,
-        args=["-m", "glyphon.mcp_server"],
-        env={**os.environ, "GLYPHON_STATE_DIR": str(state)},
+        args=["-m", "zhao.mcp_server"],
+        env={**os.environ, "ZHAO_STATE_DIR": str(state)},
         cwd=str(clone),
     )
     async with stdio_client(params) as (read, write):
@@ -85,10 +85,10 @@ async def _run(clone: Path, state: Path, tool: str, args: dict) -> tuple[bool, d
 
 
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(description="One-shot Glyphon MCP client (dogfood)")
+    ap = argparse.ArgumentParser(description="One-shot Zhao MCP client (dogfood)")
     ap.add_argument("--clone", required=True, help="throwaway clone path (never the live worktree)")
     ap.add_argument("--log", required=True, help="JSONL call log (appended)")
-    ap.add_argument("--state", help="GLYPHON_STATE_DIR (default: <clone>/../dogfood-state)")
+    ap.add_argument("--state", help="ZHAO_STATE_DIR (default: <clone>/../dogfood-state)")
     ap.add_argument("--task", help="task id stamp for per-task scoring (e.g. df-03)")
     ap.add_argument("tool", help=f"one of: {', '.join(sorted(SURFACE))}")
     ap.add_argument("args_json", nargs="?", default="{}", help="tool arguments as JSON object")

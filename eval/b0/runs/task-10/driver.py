@@ -1,4 +1,4 @@
-"""Task 10 driver: replace tally's body via the Glyphon spike surface only.
+"""Task 10 driver: replace tally's body via the Zhao spike surface only.
 
 Preservation task: source.py uses TAB indentation; replace_body is called
 with indent="\t" so continuation lines are re-indented with tabs (I1).
@@ -7,9 +7,9 @@ with indent="\t" so continuation lines are re-indented with tabs (I1).
 import json
 from pathlib import Path
 
-from glyphon.spike.parser import AmbiguousTarget, find_function, parse
-from glyphon.spike.edit import replace_body
-from glyphon.spike.validate import validate
+from zhao.spike.parser import AmbiguousTarget, find_function, parse
+from zhao.spike.edit import replace_body
+from zhao.spike.validate import validate
 
 HERE = Path(__file__).resolve().parent
 SOURCE = HERE.parent.parent / "tasks" / "task-10" / "source.py"

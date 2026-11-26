@@ -1,14 +1,14 @@
 """MCP stdio server conformance — docs/specs/m2-tests.md §4 (m2.md §3.4,
 including the "Resolved shapes (M2.2 red phase)" block).
 
-Red-first: glyphon.mcp_server does not exist yet, so the subprocess
-``python -m glyphon.mcp_server`` exits immediately ("No module named ...")
+Red-first: zhao.mcp_server does not exist yet, so the subprocess
+``python -m zhao.mcp_server`` exits immediately ("No module named ...")
 and the SDK client connection fails (mcp.shared.exceptions.MCPError:
 "Connection closed", wrapped in an ExceptionGroup). Every test here drives
 the REAL server over stdio with the official mcp SDK client; none imports
-glyphon.mcp_server, so the module stays collectable while it is absent.
+zhao.mcp_server, so the module stays collectable while it is absent.
 
-Hermetic: each test spawns its own server subprocess with GLYPHON_STATE_DIR
+Hermetic: each test spawns its own server subprocess with ZHAO_STATE_DIR
 pointed at a fresh pytest tmp dir; the repo corpus is the M2 write-suite
 fixture (m2.conftest.WRITE_SOURCES) written under tmp_path. No network, no
 services, no writes outside tmp. The subprocess is ALWAYS reaped: the SDK's

@@ -20,11 +20,11 @@ never mutated). Frozen suites are untouched; this file only ADDS cases.
 import subprocess
 from pathlib import Path
 
-from glyphon.graph import init_schema, open_graph
-from glyphon.indexer import _index_per_file, _walk_stats, index_repo
+from zhao.graph import init_schema, open_graph
+from zhao.indexer import _index_per_file, _walk_stats, index_repo
 
 # --- synthetic fixture: multiline attribute chain + parenthesized import ----
-# app.py mirrors src/glyphon/journal.py's undo_last shape (object call spanning
+# app.py mirrors src/zhao/journal.py's undo_last shape (object call spanning
 # lines, .fetchone() on a later line); chain.ts is the TypeScript analogue
 # (member_expression across lines). The parenthesized from-import exercises
 # rule 2 through a multiline import statement.

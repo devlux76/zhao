@@ -1,6 +1,6 @@
 """write.py preview contract — docs/specs/m2-tests.md §1 (m2.md §3.1).
 
-Red-first: glyphon.write does not exist yet; this module fails collection
+Red-first: zhao.write does not exist yet; this module fails collection
 with ImportError until M2.1 lands. Ground truth comes from the fixture
 bytes + the independent m1 live-tree oracle, never from the implementation.
 
@@ -16,7 +16,7 @@ Shape assumptions (flagged in the tester report):
 
 import hashlib
 
-from glyphon.write import SpliceResult, file_revision, preview_replace_body
+from zhao.write import SpliceResult, file_revision, preview_replace_body
 from m1.conftest import DUPE_BYTES, live_definitions
 from m2.conftest import ARITH_BYTES
 

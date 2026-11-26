@@ -4,7 +4,7 @@ setup: git-clone the repo into a fresh tmp run dir (NEVER mutates the source
 repo), apply any seeded defects to the CLONE, snapshot baseline bytes.
 score: deterministic scoring of the agent's JSONL call log against the
 clone's final bytes, via the INDEPENDENT tree-sitter oracle (oracle.py —
-no glyphon imports; B0 runner style). Gates: <1% apply failure, 0 fidelity
+no zhao imports; B0 runner style). Gates: <1% apply failure, 0 fidelity
 violations, 0 wrong-targets, navigation used on every completed
 navigation-gated task. Writes results.md.
 selftest: synthetic fixture repos + call logs exercising every verdict.
@@ -110,13 +110,13 @@ def _prewarm(clone: Path, state_dir: Path) -> None:
     reindex THROUGH MCP; all agent writes stay on the MCP surface. This is
     setup plumbing only — scoring never imports the engine. Disable with
     --no-warm to reproduce the raw defect."""
-    from glyphon import bulk
-    from glyphon.indexer import index_repo
-    from glyphon.read import activate_repo
+    from zhao import bulk
+    from zhao.indexer import index_repo
+    from zhao.read import activate_repo
 
     repo = activate_repo(clone, state_dir=state_dir)
     try:
-        bulk.bulk_index(repo.graph, clone, ["src/glyphon/state.py"])
+        bulk.bulk_index(repo.graph, clone, ["src/zhao/state.py"])
         index_repo(clone, repo.graph)
     finally:
         repo.graph.conn.close()
@@ -129,7 +129,7 @@ def cmd_setup(args) -> int:
         raise GuardError(f"--repo is not a git checkout: {repo}")
     runs_dir = Path(args.runs_dir).resolve() if args.runs_dir else Path(tempfile.gettempdir())
     runs_dir.mkdir(parents=True, exist_ok=True)
-    run_dir = Path(tempfile.mkdtemp(prefix="glyphon-dogfood-", dir=runs_dir))
+    run_dir = Path(tempfile.mkdtemp(prefix="zhao-dogfood-", dir=runs_dir))
     clone = run_dir / "clone"
     if clone == repo or clone.is_relative_to(repo):
         raise GuardError("clone destination must differ from the source repo")

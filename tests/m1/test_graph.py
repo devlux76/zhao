@@ -6,7 +6,7 @@ remove_file, resolution edges. All stores under tmp_path (hermetic).
 
 import hashlib
 
-from glyphon.graph import (
+from zhao.graph import (
     init_schema,
     open_graph,
     remove_file,
@@ -14,7 +14,7 @@ from glyphon.graph import (
     resolve_ref,
     set_resolved,
 )
-from glyphon.packs import get_pack
+from zhao.packs import get_pack
 from m1.conftest import rows
 
 

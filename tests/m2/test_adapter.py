@@ -24,7 +24,7 @@ def _command_text(entry) -> str:
     return str(cmd)
 
 
-def test_snippet_valid_json_with_mcp_local_glyphon_entry():
+def test_snippet_valid_json_with_mcp_local_zhao_entry():
     path = ADAPTERS / "opencode.json.snippet"
     data = json.loads(path.read_text())  # FileNotFoundError until adapter lands
     assert isinstance(data, dict) and "mcp" in data
@@ -39,10 +39,10 @@ def test_snippet_valid_json_with_mcp_local_glyphon_entry():
     found = any(
         isinstance(entry, dict)
         and entry.get("type") == "local"
-        and "glyphon-mcp" in _command_text(entry)
+        and "zhao-mcp" in _command_text(entry)
         for entry in entries
     )
-    assert found, "no mcp local command entry invoking glyphon-mcp"
+    assert found, "no mcp local command entry invoking zhao-mcp"
 
 
 def test_guidance_covers_loop_refusals_preview_first_undo():

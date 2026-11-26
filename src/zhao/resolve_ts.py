@@ -20,8 +20,8 @@ from dataclasses import dataclass
 
 from tree_sitter import Tree
 
-from glyphon.packs import ExtractedImport
-from glyphon.packs.typescript import _LEX_DECLS, _module_string, _text
+from zhao.packs import ExtractedImport
+from zhao.packs.typescript import _LEX_DECLS, _module_string, _text
 
 
 @dataclass(frozen=True)

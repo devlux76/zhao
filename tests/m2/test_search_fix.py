@@ -16,8 +16,8 @@ parseURL; 'help' only helper.
 
 import pytest
 
-from glyphon.indexer import index_repo
-from glyphon.read import activate_repo, search
+from zhao.indexer import index_repo
+from zhao.read import activate_repo, search
 
 SEARCH_SOURCES = {
     "svc.py": b"class Service:\n    pass\n",

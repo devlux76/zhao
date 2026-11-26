@@ -5,91 +5,91 @@
       "id": "m3-01",
       "category": "insert-after",
       "navigation": false,
-      "target": {"file": "src/glyphon/graph.py", "name_path": "ref_id"},
-      "instruction": "In src/glyphon/graph.py, insert a new private helper immediately AFTER the `ref_id` function (same module, top level). Name it `_ref_key` and give it the signature `_ref_key(r: ExtractedRef) -> tuple[str, int]` returning `(r.target_name, r.start_byte)`. Keep `ref_id` itself unchanged. Use insert_adjacent with position 'after', not a body replacement.",
+      "target": {"file": "src/zhao/graph.py", "name_path": "ref_id"},
+      "instruction": "In src/zhao/graph.py, insert a new private helper immediately AFTER the `ref_id` function (same module, top level). Name it `_ref_key` and give it the signature `_ref_key(r: ExtractedRef) -> tuple[str, int]` returning `(r.target_name, r.start_byte)`. Keep `ref_id` itself unchanged. Use insert_adjacent with position 'after', not a body replacement.",
       "checks": [
-        {"kind": "file_contains", "file": "src/glyphon/graph.py", "text": "def _ref_key(r: ExtractedRef) -> tuple[str, int]:"},
-        {"kind": "file_contains", "file": "src/glyphon/graph.py", "text": "return r.target_name, r.start_byte"},
-        {"kind": "body_contains", "file": "src/glyphon/graph.py", "name_path": "ref_id", "text": "r.target_name"},
-        {"kind": "parses", "file": "src/glyphon/graph.py"}
+        {"kind": "file_contains", "file": "src/zhao/graph.py", "text": "def _ref_key(r: ExtractedRef) -> tuple[str, int]:"},
+        {"kind": "file_contains", "file": "src/zhao/graph.py", "text": "return r.target_name, r.start_byte"},
+        {"kind": "body_contains", "file": "src/zhao/graph.py", "name_path": "ref_id", "text": "r.target_name"},
+        {"kind": "parses", "file": "src/zhao/graph.py"}
       ]
     },
     {
       "id": "m3-02",
       "category": "delete-unreferenced-definition",
       "navigation": false,
-      "target": {"file": "src/glyphon/mcp_server.py", "name_path": "inspect"},
-      "instruction": "In src/glyphon/mcp_server.py, DELETE the whole top-level tool function `inspect` (plus its decorator lines). It has no identifier callers: the only other 'inspect' occurrences are tool-name strings in registration metadata. Do not touch any other file. Use the delete tool after checking callers.",
+      "target": {"file": "src/zhao/mcp_server.py", "name_path": "inspect"},
+      "instruction": "In src/zhao/mcp_server.py, DELETE the whole top-level tool function `inspect` (plus its decorator lines). It has no identifier callers: the only other 'inspect' occurrences are tool-name strings in registration metadata. Do not touch any other file. Use the delete tool after checking callers.",
       "checks": [
-        {"kind": "def_absent", "file": "src/glyphon/mcp_server.py", "name_path": "inspect"},
-        {"kind": "file_not_contains", "file": "src/glyphon/mcp_server.py", "text": "def inspect("},
-        {"kind": "parses", "file": "src/glyphon/mcp_server.py"}
+        {"kind": "def_absent", "file": "src/zhao/mcp_server.py", "name_path": "inspect"},
+        {"kind": "file_not_contains", "file": "src/zhao/mcp_server.py", "text": "def inspect("},
+        {"kind": "parses", "file": "src/zhao/mcp_server.py"}
       ]
     },
     {
       "id": "m3-03",
       "category": "text-edit",
       "navigation": true,
-      "target": {"file": "src/glyphon/indexer.py", "name_path": "_has_pack_suffix"},
+      "target": {"file": "src/zhao/indexer.py", "name_path": "_has_pack_suffix"},
       "instruction": "Somewhere in the indexing layer there is a helper that decides whether a repo-relative path has a language-pack suffix WITHOUT constructing a Path; it receives `rel` and `exts`. Locate it and change ONLY its lowercasing call from `.lower()` to the locale-independent `.casefold()`, leaving the rest of the function byte-identical. Use text_edit with a unique literal.",
       "checks": [
-        {"kind": "body_contains", "file": "src/glyphon/indexer.py", "name_path": "_has_pack_suffix", "text": "casefold()"},
-        {"kind": "body_contains", "file": "src/glyphon/indexer.py", "name_path": "_has_pack_suffix", "text": "rfind"},
-        {"kind": "body_not_contains", "file": "src/glyphon/indexer.py", "name_path": "_has_pack_suffix", "text": ".lower()"},
-        {"kind": "parses", "file": "src/glyphon/indexer.py"}
+        {"kind": "body_contains", "file": "src/zhao/indexer.py", "name_path": "_has_pack_suffix", "text": "casefold()"},
+        {"kind": "body_contains", "file": "src/zhao/indexer.py", "name_path": "_has_pack_suffix", "text": "rfind"},
+        {"kind": "body_not_contains", "file": "src/zhao/indexer.py", "name_path": "_has_pack_suffix", "text": ".lower()"},
+        {"kind": "parses", "file": "src/zhao/indexer.py"}
       ]
     },
     {
       "id": "m3-04",
       "category": "apply-batch",
       "navigation": false,
-      "target": {"file": "src/glyphon/graph.py", "name_path": "symbol_id"},
-      "instruction": "In src/glyphon/graph.py, make TWO edits to `symbol_id` in ONE apply_batch call: (1) replace its body so the digest slice is explicit `digest[0:8]` instead of `digest[:8]`; (2) then, in the same batch, change the resulting `int.from_bytes(digest[0:8])` to `int.from_bytes(digest[0:8], \"big\")`. Behavior is unchanged. The batch must be atomic and both ops must resolve against the evolving bytes.",
+      "target": {"file": "src/zhao/graph.py", "name_path": "symbol_id"},
+      "instruction": "In src/zhao/graph.py, make TWO edits to `symbol_id` in ONE apply_batch call: (1) replace its body so the digest slice is explicit `digest[0:8]` instead of `digest[:8]`; (2) then, in the same batch, change the resulting `int.from_bytes(digest[0:8])` to `int.from_bytes(digest[0:8], \"big\")`. Behavior is unchanged. The batch must be atomic and both ops must resolve against the evolving bytes.",
       "checks": [
-        {"kind": "body_contains", "file": "src/glyphon/graph.py", "name_path": "symbol_id", "text": "digest[0:8], \"big\""},
-        {"kind": "body_not_contains", "file": "src/glyphon/graph.py", "name_path": "symbol_id", "text": "digest[:8]"},
-        {"kind": "parses", "file": "src/glyphon/graph.py"}
+        {"kind": "body_contains", "file": "src/zhao/graph.py", "name_path": "symbol_id", "text": "digest[0:8], \"big\""},
+        {"kind": "body_not_contains", "file": "src/zhao/graph.py", "name_path": "symbol_id", "text": "digest[:8]"},
+        {"kind": "parses", "file": "src/zhao/graph.py"}
       ]
     },
     {
       "id": "m3-05",
       "category": "cross-file-rename",
       "navigation": true,
-      "target": {"file": "src/glyphon/packs/__init__.py", "name_path": "supported_extensions"},
-      "files": ["src/glyphon/indexer.py"],
+      "target": {"file": "src/zhao/packs/__init__.py", "name_path": "supported_extensions"},
+      "files": ["src/zhao/indexer.py"],
       "instruction": "Rename the language-pack registry helper `supported_extensions` to `all_extensions` across the whole repo. It is defined in the packs registry and imported/called by the indexing layer; update the definition, the import binding and every call site. Preview the rename first, confirm there are no uncertain or out-of-scope sites, then apply it. Only those two files may change. Do not change the function's body.",
       "checks": [
-        {"kind": "file_contains", "file": "src/glyphon/packs/__init__.py", "text": "def all_extensions() -> frozenset[str]:"},
-        {"kind": "file_not_contains", "file": "src/glyphon/packs/__init__.py", "text": "supported_extensions"},
-        {"kind": "file_contains", "file": "src/glyphon/indexer.py", "text": "all_extensions"},
-        {"kind": "file_not_contains", "file": "src/glyphon/indexer.py", "text": "supported_extensions"},
-        {"kind": "parses", "file": "src/glyphon/packs/__init__.py"},
-        {"kind": "parses", "file": "src/glyphon/indexer.py"}
+        {"kind": "file_contains", "file": "src/zhao/packs/__init__.py", "text": "def all_extensions() -> frozenset[str]:"},
+        {"kind": "file_not_contains", "file": "src/zhao/packs/__init__.py", "text": "supported_extensions"},
+        {"kind": "file_contains", "file": "src/zhao/indexer.py", "text": "all_extensions"},
+        {"kind": "file_not_contains", "file": "src/zhao/indexer.py", "text": "supported_extensions"},
+        {"kind": "parses", "file": "src/zhao/packs/__init__.py"},
+        {"kind": "parses", "file": "src/zhao/indexer.py"}
       ]
     },
     {
       "id": "m3-06",
       "category": "strict-refusal-preview-only",
       "navigation": false,
-      "target": {"file": "src/glyphon/state.py", "name_path": "default_state_dir"},
+      "target": {"file": "src/zhao/state.py", "name_path": "default_state_dir"},
       "instruction": "Preview a global rename of `default_state_dir` to `state_root` and STOP. The module docstring of the MCP server mentions this name in prose as a documentation example; the strict rename engine must classify that occurrence as uncertain and refuse the whole operation (error `scope_uncertain`) instead of guessing. Do not call apply and do not edit any file. Report the refusal code.",
       "checks": [
-        {"kind": "bytes_unchanged", "file": "src/glyphon/state.py"},
-        {"kind": "file_contains", "file": "src/glyphon/mcp_server.py", "text": "``default_state_dir()``"},
-        {"kind": "file_contains", "file": "src/glyphon/mcp_server.py", "text": "from glyphon.state import default_state_dir"}
+        {"kind": "bytes_unchanged", "file": "src/zhao/state.py"},
+        {"kind": "file_contains", "file": "src/zhao/mcp_server.py", "text": "``default_state_dir()``"},
+        {"kind": "file_contains", "file": "src/zhao/mcp_server.py", "text": "from zhao.state import default_state_dir"}
       ]
     },
     {
       "id": "m3-07",
       "category": "insert-before",
       "navigation": false,
-      "target": {"file": "src/glyphon/packs/__init__.py", "name_path": "pack_for_path"},
-      "instruction": "In src/glyphon/packs/__init__.py, insert a new private helper immediately BEFORE `pack_for_path` (top level). Name it `_suffix_of` with signature `_suffix_of(path: str) -> str` returning `Path(path).suffix.lower()`. Leave `pack_for_path` and every other definition unchanged. Use insert_adjacent with position 'before'.",
+      "target": {"file": "src/zhao/packs/__init__.py", "name_path": "pack_for_path"},
+      "instruction": "In src/zhao/packs/__init__.py, insert a new private helper immediately BEFORE `pack_for_path` (top level). Name it `_suffix_of` with signature `_suffix_of(path: str) -> str` returning `Path(path).suffix.lower()`. Leave `pack_for_path` and every other definition unchanged. Use insert_adjacent with position 'before'.",
       "checks": [
-        {"kind": "file_contains", "file": "src/glyphon/packs/__init__.py", "text": "def _suffix_of(path: str) -> str:"},
-        {"kind": "file_contains", "file": "src/glyphon/packs/__init__.py", "text": "return Path(path).suffix.lower()"},
-        {"kind": "body_contains", "file": "src/glyphon/packs/__init__.py", "name_path": "pack_for_path", "text": "_REGISTRY.values()"},
-        {"kind": "parses", "file": "src/glyphon/packs/__init__.py"}
+        {"kind": "file_contains", "file": "src/zhao/packs/__init__.py", "text": "def _suffix_of(path: str) -> str:"},
+        {"kind": "file_contains", "file": "src/zhao/packs/__init__.py", "text": "return Path(path).suffix.lower()"},
+        {"kind": "body_contains", "file": "src/zhao/packs/__init__.py", "name_path": "pack_for_path", "text": "_REGISTRY.values()"},
+        {"kind": "parses", "file": "src/zhao/packs/__init__.py"}
       ]
     }
   ]

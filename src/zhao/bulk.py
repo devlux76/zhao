@@ -27,8 +27,8 @@ import tempfile
 import time
 from pathlib import Path
 
-from glyphon import graph, resolve
-from glyphon.packs import ExtractedRef, pack_for_path, parse_source
+from zhao import graph, resolve
+from zhao.packs import ExtractedRef, pack_for_path, parse_source
 
 
 def _extract_all(repo: Path, rels: list[str]):
@@ -142,7 +142,7 @@ def _stage(files, resolver: resolve.MapResolver):
 def _copy_load(g: graph.Graph, rows: dict) -> None:
     """COPY FROM CSV — the proven ladybug 0.22.3 bulk statements."""
     conn = g.conn
-    with tempfile.TemporaryDirectory(prefix="glyphon-bulk-") as td:
+    with tempfile.TemporaryDirectory(prefix="zhao-bulk-") as td:
         csv_dir = Path(td)
 
         def write_csv(name, header, data):

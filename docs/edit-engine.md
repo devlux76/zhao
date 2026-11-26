@@ -1,4 +1,4 @@
-# Glyphon — Edit Engine
+# Zhao — Edit Engine
 
 Status: draft v0.2 · Addressing, splicing, transactions, validation. Implements
 invariants I1–I5 ([design.md](design.md)).

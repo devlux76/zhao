@@ -27,7 +27,7 @@ from types import SimpleNamespace
 import pytest
 from mcp import StdioServerParameters
 
-from glyphon.journal import open_journal, open_repo_journal, record
+from zhao.journal import open_journal, open_repo_journal, record
 from m2.mcp_util import call, connected, ok, run
 
 # Identical POST-image reached from DIFFERENT pre-images in the two repos.
@@ -49,8 +49,8 @@ def _mkrepo(root: Path, source: bytes) -> Path:
 def _params(root: Path, state: Path) -> StdioServerParameters:
     return StdioServerParameters(
         command=sys.executable,
-        args=["-m", "glyphon.mcp_server"],
-        env={"GLYPHON_STATE_DIR": str(state)},
+        args=["-m", "zhao.mcp_server"],
+        env={"ZHAO_STATE_DIR": str(state)},
         cwd=str(root.parent),
     )
 

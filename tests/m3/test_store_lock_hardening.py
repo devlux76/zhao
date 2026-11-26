@@ -28,7 +28,7 @@ from types import SimpleNamespace
 import pytest
 from mcp import StdioServerParameters
 
-from glyphon.state import repo_store_dir
+from zhao.state import repo_store_dir
 from m2.mcp_util import connected, ok, run
 
 SAMPLE = b"def ping():\n    return 1\n"
@@ -65,8 +65,8 @@ def lock_env(tmp_path):
     sig = {n: tmp_path / n for n in ("ready", "release", "done")}
     params = StdioServerParameters(
         command=sys.executable,
-        args=["-m", "glyphon.mcp_server"],
-        env={"GLYPHON_STATE_DIR": str(state)},
+        args=["-m", "zhao.mcp_server"],
+        env={"ZHAO_STATE_DIR": str(state)},
         cwd=str(tmp_path),
     )
     # Pure computation — never opens a Ladybug handle in this process.

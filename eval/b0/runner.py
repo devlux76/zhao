@@ -45,9 +45,9 @@ import json
 import sys
 from pathlib import Path
 
-from glyphon.spike.edit import replace_body
-from glyphon.spike.parser import AmbiguousTarget, find_function, parse
-from glyphon.spike.validate import validate
+from zhao.spike.edit import replace_body
+from zhao.spike.parser import AmbiguousTarget, find_function, parse
+from zhao.spike.validate import validate
 
 TASKS_DIR = Path(__file__).resolve().parent / "tasks"
 SURFACE = {"parse", "find_function", "replace_body", "validate"}

@@ -2,7 +2,7 @@
 
 Split out of test_mcp_server.py for the repository's <=500-line rule; the
 test bodies are unchanged. Drives the REAL server over stdio with the
-official mcp SDK client (2.x); no glyphon.mcp_server import, so the suite
+official mcp SDK client (2.x); no zhao.mcp_server import, so the suite
 stays collectable while the server module is absent (red-first).
 """
 

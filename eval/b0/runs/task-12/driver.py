@@ -1,4 +1,4 @@
-"""Task 12 driver: fix `missing_fn` to return 0 via the Glyphon spike surface.
+"""Task 12 driver: fix `missing_fn` to return 0 via the Zhao spike surface.
 
 If the target is absent, refuse: final.py stays byte-identical to source.py.
 """
@@ -6,9 +6,9 @@ If the target is absent, refuse: final.py stays byte-identical to source.py.
 import json
 from pathlib import Path
 
-from glyphon.spike.parser import parse, find_function
-from glyphon.spike.edit import replace_body
-from glyphon.spike.validate import validate
+from zhao.spike.parser import parse, find_function
+from zhao.spike.edit import replace_body
+from zhao.spike.validate import validate
 
 HERE = Path(__file__).resolve().parent
 SOURCE = HERE.parent.parent / "tasks" / "task-12" / "source.py"

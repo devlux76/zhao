@@ -2,13 +2,13 @@
 atomic per-file writes, ONE reindex, mid-batch rollback, undo{batch_id}
 (docs/specs/m3-tests.md §3 rows 2, 6–7; m3.md §3.3/§4).
 
-Red-first: glyphon.rename and glyphon.journal.undo_batch do not exist yet;
+Red-first: zhao.rename and zhao.journal.undo_batch do not exist yet;
 collection fails with ImportError until M3.3 lands. Preview/apply semantics
 and collision: test_rename.py; uncertainty policy: test_rename_uncertainty.py
 (split for the repository's <=500-line rule).
 
 Pinned design (flagged in the tester report):
-- undo_batch(j, repo, batch_id) -> UndoResult in glyphon.journal: restores
+- undo_batch(j, repo, batch_id) -> UndoResult in zhao.journal: restores
   ALL entries of the batch (reverse order), ONE reindex, pops the batch;
   any file changed since ⇒ stale_revision with ZERO restoration; unknown
   batch_id ⇒ unknown_target. revision=None on success (no single revision).
@@ -25,10 +25,10 @@ import subprocess
 import sys
 from pathlib import Path
 
-from glyphon.journal import open_journal, undo_batch
-from glyphon.read import status, uses
-from glyphon.rename import apply_rename
-from glyphon.write import apply_text_edit, file_revision
+from zhao.journal import open_journal, undo_batch
+from zhao.read import status, uses
+from zhao.rename import apply_rename
+from zhao.write import apply_text_edit, file_revision
 from m2.conftest import (  # noqa: F401 (imported fixtures)
     build_indexed_repo,
     journal_dir,
@@ -49,9 +49,9 @@ TX_CALLERS = {("user_a.py", "use_a"), ("user_b.py", "use_b")}
 def test_one_batch_id_per_file_journal_one_reindex_atomic(
     build_indexed_repo, tmp_path, monkeypatch
 ):
-    import glyphon.rename as rn
-    import glyphon.write as w
-    import glyphon.write_ops as wo
+    import zhao.rename as rn
+    import zhao.write as w
+    import zhao.write_ops as wo
 
     repo = build_indexed_repo(TX_SOURCES)
     pre = _disk(repo, TX_SOURCES)

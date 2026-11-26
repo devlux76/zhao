@@ -4,7 +4,7 @@ Ported in STYLE from eval/b0/runner.py (top_level_bodies / i1_holds /
 replay), generalized to slash-delimited name_paths ("Class/method",
 "outer/inner") and extended with the production splice semantics
 (write.py:_splice is itself a port of the frozen spike). This module
-imports NO glyphon code: ground truth must not come from the engine
+imports NO zhao code: ground truth must not come from the engine
 under test (m2-tests.md §6, M2.3 brief).
 
 Only Python files are scored (all dogfood tasks target .py files).
@@ -169,8 +169,8 @@ def changed_bodies(before: bytes, after: bytes) -> tuple[set[str], bool]:
 # ---------------------------------------------------------------------------
 # M3 new-op replay helpers (dogfood re-run, m3-tests.md §7 / m3.md §3.2–3.3).
 #
-# These mirror the ENGINE semantics in src/glyphon/write_ops.py and
-# src/glyphon/rename.py byte-for-byte, but stay independent of glyphon code.
+# These mirror the ENGINE semantics in src/zhao/write_ops.py and
+# src/zhao/rename.py byte-for-byte, but stay independent of zhao code.
 # They are strictly ADDITIVE: every M2 helper above is left byte-identical so
 # the frozen M2 selftest and historical results remain reproducible.
 # ---------------------------------------------------------------------------

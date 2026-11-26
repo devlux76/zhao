@@ -352,7 +352,7 @@ def selftest(score_run) -> tuple[bool, list[str]]:
          {"apply_failure": True, "fidelity": True, "wrong_target": False, "navigation": True},
          {"m3-i", "m3-b", "m3-t", "m3-d", "m3-r"}),
     ]
-    with tempfile.TemporaryDirectory(prefix="glyphon-dogfood-selftest-") as td:
+    with tempfile.TemporaryDirectory(prefix="zhao-dogfood-selftest-") as td:
         for name, files, tasks, final, calls, gates, completed in scenarios:
             root = Path(td) / name
             try:

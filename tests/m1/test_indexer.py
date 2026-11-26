@@ -10,9 +10,9 @@ import keyword
 from hypothesis import HealthCheck, given, settings
 from hypothesis import strategies as st
 
-from glyphon.graph import init_schema, open_graph
-from glyphon.indexer import IndexReport, index_repo, stale_files, walk_repo
-from glyphon.packs import get_pack
+from zhao.graph import init_schema, open_graph
+from zhao.indexer import IndexReport, index_repo, stale_files, walk_repo
+from zhao.packs import get_pack
 from m1.conftest import live_definitions, rows
 
 RESERVED = set(keyword.kwlist) | {"match", "case", "type"}

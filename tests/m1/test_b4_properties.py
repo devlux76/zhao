@@ -24,8 +24,8 @@ import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
-from glyphon.packs import get_pack
-from glyphon.read import Repo, inspect_symbol
+from zhao.packs import get_pack
+from zhao.read import Repo, inspect_symbol
 from m1.b4_helpers import (
     _B4_SETTINGS,
     _assert_ranges_match,

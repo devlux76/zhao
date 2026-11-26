@@ -12,8 +12,8 @@ from platformdirs import user_state_dir
 
 
 def default_state_dir() -> Path:
-    """platformdirs user state dir for "glyphon"; created on demand."""
-    p = Path(user_state_dir("glyphon"))
+    """platformdirs user state dir for "zhao"; created on demand."""
+    p = Path(user_state_dir("zhao"))
     p.mkdir(parents=True, exist_ok=True)
     return p
 

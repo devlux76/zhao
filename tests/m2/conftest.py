@@ -4,7 +4,7 @@ Hermetic: fixture repos and stores live under pytest's tmp_path only; no
 network, no services. Reuses the M1 canonical proj builders (m1.conftest)
 and its independent live-tree oracle for splice ground truth.
 
-This module imports NO glyphon.write / glyphon.journal code: those modules
+This module imports NO zhao.write / zhao.journal code: those modules
 do not exist yet (red-first), and a conftest import error would take the
 whole m2 package down with them. The write/journal test modules import
 them at top level and fail collection until M2.1 lands; the search-fix
@@ -20,9 +20,9 @@ from types import SimpleNamespace
 import pytest
 from mcp import StdioServerParameters
 
-from glyphon.indexer import index_repo
-from glyphon.read import activate_repo
-from glyphon.state import repo_store_dir
+from zhao.indexer import index_repo
+from zhao.read import activate_repo
+from zhao.state import repo_store_dir
 
 # Reuse the M1 builders + the state_dir fixture (imported fixtures are
 # discovered by pytest exactly like locally defined ones; m1 tests already
@@ -164,8 +164,8 @@ def mcp_env(tmp_path):
     state = tmp_path / "state"
     params = StdioServerParameters(
         command=sys.executable,
-        args=["-m", "glyphon.mcp_server"],
-        env={"GLYPHON_STATE_DIR": str(state)},
+        args=["-m", "zhao.mcp_server"],
+        env={"ZHAO_STATE_DIR": str(state)},
         cwd=str(tmp_path),
     )
     return SimpleNamespace(root=root, root2=root2, state=state, params=params)

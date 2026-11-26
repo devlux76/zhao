@@ -3,9 +3,9 @@ error taxonomy, undo, reindex / re-activation).
 
 Split from test_mcp_server.py for the repository's <=500-line rule; test
 bodies unchanged. Shared helpers live in m2.mcp_util; the mcp_env fixture
-in m2.conftest. Red-first: glyphon.mcp_server is absent, so the subprocess
+in m2.conftest. Red-first: zhao.mcp_server is absent, so the subprocess
 exits immediately and the SDK client connection fails — a clean,
-timeout-bounded failure, never a hang. Hermetic: GLYPHON_STATE_DIR points
+timeout-bounded failure, never a hang. Hermetic: ZHAO_STATE_DIR points
 at a fresh pytest tmp dir per test; the subprocess is always reaped.
 """
 
@@ -84,7 +84,7 @@ def test_replace_preview_is_a_promise(mcp_env):
 
 
 def test_apply_resolves_new_calls_not_just_splices(mcp_env):
-    """Glyphon is graph + resolution, not just AST editing: a new call
+    """Zhao is graph + resolution, not just AST editing: a new call
     created by an applied body edit must gain a RESOLVED uses edge (the
     M1 resolution engine ran, not only the splice), and existing cross-file
     uses must survive the reindex (m1.md §3.4–3.5 invariants)."""

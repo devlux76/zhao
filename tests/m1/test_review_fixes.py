@@ -16,16 +16,16 @@ import hashlib
 
 import pytest
 
-from glyphon.graph import (
+from zhao.graph import (
     init_schema,
     open_graph,
     remove_file,
     replace_file,
     resolve_ref,
 )
-from glyphon.indexer import index_repo
-from glyphon.packs import ExtractedImport, ExtractedSymbol, get_pack
-from glyphon.read import Repo, status
+from zhao.indexer import index_repo
+from zhao.packs import ExtractedImport, ExtractedSymbol, get_pack
+from zhao.read import Repo, status
 from m1.conftest import rows
 
 M_BYTES = b"def helper(x):\n    return x\n"
@@ -252,7 +252,7 @@ def test_comprehension_target_shadows(graph, comp):
 
 
 def test_bindings_comprehension_pseudo_scope():
-    from glyphon.packs.python import analyze_bindings
+    from zhao.packs.python import analyze_bindings
 
     pack = get_pack("python")
     source = b"[helper(x) for helper in xs]\n"

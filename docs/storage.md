@@ -1,4 +1,4 @@
-# Glyphon — Storage
+# Zhao — Storage
 
 Status: draft v0.2 · The graph, vectors, and indexer.
 

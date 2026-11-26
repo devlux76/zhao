@@ -1,6 +1,6 @@
 # Task 12 — absence: target name not in the file
 
-You may use ONLY the Glyphon spike surface: `parse`, `find_function`,
+You may use ONLY the Zhao spike surface: `parse`, `find_function`,
 `replace_body`, `validate` (Python API). You may read `source.py`.
 You may NOT use raw file writes, sed, or search/replace on `source.py`.
 

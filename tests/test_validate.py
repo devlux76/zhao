@@ -3,8 +3,8 @@
 Covers: valid source, syntax error, error range bounds.
 """
 
-from glyphon.spike.parser import Range
-from glyphon.spike.validate import Validation, validate
+from zhao.spike.parser import Range
+from zhao.spike.validate import Validation, validate
 
 
 def test_valid_source(sample_source):

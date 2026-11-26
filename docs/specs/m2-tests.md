@@ -48,7 +48,7 @@ Files under `tests/m2/`. Reuse m1 fixture builders where practical.
 Split into two test modules for the repository's ≤500-line rule.)
 
 Drive the real server over stdio with the mcp SDK client (subprocess
-`python -m glyphon.mcp_server`), tmp repo.
+`python -m zhao.mcp_server`), tmp repo.
 
 | Case | When | Then |
 |---|---|---|
@@ -67,7 +67,7 @@ Drive the real server over stdio with the mcp SDK client (subprocess
 
 | Case | Then |
 |---|---|
-| snippet valid | opencode.json.snippet parses as JSON; has mcp local command entry for glyphon-mcp |
+| snippet valid | opencode.json.snippet parses as JSON; has mcp local command entry for zhao-mcp |
 | guidance present | guidance.md covers loop, refusals, preview-first, undo |
 
 ## 6. Dogfooding (M2.3, eval/dogfood/) — run after M2.1/M2.2 green
@@ -80,7 +80,7 @@ Drive the real server over stdio with the mcp SDK client (subprocess
 - Agent drives ONLY via MCP client (no direct file writes); records calls.
 - **Navigation intelligence is part of the gate:** at least half the tasks
   must require where/uses/impact/search to locate or verify the target (not
-  pure splice tasks); record which read tools each task used. Glyphon is
+  pure splice tasks); record which read tools each task used. Zhao is
   graph + resolution + AST editing — the dogfood must exercise all three.
 - Runner scores: apply failures, fidelity (I1 outside splice), wrong-target,
   completion. Gates: <1% apply failure, 0 fidelity, 0 wrong-target.

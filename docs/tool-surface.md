@@ -1,4 +1,4 @@
-# Glyphon — Tool Surface (agent-facing API)
+# Zhao — Tool Surface (agent-facing API)
 
 Status: draft v0.2 · The contract agents program against. Identical semantics
 over MCP stdio and streamable-HTTP. Mechanics: [edit-engine.md](edit-engine.md).

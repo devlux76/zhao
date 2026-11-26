@@ -2,7 +2,7 @@
 
 Spec: `docs/specs/m2-tests.md` §6, `docs/specs/m2.md` §§4–5. A real agent
 completes ≥10 real edit tasks on a **throwaway clone** of this repo, driving
-**only** the Glyphon MCP surface for writes; a deterministic scorer measures
+**only** the Zhao MCP surface for writes; a deterministic scorer measures
 the B1-lite gates: **<1% apply failure · 0 fidelity violations · 0 silent
 wrong-targets**, plus the navigation gate and task completion.
 
@@ -10,7 +10,7 @@ wrong-targets**, plus the navigation gate and task completion.
 eval/dogfood/
   mcp_client.py   one-shot MCP client (the agent's ONLY write path)
   tasks.json      12 real tasks (6 navigation-gated) + deterministic checks
-  oracle.py       independent tree-sitter oracle (NO glyphon imports)
+  oracle.py       independent tree-sitter oracle (NO zhao imports)
   runner.py       setup / score / selftest CLI
   selftest.py     synthetic scorer fixtures (every verdict, red-first)
   results.md      written by `score` (default path)
@@ -34,7 +34,7 @@ uv run python eval/dogfood/runner.py score --clone "$CLONE" --log "$LOG"
 pgrep -af "[g]lyphon.mcp_server" || echo clean
 ```
 
-- `setup [--runs-dir DIR] [--no-warm]`: run dir = `<tmp>/glyphon-dogfood-*/`
+- `setup [--runs-dir DIR] [--no-warm]`: run dir = `<tmp>/zhao-dogfood-*/`
   holding `clone/`, `baseline/` (post-seed bytes of every tracked file),
   `dogfood-state/` (the server state dir, OUTSIDE the clone), `run.json`.
 - `score --clone PATH --log PATH [--results PATH]`: exit 0 iff all gates
@@ -62,11 +62,11 @@ never imports the engine.
 
 ## Agent briefing template
 
-> You are editing a THROWAWAY CLONE of the Glyphon repo at `CLONE`.
+> You are editing a THROWAWAY CLONE of the Zhao repo at `CLONE`.
 > Work through the 12 tasks in `eval/dogfood/tasks.json` **in order**.
 >
 > **Hard rules**
-> - EVERY code write goes through the Glyphon MCP client — no direct file
+> - EVERY code write goes through the Zhao MCP client — no direct file
 >   writes, no editors, no sed/patch, no git mutations inside the clone.
 >   Reads (cat/rg/outline) for understanding are allowed.
 > - Stamp EVERY client call with the current task id (`--task df-NN`).
@@ -101,7 +101,7 @@ never imports the engine.
 > **Task notes**: df-06's clone contains a seeded off-by-one — fixing it
 > means restoring strict `>` eviction. Keep edits single-body and minimal;
 > bytes outside the edited body are scored for fidelity. Do not edit tests,
-> docs/specs, or src/glyphon/spike/. When all tasks are attempted, stop —
+> docs/specs, or src/zhao/spike/. When all tasks are attempted, stop —
 > the orchestrator scores the run.
 
 ## Scoring model (deterministic, independent oracle)

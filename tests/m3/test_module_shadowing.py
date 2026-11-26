@@ -13,8 +13,8 @@ import builtins
 
 import pytest
 
-from glyphon.graph import _rows, init_schema, open_graph
-from glyphon.indexer import _walk_stats, index_repo
+from zhao.graph import _rows, init_schema, open_graph
+from zhao.indexer import _walk_stats, index_repo
 
 from m1.conftest import _write_proj
 from m3.conftest import HELPER, assert_resolution_invariants, resolved_refs, uses_of
@@ -89,7 +89,7 @@ def test_walk_read_race_incremental_skips_vanished_file(tmp_path, monkeypatch):
         (repo / "c.py").unlink()  # deleted between walk snapshot and read
         return stats
 
-    monkeypatch.setattr("glyphon.indexer._walk_stats", racing_walk)
+    monkeypatch.setattr("zhao.indexer._walk_stats", racing_walk)
     report = index_repo(repo, g)
 
     assert report.indexed == 0

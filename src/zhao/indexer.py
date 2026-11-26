@@ -6,7 +6,7 @@ cross-file resolution pass (storage.md §5) so from-import targets indexed
 later in the sorted order still resolve.
 
 m1.4 write-path changes:
-- EMPTY graph ⇒ bulk cold path (glyphon.bulk: extract all, COPY FROM CSV,
+- EMPTY graph ⇒ bulk cold path (zhao.bulk: extract all, COPY FROM CSV,
   resolve all refs). Non-empty graph ⇒ the per-file transactional path
   below, unchanged semantics (no silent bulk overwrite).
 - mtime/size skip (§2.3): when the stored mtime_ns AND size both match the
@@ -31,8 +31,8 @@ import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 
-from glyphon import bulk
-from glyphon.graph import (
+from zhao import bulk
+from zhao.graph import (
     Graph,
     _rows,
     enclosing_for,
@@ -43,7 +43,7 @@ from glyphon.graph import (
     replace_file,
     resolve_ref,
 )
-from glyphon.packs import pack_for_path, parse_source, supported_extensions
+from zhao.packs import pack_for_path, parse_source, supported_extensions
 
 _EXCLUDE_DIRS = {".git", "__pycache__", ".venv", "venv", "node_modules", "dist", "build"}
 

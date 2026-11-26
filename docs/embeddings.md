@@ -1,4 +1,4 @@
-# Glyphon — Embeddings
+# Zhao — Embeddings
 
 Status: draft v0.2 · The semantic layer and the primary blade. Model contract,
 setup flow, hosting, and stability policy. Business context: [product.md](product.md).
@@ -39,7 +39,7 @@ The dev compose stack includes the embedder container by default
 
 ## 4. Setup flow
 
-`glyphon setup embeddings` (or the `setup_embeddings` tool):
+`zhao setup embeddings` (or the `setup_embeddings` tool):
 
 1. **Auto-detect** common local endpoints — Ollama :11434, Model Runner :12434,
    TEI :8080, vLLM :8000 — for a served `embeddinggemma-2`. If found: "Found

@@ -7,8 +7,8 @@ tolerant parse.
 import pytest
 import tree_sitter
 
-from glyphon.spike.parser import AmbiguousTarget, find_function, parse
-from glyphon.spike.validate import validate
+from zhao.spike.parser import AmbiguousTarget, find_function, parse
+from zhao.spike.validate import validate
 
 
 def test_find_present(sample_source):

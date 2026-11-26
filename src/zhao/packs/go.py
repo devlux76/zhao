@@ -26,7 +26,7 @@ Conventions:
 - No re-export hop exists in Go: Analysis.exports is None.
 
 Extraction and analysis are tolerant: guarded field access, no raise on bad
-syntax. Registration happens in glyphon.packs (registry bootstrap below).
+syntax. Registration happens in zhao.packs (registry bootstrap below).
 """
 
 from collections import Counter
@@ -35,7 +35,7 @@ from dataclasses import dataclass
 import tree_sitter_go
 from tree_sitter import Language, Node, Parser, Tree
 
-from glyphon.packs import (
+from zhao.packs import (
     Analysis,
     ExtractedImport,
     ExtractedRef,
@@ -44,7 +44,7 @@ from glyphon.packs import (
     canonical_target,
     remember_source,
 )
-from glyphon.packs.go_resolve import (
+from zhao.packs.go_resolve import (
     module_candidates as _go_module_candidates,
     package_name,
     qualified_target,
@@ -186,7 +186,7 @@ class GoPack:
     def map_module(self, file: str, module: str, exists) -> str | None:
         # The selection algorithm stays language-neutral in core (exactly-one
         # present); this is the polymorphic dispatch seam.
-        from glyphon.resolve_modules import _exactly_one
+        from zhao.resolve_modules import _exactly_one
 
         return _exactly_one(self.module_candidates(file, module), exists)
 

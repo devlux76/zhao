@@ -1,7 +1,7 @@
 """write.py apply + journal.py undo — docs/specs/m2-tests.md §2 (m2.md
 §3.1–3.2, §4 invariants).
 
-Red-first: glyphon.write / glyphon.journal do not exist yet; this module
+Red-first: zhao.write / zhao.journal do not exist yet; this module
 fails collection with ImportError until M2.1 lands.
 
 Shape assumptions (flagged in the tester report):
@@ -20,9 +20,9 @@ Shape assumptions (flagged in the tester report):
 import hashlib
 import os
 
-from glyphon.journal import open_journal, record, undo_last
-from glyphon.read import outline, status, uses, where
-from glyphon.write import apply_replace_body, file_revision, preview_replace_body
+from zhao.journal import open_journal, record, undo_last
+from zhao.read import outline, status, uses, where
+from zhao.write import apply_replace_body, file_revision, preview_replace_body
 from m1.conftest import live_definitions
 from m2.conftest import ARITH_BYTES, journal_dir, journal_entries
 

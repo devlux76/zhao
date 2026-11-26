@@ -6,7 +6,7 @@ their byte ranges. Range is imported from parser (one-way dependency).
 
 from dataclasses import dataclass
 
-from glyphon.spike.parser import Range, parse
+from zhao.spike.parser import Range, parse
 
 
 @dataclass(frozen=True)

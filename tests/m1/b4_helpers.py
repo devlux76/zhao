@@ -12,8 +12,8 @@ import re
 from hypothesis import HealthCheck
 from hypothesis import strategies as st
 
-from glyphon.graph import init_schema, open_graph
-from glyphon.indexer import index_repo
+from zhao.graph import init_schema, open_graph
+from zhao.indexer import index_repo
 from m1.conftest import rows
 
 # Per-invocation suffix: Hypothesis replays/shrinks examples with the same

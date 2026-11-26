@@ -3,9 +3,9 @@
 import json
 from pathlib import Path
 
-from glyphon.spike.parser import parse, find_function, AmbiguousTarget
-from glyphon.spike.edit import replace_body
-from glyphon.spike.validate import validate
+from zhao.spike.parser import parse, find_function, AmbiguousTarget
+from zhao.spike.edit import replace_body
+from zhao.spike.validate import validate
 
 RUN = Path(__file__).resolve().parent
 SOURCE = RUN.parent.parent / "tasks" / "task-18" / "source.py"

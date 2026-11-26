@@ -15,9 +15,9 @@ helpers (``resolved_refs``, ``assert_resolution_invariants``).
 
 import pytest
 
-from glyphon.graph import _rows, init_schema, open_graph, resolve_ref
-from glyphon.indexer import _index_per_file, _walk_stats, index_repo
-from glyphon.packs import Analysis, ExtractedRef, get_pack, pack_for_path
+from zhao.graph import _rows, init_schema, open_graph, resolve_ref
+from zhao.indexer import _index_per_file, _walk_stats, index_repo
+from zhao.packs import Analysis, ExtractedRef, get_pack, pack_for_path
 
 from m1.conftest import _write_proj
 from m3.conftest import assert_resolution_invariants, resolved_refs

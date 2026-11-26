@@ -1,19 +1,18 @@
-# Glyphon
+# Zhao · 爪
 
-> **Rebrand in progress:** this project is becoming **Zhao** (爪) —
-> *Get a grip on your code.* See [docs/brand.md](docs/brand.md).
-> Code identifiers migrate in a dedicated sprint after M3; contracts unchanged.
+> *Get a grip on your code.* See the [brand field guide](brand_bible/zhao-brand.html)
+> and [brand bible](docs/brand.md).
 
 **The code graph becomes editable.**
 
-Glyphon is a local, structural code-editing engine for LLM agents. It gives a
+Zhao is a local, structural code-editing engine for LLM agents. It gives a
 model a navigable view of a repository's syntax trees and cross-file code
 graph, accepts edits as ordinary code snippets aimed at structural addresses,
 applies them as byte-precise splices, and validates every result before it
 touches disk.
 
 No model training. No custom tokenizers. No AST-as-storage. The model writes
-code; Glyphon speaks tree.
+code; Zhao speaks tree.
 
 - **Structure for addressing** — symbol name-paths and revision-tagged handles
   instead of fragile line numbers and search/replace context.
@@ -24,11 +23,11 @@ code; Glyphon speaks tree.
 - **Validated by default** — parse-or-reject on every write, all-or-nothing
   transactions, undo journal, optional compile/test gate.
 
-Glyphon is an **engine, not a harness**: one MCP server does the heavy lifting;
+Zhao is an **engine, not a harness**: one MCP server does the heavy lifting;
 thin per-harness adapters connect it to any agent. See [product.md](docs/product.md).
 
-Status: **design phase, draft v0.2** — no implementation yet. Latest stable Python (pinned),
-greenfield, supply-chain-hardened.
+Status: **M3 complete** — 17-tool MCP surface, cross-file rename, byte-faithful
+writes. See [progress.md](docs/progress.md). Python 3.14+ (pinned), supply-chain-hardened.
 
 ## Design documents
 
@@ -47,13 +46,16 @@ greenfield, supply-chain-hardened.
 | [roadmap.md](docs/roadmap.md) | Milestones M0–M6, risks, open decisions |
 | [progress.md](docs/progress.md) | Living build checkpoint (updated hourly) |
 
-## Planned quickstart (M3)
+## Quickstart
 
 ```sh
-docker compose up           # self-host: engine + optional services
-glyphon setup embeddings    # hosted subscription, or point at your EmbeddingGemma2
-glyphon mcp                 # serve the tool surface over MCP
+uv sync --extra dev    # pinned, reproducible environment
+uv run zhao-mcp        # serve the tool surface over MCP (stdio)
 ```
+
+State lives in `ZHAO_STATE_DIR` when set; `GLYPHON_STATE_DIR` is still honoured
+for pre-rebrand installations. See the
+[OpenCode adapter](adapters/opencode/README.md) for registration.
 
 ## License
 

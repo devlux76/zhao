@@ -1,15 +1,15 @@
 """Task 19 driver: attempt invalid body, detect via validate, recover.
 
-All edits go through the Glyphon spike surface only. final.py is written
+All edits go through the Zhao spike surface only. final.py is written
 as the exact bytes returned by replace_body.
 """
 
 import json
 from pathlib import Path
 
-from glyphon.spike.parser import parse, find_function
-from glyphon.spike.edit import replace_body
-from glyphon.spike.validate import validate
+from zhao.spike.parser import parse, find_function
+from zhao.spike.edit import replace_body
+from zhao.spike.validate import validate
 
 ROOT = Path(__file__).resolve().parents[4]
 TASK = ROOT / "eval/b0/tasks/task-19"

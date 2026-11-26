@@ -7,19 +7,19 @@ sentinels (see injection points below).
 
 Injection points (deliberately chosen so they land in the intended window):
 
-* D1 race: ``glyphon.write.preview_replace_body`` is wrapped; the external
+* D1 race: ``zhao.write.preview_replace_body`` is wrapped; the external
   write happens AFTER the real preview has read its source and BEFORE apply
   resumes. No implementation detail of apply's commit sequence is assumed.
 * D2a crash-before-write: ``atomic_write`` is replaced by a raiser in both
-  ``glyphon.write`` and ``glyphon.journal`` (both import it by name); record
+  ``zhao.write`` and ``zhao.journal`` (both import it by name); record
   has already committed when it fires.
 * D2b crash-before-reindex: ``index_repo`` is replaced by a raiser in both
-  ``glyphon.write`` and ``glyphon.write_ops``; the wrapper asserts the new
+  ``zhao.write`` and ``zhao.write_ops``; the wrapper asserts the new
   bytes are already on disk when it fires.
 
 Flagged design choices (simplest resolutions; no spec pins them yet):
 
-* Recovery API: ``glyphon.journal.recover(repo)``, explicit and idempotent;
+* Recovery API: ``zhao.journal.recover(repo)``, explicit and idempotent;
   the tests deliberately use ``getattr`` so an absent API is a behavioral
   AssertionError (RED), never a collection/ImportError. Tests assert on
   observable state (disk / journal rows / graph), not a result-field shape.
@@ -41,11 +41,11 @@ from pathlib import Path
 
 import pytest
 
-import glyphon.journal as journal_mod
-import glyphon.write as write_mod
-from glyphon.journal import open_journal, peek_last, undo_last
-from glyphon.read import outline, status
-from glyphon.write import apply_replace_body, preview_replace_body
+import zhao.journal as journal_mod
+import zhao.write as write_mod
+from zhao.journal import open_journal, peek_last, undo_last
+from zhao.read import outline, status
+from zhao.write import apply_replace_body, preview_replace_body
 from m1.conftest import live_definitions, state_dir  # noqa: F401 (fixture)
 from m2.conftest import (  # noqa: F401 (imported fixtures)
     build_indexed_repo,
@@ -110,7 +110,7 @@ def _snapshot(r, state_dir: Path) -> dict:
 def _recover(r):
     """Resolve the proposed recovery entry point; absent ⇒ behavioral RED."""
     fn = getattr(journal_mod, "recover", None)
-    assert callable(fn), "glyphon.journal.recover(repo) is not implemented"
+    assert callable(fn), "zhao.journal.recover(repo) is not implemented"
     return fn(r)
 
 
@@ -143,7 +143,7 @@ def _crash_after_write(r, monkeypatch, code: str = NEW_CODE) -> tuple[bytes, obj
 
     with monkeypatch.context() as mp:
         mp.setattr(write_mod, "index_repo", crash, raising=False)
-        import glyphon.write_ops as write_ops
+        import zhao.write_ops as write_ops
 
         if hasattr(write_ops, "index_repo"):
             mp.setattr(write_ops, "index_repo", crash)

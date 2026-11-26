@@ -17,8 +17,8 @@ from __future__ import annotations
 
 from mcp_types import CallToolResult
 
-from glyphon import rename as rename_lib
-from glyphon import write
+from zhao import rename as rename_lib
+from zhao import write
 
 
 def _write_envelope(res, applied: bool, ok, val, refusal) -> CallToolResult:
@@ -55,7 +55,7 @@ def register_surface(
         name="insert_adjacent",
         description=(
             "Edit: insert a NEW full definition (def/class line included) before "
-            "or after a name_path at the same scope. Glyphon loop: navigate with "
+            "or after a name_path at the same scope. Zhao loop: navigate with "
             "outline/where, address with inspect, then PREVIEW FIRST with "
             "apply=false (default) — {ok, diff, bytes_changed, validation}, no "
             "mutation. apply=true journals the pre-image, writes atomically and "
@@ -91,7 +91,7 @@ def register_surface(
     @server.tool(
         name="delete",
         description=(
-            "Edit: remove a whole definition by name_path. Glyphon loop: navigate "
+            "Edit: remove a whole definition by name_path. Zhao loop: navigate "
             "with outline/where/uses, then PREVIEW FIRST with apply=false (the "
             "default) — {ok, diff, bytes_changed, validation}, no mutation; "
             "resolved callers refuse with has_callers (error.callers lists them — "
@@ -124,7 +124,7 @@ def register_surface(
             "Edit engine escape hatch: exact literal byte replacement (find must "
             "occur EXACTLY ONCE in the file). No structural addressing — use "
             "replace_body/insert_adjacent/delete when you have a name_path. "
-            "Glyphon loop: read the file first, PREVIEW with apply=false (the "
+            "Zhao loop: read the file first, PREVIEW with apply=false (the "
             "default) — {ok, diff, bytes_changed, validation}, no mutation. "
             "apply=true journals, writes atomically and reindexes; returns "
             "{applied, new_revision, batch_id, diff, bytes_changed, validation}. "
@@ -156,7 +156,7 @@ def register_surface(
             "Edit: ordered all-or-nothing batch of single-file ops on ONE path. "
             "Each op is {op: replace_body|insert_adjacent|delete|text_edit, "
             "...args minus path/revision/apply}; ops re-resolve against the "
-            "evolving intermediate source. Glyphon loop: PREVIEW FIRST with "
+            "evolving intermediate source. Zhao loop: PREVIEW FIRST with "
             "apply=false (the default) — {ok, diff, bytes_changed, validation}, "
             "no mutation; ANY refusing op refuses the WHOLE batch with zero "
             "mutation. apply=true makes ONE journal entry, ONE atomic write and "
@@ -186,7 +186,7 @@ def register_surface(
         name="rename",
         description=(
             "Edit: graph-checked cross-file rename of a definition by name_path "
-            "PLUS all resolved USES/import sites (never text search). Glyphon "
+            "PLUS all resolved USES/import sites (never text search). Zhao "
             "loop: navigate with where/uses/impact, then PREVIEW FIRST with "
             "apply=false (the default) — {ok, sites, uncertainty, diff, "
             "bytes_changed, candidates}; sites are exact identifier ranges. "

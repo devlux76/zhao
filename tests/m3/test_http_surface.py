@@ -24,8 +24,8 @@ Wire-shape decisions (flagged in the tester report, simplest resolutions):
 
 from m1.conftest import _write_proj
 from m2.conftest import ARITH_BYTES, WRITE_SOURCES
-from glyphon.journal import open_journal, record
-from glyphon.state import repo_store_dir
+from zhao.journal import open_journal, record
+from zhao.state import repo_store_dir
 from m3.http_util import (
     activate,
     connected,

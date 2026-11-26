@@ -17,8 +17,8 @@ from pathlib import Path
 
 import pytest
 
-from glyphon import bulk as bulk_mod
-from glyphon.graph import (
+from zhao import bulk as bulk_mod
+from zhao.graph import (
     Graph,
     init_schema,
     open_graph,
@@ -26,15 +26,15 @@ from glyphon.graph import (
     replace_file,
     resolve_ref,
 )
-from glyphon.indexer import (
+from zhao.indexer import (
     IndexReport,
     _index_per_file,
     _walk_stats,
     index_repo,
     stale_files,
 )
-from glyphon.packs import get_pack
-from glyphon.read import Repo, impact, inspect_symbol, outline, uses, where
+from zhao.packs import get_pack
+from zhao.read import Repo, impact, inspect_symbol, outline, uses, where
 from m1.conftest import CORPUS_TOTALS, RESOLVABLE_REFS, UNRESOLVED_REFS, rows
 
 

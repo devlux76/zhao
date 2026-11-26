@@ -17,8 +17,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from glyphon.graph import _rows, init_schema, open_graph
-from glyphon.indexer import index_repo
+from zhao.graph import _rows, init_schema, open_graph
+from zhao.indexer import index_repo
 
 from m1.conftest import _write_proj, rows, state_dir  # noqa: F401  (reused fixtures)
 

@@ -14,13 +14,13 @@ feed the cores the on-disk bytes + the stored outline.
 
 New error codes: collision, has_callers (callers attached), ambiguous_match
 (occurrence offsets attached), batch_conflict. This module is re-exported
-through glyphon.write (the public import surface).
+through zhao.write (the public import surface).
 
 m3.md §3.6: every preview binds the source bytes it read (source_revision),
 and the shared ``_commit`` re-checks disk immediately before journaling. A
 concurrent external edit therefore refuses with stale_revision and zero
 mutation. The check-to-write window against EXTERNAL editors is residual
-(Glyphon writers serialize via the store lock); file mode bits are preserved
+(Zhao writers serialize via the store lock); file mode bits are preserved
 by atomic_write while ownership/ACLs/xattrs are not (documented there).
 """
 
@@ -29,11 +29,11 @@ from __future__ import annotations
 import textwrap
 import uuid
 
-from glyphon.indexer import index_repo
-from glyphon.journal import Journal, atomic_write, open_repo_journal, record
-from glyphon.packs import pack_for_path, parse_source
-from glyphon.read import Repo, outline, uses
-from glyphon.write import (
+from zhao.indexer import index_repo
+from zhao.journal import Journal, atomic_write, open_repo_journal, record
+from zhao.packs import pack_for_path, parse_source
+from zhao.read import Repo, outline, uses
+from zhao.write import (
     ApplyResult,
     SpliceResult,
     Validation,
@@ -287,7 +287,7 @@ def _text_edit_on(
     return _finish(path, source, source[:off] + rb + source[off + len(fb) :])
 
 
-# --- public preview/apply pairs (import surface: glyphon.write) --------------
+# --- public preview/apply pairs (import surface: zhao.write) --------------
 
 
 def preview_insert_adjacent(

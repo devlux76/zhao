@@ -6,7 +6,7 @@
 > forward-looking preparation for that eventual run.
 
 Spec: [SPEC.md](SPEC.md) (issue #8). This is a stress test of **Zhao** (the
-engine, currently glyphon-named in code; rebrand pending) — can it be used to
+engine, currently zhao-named in code; rebrand pending) — can it be used to
 build and maintain a real 12-language system without breaking? App success is
 tracked separately from Zhao success.
 

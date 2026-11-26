@@ -233,7 +233,7 @@ median **62.9 ms** = walk+stat **27.7 ms** + `conn.execute` sum **27.0 ms**
 
 ## What changed (src)
 
-`src/glyphon/indexer.py` only (+21/−1): the affected-importer refresh now
+`src/zhao/indexer.py` only (+21/−1): the affected-importer refresh now
 reads current USES targets per-ref (single-PK) and passes them as `current`
 to `refresh_resolution` (candidate 3). No signature, schema, resolution-rule,
 transaction-semantics, freshness-invariant or deterministic-id change.

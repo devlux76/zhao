@@ -52,7 +52,7 @@ file, modified file.
 
 | Case | Given | When | Then |
 |---|---|---|---|
-| default dir | — | default_state_dir() | Path under platformdirs user state dir, name "glyphon" |
+| default dir | — | default_state_dir() | Path under platformdirs user state dir, name "zhao" |
 | deterministic store | repo path | repo_store_dir twice | identical; under <state>/repos/; 16-hex-char leaf |
 | distinct repos | two repo paths | repo_store_dir each | different leaves |
 

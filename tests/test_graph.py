@@ -10,7 +10,7 @@ Note: the contract exposes no explicit symbol-query function, so
 
 import pytest
 
-from glyphon.spike.graph import (
+from zhao.spike.graph import (
     add_use,
     impact,
     init_schema,

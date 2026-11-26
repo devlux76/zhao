@@ -5,153 +5,153 @@
       "id": "df-01",
       "category": "docstring",
       "navigation": false,
-      "target": {"file": "src/glyphon/graph.py", "name_path": "ref_id"},
-      "instruction": "In src/glyphon/graph.py, add a one-line docstring to the `ref_id` function documenting its deterministic id formula: sha256 of file:target_name:start_byte, first 8 bytes masked to 63 bits. Do not change any code.",
+      "target": {"file": "src/zhao/graph.py", "name_path": "ref_id"},
+      "instruction": "In src/zhao/graph.py, add a one-line docstring to the `ref_id` function documenting its deterministic id formula: sha256 of file:target_name:start_byte, first 8 bytes masked to 63 bits. Do not change any code.",
       "checks": [
-        {"kind": "body_has_docstring", "file": "src/glyphon/graph.py", "name_path": "ref_id"},
-        {"kind": "body_contains", "file": "src/glyphon/graph.py", "name_path": "ref_id", "text": "int.from_bytes"},
-        {"kind": "parses", "file": "src/glyphon/graph.py"}
+        {"kind": "body_has_docstring", "file": "src/zhao/graph.py", "name_path": "ref_id"},
+        {"kind": "body_contains", "file": "src/zhao/graph.py", "name_path": "ref_id", "text": "int.from_bytes"},
+        {"kind": "parses", "file": "src/zhao/graph.py"}
       ]
     },
     {
       "id": "df-02",
       "category": "return-expression",
       "navigation": false,
-      "target": {"file": "src/glyphon/graph.py", "name_path": "symbol_id"},
-      "instruction": "In src/glyphon/graph.py, change the return expression of `symbol_id` so the byte order is explicit: int.from_bytes(digest[:8], \"big\") instead of int.from_bytes(digest[:8]). Behavior is identical (big is the default). Change nothing else in the body.",
+      "target": {"file": "src/zhao/graph.py", "name_path": "symbol_id"},
+      "instruction": "In src/zhao/graph.py, change the return expression of `symbol_id` so the byte order is explicit: int.from_bytes(digest[:8], \"big\") instead of int.from_bytes(digest[:8]). Behavior is identical (big is the default). Change nothing else in the body.",
       "checks": [
-        {"kind": "body_contains", "file": "src/glyphon/graph.py", "name_path": "symbol_id", "text": "big"},
-        {"kind": "body_contains", "file": "src/glyphon/graph.py", "name_path": "symbol_id", "text": "digest[:8]"},
-        {"kind": "parses", "file": "src/glyphon/graph.py"}
+        {"kind": "body_contains", "file": "src/zhao/graph.py", "name_path": "symbol_id", "text": "big"},
+        {"kind": "body_contains", "file": "src/zhao/graph.py", "name_path": "symbol_id", "text": "digest[:8]"},
+        {"kind": "parses", "file": "src/zhao/graph.py"}
       ]
     },
     {
       "id": "df-03",
       "category": "loop-to-comprehension",
       "navigation": true,
-      "target": {"file": "src/glyphon/indexer.py", "name_path": "stale_files"},
+      "target": {"file": "src/zhao/indexer.py", "name_path": "stale_files"},
       "instruction": "Somewhere in the indexing layer there is a freshness signal (the I6 check) that returns the sorted list of stored files which are missing on disk or whose bytes no longer match the stored sha256. Find that function. Rewrite its body so the accumulation loop becomes a single sorted generator/comprehension return: no accumulator list and no .append calls. Keep the hash-based semantics exactly (missing file OR hash mismatch).",
       "checks": [
-        {"kind": "body_not_contains", "file": "src/glyphon/indexer.py", "name_path": "stale_files", "text": ".append"},
-        {"kind": "body_contains", "file": "src/glyphon/indexer.py", "name_path": "stale_files", "text": "return sorted("},
-        {"kind": "body_contains", "file": "src/glyphon/indexer.py", "name_path": "stale_files", "text": "sha256"},
-        {"kind": "parses", "file": "src/glyphon/indexer.py"}
+        {"kind": "body_not_contains", "file": "src/zhao/indexer.py", "name_path": "stale_files", "text": ".append"},
+        {"kind": "body_contains", "file": "src/zhao/indexer.py", "name_path": "stale_files", "text": "return sorted("},
+        {"kind": "body_contains", "file": "src/zhao/indexer.py", "name_path": "stale_files", "text": "sha256"},
+        {"kind": "parses", "file": "src/zhao/indexer.py"}
       ]
     },
     {
       "id": "df-04",
       "category": "loop-to-comprehension",
       "navigation": false,
-      "target": {"file": "src/glyphon/packs/__init__.py", "name_path": "pack_for_path"},
-      "instruction": "In src/glyphon/packs/__init__.py, rewrite `pack_for_path`'s registry loop as a single return using next() over a generator expression with None as the default. Keep the suffix computation line unchanged.",
+      "target": {"file": "src/zhao/packs/__init__.py", "name_path": "pack_for_path"},
+      "instruction": "In src/zhao/packs/__init__.py, rewrite `pack_for_path`'s registry loop as a single return using next() over a generator expression with None as the default. Keep the suffix computation line unchanged.",
       "checks": [
-        {"kind": "body_contains", "file": "src/glyphon/packs/__init__.py", "name_path": "pack_for_path", "text": "next("},
-        {"kind": "body_not_contains", "file": "src/glyphon/packs/__init__.py", "name_path": "pack_for_path", "text": "return None"},
-        {"kind": "parses", "file": "src/glyphon/packs/__init__.py"}
+        {"kind": "body_contains", "file": "src/zhao/packs/__init__.py", "name_path": "pack_for_path", "text": "next("},
+        {"kind": "body_not_contains", "file": "src/zhao/packs/__init__.py", "name_path": "pack_for_path", "text": "return None"},
+        {"kind": "parses", "file": "src/zhao/packs/__init__.py"}
       ]
     },
     {
       "id": "df-05",
       "category": "guard-clause",
       "navigation": true,
-      "target": {"file": "src/glyphon/indexer.py", "name_path": "_has_pack_suffix"},
+      "target": {"file": "src/zhao/indexer.py", "name_path": "_has_pack_suffix"},
       "instruction": "The repo walk filters candidate files with a small helper that replicates the language-pack suffix decision WITHOUT constructing a Path object; it receives the repo-relative path as its `rel` parameter. Locate that helper and insert a guard clause at the very top of its body: return False immediately when `rel` is empty. Keep the existing dot-position logic unchanged.",
       "checks": [
-        {"kind": "body_contains", "file": "src/glyphon/indexer.py", "name_path": "_has_pack_suffix", "text": "if not rel:"},
-        {"kind": "body_contains", "file": "src/glyphon/indexer.py", "name_path": "_has_pack_suffix", "text": "rfind"},
-        {"kind": "parses", "file": "src/glyphon/indexer.py"}
+        {"kind": "body_contains", "file": "src/zhao/indexer.py", "name_path": "_has_pack_suffix", "text": "if not rel:"},
+        {"kind": "body_contains", "file": "src/zhao/indexer.py", "name_path": "_has_pack_suffix", "text": "rfind"},
+        {"kind": "parses", "file": "src/zhao/indexer.py"}
       ]
     },
     {
       "id": "df-06",
       "category": "logic-bug-fix",
       "navigation": true,
-      "target": {"file": "src/glyphon/packs/__init__.py", "name_path": "remember_source"},
+      "target": {"file": "src/zhao/packs/__init__.py", "name_path": "remember_source"},
       "seed": {
-        "file": "src/glyphon/packs/__init__.py",
+        "file": "src/zhao/packs/__init__.py",
         "find": "while len(_SOURCE_CACHE) > _CACHE_MAX:",
         "replace": "while len(_SOURCE_CACHE) >= _CACHE_MAX:"
       },
       "instruction": "The content-addressed parse cache records source bytes under their sha256 in a bounded LRU. Its recorder function's eviction loop has an off-by-one bug: it evicts one entry too early, so the cache can never hold the full _CACHE_MAX entries. Find the recorder and fix the comparison so eviction happens only while the cache EXCEEDS _CACHE_MAX (strictly greater). Change nothing else.",
       "checks": [
-        {"kind": "body_contains", "file": "src/glyphon/packs/__init__.py", "name_path": "remember_source", "text": "> _CACHE_MAX"},
-        {"kind": "body_not_contains", "file": "src/glyphon/packs/__init__.py", "name_path": "remember_source", "text": ">= _CACHE_MAX"},
-        {"kind": "parses", "file": "src/glyphon/packs/__init__.py"}
+        {"kind": "body_contains", "file": "src/zhao/packs/__init__.py", "name_path": "remember_source", "text": "> _CACHE_MAX"},
+        {"kind": "body_not_contains", "file": "src/zhao/packs/__init__.py", "name_path": "remember_source", "text": ">= _CACHE_MAX"},
+        {"kind": "parses", "file": "src/zhao/packs/__init__.py"}
       ]
     },
     {
       "id": "df-07",
       "category": "rename-local",
       "navigation": false,
-      "target": {"file": "src/glyphon/state.py", "name_path": "default_state_dir"},
-      "instruction": "In src/glyphon/state.py, rename the local variable `p` inside `default_state_dir` to `state_dir` via a body rewrite. Behavior must stay identical (same Path construction, same mkdir call, same return).",
+      "target": {"file": "src/zhao/state.py", "name_path": "default_state_dir"},
+      "instruction": "In src/zhao/state.py, rename the local variable `p` inside `default_state_dir` to `state_dir` via a body rewrite. Behavior must stay identical (same Path construction, same mkdir call, same return).",
       "checks": [
-        {"kind": "body_contains", "file": "src/glyphon/state.py", "name_path": "default_state_dir", "text": "state_dir.mkdir"},
-        {"kind": "body_contains", "file": "src/glyphon/state.py", "name_path": "default_state_dir", "text": "return state_dir"},
-        {"kind": "body_not_contains", "file": "src/glyphon/state.py", "name_path": "default_state_dir", "text": "p.mkdir"},
-        {"kind": "byte_equal_outside_body", "file": "src/glyphon/state.py", "name_path": "default_state_dir"},
-        {"kind": "parses", "file": "src/glyphon/state.py"}
+        {"kind": "body_contains", "file": "src/zhao/state.py", "name_path": "default_state_dir", "text": "state_dir.mkdir"},
+        {"kind": "body_contains", "file": "src/zhao/state.py", "name_path": "default_state_dir", "text": "return state_dir"},
+        {"kind": "body_not_contains", "file": "src/zhao/state.py", "name_path": "default_state_dir", "text": "p.mkdir"},
+        {"kind": "byte_equal_outside_body", "file": "src/zhao/state.py", "name_path": "default_state_dir"},
+        {"kind": "parses", "file": "src/zhao/state.py"}
       ]
     },
     {
       "id": "df-08",
       "category": "simplify-conditional",
       "navigation": true,
-      "target": {"file": "src/glyphon/resolve.py", "name_path": "_ts_module_candidates"},
+      "target": {"file": "src/zhao/resolve.py", "name_path": "_ts_module_candidates"},
       "instruction": "The TypeScript module-specifier candidate builder decides whether a specifier is relative using two separate startswith calls joined by `or`. Find that function and collapse those two calls into a single startswith call taking a tuple of the two prefixes. Keep the '.'/'..' membership test and every other line unchanged.",
       "checks": [
-        {"kind": "body_contains", "file": "src/glyphon/resolve.py", "name_path": "_ts_module_candidates", "text": "startswith(("},
-        {"kind": "body_not_contains", "file": "src/glyphon/resolve.py", "name_path": "_ts_module_candidates", "text": "or module.startswith"},
-        {"kind": "parses", "file": "src/glyphon/resolve.py"}
+        {"kind": "body_contains", "file": "src/zhao/resolve.py", "name_path": "_ts_module_candidates", "text": "startswith(("},
+        {"kind": "body_not_contains", "file": "src/zhao/resolve.py", "name_path": "_ts_module_candidates", "text": "or module.startswith"},
+        {"kind": "parses", "file": "src/zhao/resolve.py"}
       ]
     },
     {
       "id": "df-09",
       "category": "extend-error-message",
       "navigation": false,
-      "target": {"file": "src/glyphon/graph.py", "name_path": "set_resolved"},
-      "instruction": "In src/glyphon/graph.py, extend the ValueError message raised by `set_resolved` for an unknown symbol id: append the literal text ` — reindex the target file and retry` after the existing message, keeping the f-string and its {symbol_id} interpolation. Change no other line.",
+      "target": {"file": "src/zhao/graph.py", "name_path": "set_resolved"},
+      "instruction": "In src/zhao/graph.py, extend the ValueError message raised by `set_resolved` for an unknown symbol id: append the literal text ` — reindex the target file and retry` after the existing message, keeping the f-string and its {symbol_id} interpolation. Change no other line.",
       "checks": [
-        {"kind": "body_contains", "file": "src/glyphon/graph.py", "name_path": "set_resolved", "text": "reindex the target file and retry"},
-        {"kind": "body_contains", "file": "src/glyphon/graph.py", "name_path": "set_resolved", "text": "unknown symbol id"},
-        {"kind": "parses", "file": "src/glyphon/graph.py"}
+        {"kind": "body_contains", "file": "src/zhao/graph.py", "name_path": "set_resolved", "text": "reindex the target file and retry"},
+        {"kind": "body_contains", "file": "src/zhao/graph.py", "name_path": "set_resolved", "text": "unknown symbol id"},
+        {"kind": "parses", "file": "src/zhao/graph.py"}
       ]
     },
     {
       "id": "df-10",
       "category": "docstring",
       "navigation": true,
-      "target": {"file": "src/glyphon/resolve.py", "name_path": "MapResolver/resolve"},
+      "target": {"file": "src/zhao/resolve.py", "name_path": "MapResolver/resolve"},
       "instruction": "The bulk cold-index path resolves references through an in-memory mapper class instead of per-ref graph queries. That class's resolve method has no docstring. Find it and add a concise docstring stating that it mirrors the graph-backed resolver's rule engine over the staged maps. Do not change any code in the method.",
       "checks": [
-        {"kind": "body_has_docstring", "file": "src/glyphon/resolve.py", "name_path": "MapResolver/resolve"},
-        {"kind": "body_contains", "file": "src/glyphon/resolve.py", "name_path": "MapResolver/resolve", "text": "_resolve_core"},
-        {"kind": "parses", "file": "src/glyphon/resolve.py"}
+        {"kind": "body_has_docstring", "file": "src/zhao/resolve.py", "name_path": "MapResolver/resolve"},
+        {"kind": "body_contains", "file": "src/zhao/resolve.py", "name_path": "MapResolver/resolve", "text": "_resolve_core"},
+        {"kind": "parses", "file": "src/zhao/resolve.py"}
       ]
     },
     {
       "id": "df-11",
       "category": "rename-local",
       "navigation": true,
-      "target": {"file": "src/glyphon/graph.py", "name_path": "_rows"},
+      "target": {"file": "src/zhao/graph.py", "name_path": "_rows"},
       "instruction": "The store layer drains a ladybug query result into a list of rows through a small helper whose accumulator local has a terse three-letter name. Find that helper and rewrite its body renaming the accumulator to `rows`, keeping the while-has_next loop and the behavior identical.",
       "checks": [
-        {"kind": "body_contains", "file": "src/glyphon/graph.py", "name_path": "_rows", "text": "rows = []"},
-        {"kind": "body_contains", "file": "src/glyphon/graph.py", "name_path": "_rows", "text": "return rows"},
-        {"kind": "body_not_contains", "file": "src/glyphon/graph.py", "name_path": "_rows", "text": "out.append"},
-        {"kind": "parses", "file": "src/glyphon/graph.py"}
+        {"kind": "body_contains", "file": "src/zhao/graph.py", "name_path": "_rows", "text": "rows = []"},
+        {"kind": "body_contains", "file": "src/zhao/graph.py", "name_path": "_rows", "text": "return rows"},
+        {"kind": "body_not_contains", "file": "src/zhao/graph.py", "name_path": "_rows", "text": "out.append"},
+        {"kind": "parses", "file": "src/zhao/graph.py"}
       ]
     },
     {
       "id": "df-12",
       "category": "guard-clause",
       "navigation": false,
-      "target": {"file": "src/glyphon/read.py", "name_path": "impact"},
-      "instruction": "In src/glyphon/read.py, insert a guard clause at the top of `impact`'s body: return [] immediately when depth <= 0. Keep every other line unchanged.",
+      "target": {"file": "src/zhao/read.py", "name_path": "impact"},
+      "instruction": "In src/zhao/read.py, insert a guard clause at the top of `impact`'s body: return [] immediately when depth <= 0. Keep every other line unchanged.",
       "checks": [
-        {"kind": "body_contains", "file": "src/glyphon/read.py", "name_path": "impact", "text": "depth <= 0"},
-        {"kind": "byte_equal_outside_body", "file": "src/glyphon/read.py", "name_path": "impact"},
-        {"kind": "parses", "file": "src/glyphon/read.py"}
+        {"kind": "body_contains", "file": "src/zhao/read.py", "name_path": "impact", "text": "depth <= 0"},
+        {"kind": "byte_equal_outside_body", "file": "src/zhao/read.py", "name_path": "impact"},
+        {"kind": "parses", "file": "src/zhao/read.py"}
       ]
     }
   ]

@@ -1,7 +1,7 @@
 """Wrong-target helpers for the dogfood scorer (bug 441391b).
 
 Split out of runner.py to respect its <=500-line rule. Pure functions over
-the independent oracle: they never import glyphon or the engine.
+the independent oracle: they never import zhao or the engine.
 """
 
 from __future__ import annotations

@@ -1,7 +1,7 @@
 """Production write API (m2.md §3.1): resolve → splice → validate → preview.
 
 The splice and validation algorithms are ports of the frozen M0 spike
-(``glyphon.spike.edit`` / ``glyphon.spike.validate``); the spike is never
+(``zhao.spike.edit`` / ``zhao.spike.validate``); the spike is never
 imported here and stays unchanged as the B0 artifact. Preview never mutates
 anything. Apply journals the pre-image first, then writes via tmp+rename and
 reindexes through the incremental (per-file) indexer.
@@ -10,19 +10,19 @@ Error codes: unknown_target, ambiguous_target, stale_revision,
 syntax_rejected, unindexed_file. All refusals are structured and actionable.
 
 M3.2 (m3.md §3.2) adds insert_adjacent / delete / text_edit / batch in
-``glyphon.write_ops``, re-exported here so every op is importable from
-``glyphon.write``. SpliceResult/ApplyResult carry optional ``callers`` and
+``zhao.write_ops``, re-exported here so every op is importable from
+``zhao.write``. SpliceResult/ApplyResult carry optional ``callers`` and
 ``occurrences`` lists (defaulted; frozen M2 constructions stay valid).
 
 M3.6 (m3.md §3.6) binds every successful preview to the exact source bytes it
 used via ``SpliceResult.source_revision``. Each apply re-reads the file and
 refuses with ``stale_revision`` (zero mutation) if those bytes changed in the
 preview→commit window. Residual limitation: a check-to-write window against
-EXTERNAL editors remains — no lock can eliminate it; Glyphon writers serialize
+EXTERNAL editors remains — no lock can eliminate it; Zhao writers serialize
 via the store lock (0c93f84). File mode bits are preserved by ``atomic_write``;
 ownership/ACLs/xattrs are not (tmp+replace semantics), hard links are
 intentionally broken by the inode swap, and symlinks are replaced as regular
-files (see ``glyphon.journal.atomic_write``).
+files (see ``zhao.journal.atomic_write``).
 """
 
 from __future__ import annotations
@@ -34,11 +34,11 @@ import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from glyphon.graph import _rows
-from glyphon.indexer import index_repo
-from glyphon.journal import Journal, atomic_write, open_repo_journal, record
-from glyphon.packs import pack_for_path, parse_source
-from glyphon.read import Repo, outline
+from zhao.graph import _rows
+from zhao.indexer import index_repo
+from zhao.journal import Journal, atomic_write, open_repo_journal, record
+from zhao.packs import pack_for_path, parse_source
+from zhao.read import Repo, outline
 
 
 @dataclass(frozen=True)
@@ -349,7 +349,7 @@ def apply_replace_body(
 # M3.2 re-export (m3.md §3.2 import surface): the new ops live in write_ops
 # to keep both files under the repository's 500-line rule. Imported LAST so
 # every helper above is already bound when write_ops imports this module.
-from glyphon.write_ops import (  # noqa: E402
+from zhao.write_ops import (  # noqa: E402
     apply_batch,
     apply_delete,
     apply_insert_adjacent,

@@ -29,8 +29,8 @@ import sys
 import tempfile
 from pathlib import Path
 
-from glyphon.graph import _rows, init_schema, open_graph
-from glyphon.indexer import index_repo
+from zhao.graph import _rows, init_schema, open_graph
+from zhao.indexer import index_repo
 
 HERE = Path(__file__).resolve().parent
 RECALL_GATE = {"python": 0.95, "typescript": 0.90}
@@ -125,7 +125,7 @@ def main() -> int:
 
     manifest = json.loads((HERE / "manifest.json").read_text(encoding="utf-8"))
     results = []
-    with tempfile.TemporaryDirectory(prefix="glyphon-m1-resolution-") as td:
+    with tempfile.TemporaryDirectory(prefix="zhao-m1-resolution-") as td:
         tmp = Path(td)
         for lang in ("python", "typescript"):
             results.append(_evaluate(lang, manifest[lang], tmp))

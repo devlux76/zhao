@@ -9,8 +9,8 @@ shape the M1 TS suite uses), never the resolver internals.
 
 from pathlib import Path
 
-from glyphon.graph import _rows, init_schema, open_graph
-from glyphon.indexer import index_repo
+from zhao.graph import _rows, init_schema, open_graph
+from zhao.indexer import index_repo
 
 
 def write_repo(tmp_path, name: str, sources: dict) -> Path:

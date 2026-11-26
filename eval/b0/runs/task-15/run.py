@@ -1,6 +1,6 @@
 """Task 15 driver: two sequential replace_body edits to `step`.
 
-All modifications go through the Glyphon spike surface only:
+All modifications go through the Zhao spike surface only:
 parse / find_function / replace_body / validate. final.py is written
 as the exact bytes returned by the second replace_body.
 """
@@ -8,9 +8,9 @@ as the exact bytes returned by the second replace_body.
 import json
 from pathlib import Path
 
-from glyphon.spike.parser import parse, find_function
-from glyphon.spike.edit import replace_body
-from glyphon.spike.validate import validate
+from zhao.spike.parser import parse, find_function
+from zhao.spike.edit import replace_body
+from zhao.spike.validate import validate
 
 HERE = Path(__file__).resolve().parent
 SOURCE = HERE.parent.parent / "tasks" / "task-15" / "source.py"

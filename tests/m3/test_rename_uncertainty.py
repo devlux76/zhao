@@ -13,8 +13,8 @@ acceptable, under-flagging NOT):
   never edited (0 false edits).
 """
 
-from glyphon.read import uses
-from glyphon.rename import apply_rename, preview_rename
+from zhao.read import uses
+from zhao.rename import apply_rename, preview_rename
 from m2.conftest import build_indexed_repo, journal_entries  # noqa: F401 (fixture)
 from m3.rename_util import (
     ATTR_SOURCES,

@@ -9,9 +9,9 @@ import hashlib
 
 import pytest
 
-from glyphon.graph import init_schema, open_graph, replace_file, resolve_ref
-from glyphon.indexer import index_repo
-from glyphon.packs import get_pack
+from zhao.graph import init_schema, open_graph, replace_file, resolve_ref
+from zhao.indexer import index_repo
+from zhao.packs import get_pack
 from m1.conftest import rows
 
 

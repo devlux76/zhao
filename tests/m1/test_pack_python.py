@@ -5,7 +5,7 @@ Plus the CRLF / tab-indented fixture variants listed in m1-tests.md §1.
 
 import pytest
 
-from glyphon.packs import ExtractedImport, get_pack, pack_for_path
+from zhao.packs import ExtractedImport, get_pack, pack_for_path
 
 
 def _extract(source: bytes):

@@ -20,7 +20,7 @@ from typing import Callable
 
 import ladybug
 
-from glyphon.packs import (
+from zhao.packs import (
     ExtractedImport,
     ExtractedRef,
     ExtractedSymbol,
@@ -472,12 +472,12 @@ def refresh_resolution(
         raise
 
 
-# --- resolution machinery re-exports (moved to glyphon.resolve) --------------
+# --- resolution machinery re-exports (moved to zhao.resolve) --------------
 # graph.py outgrew the 500-line hook limit; the resolution machinery now lives
-# in glyphon.resolve, but tests/eval import these names from glyphon.graph.
+# in zhao.resolve, but tests/eval import these names from zhao.graph.
 # Only the module object is imported here and attributes resolve lazily
 # (PEP 562), so the graph <-> resolve cycle is safe in either import order.
-from glyphon import resolve as _resolve  # noqa: E402
+from zhao import resolve as _resolve  # noqa: E402
 
 _RESOLVE_EXPORTS = frozenset(
     {

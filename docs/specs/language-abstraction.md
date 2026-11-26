@@ -1,14 +1,14 @@
 # Language-Pack Abstraction Refactor (bug 3f80bdc)
 
 Status: draft · Owner: orchestrator · Post-M3, BEFORE TIOBE wave-1
-([language-packs.md](../language-packs.md), coverage card glyphon:b393039).
+([language-packs.md](../language-packs.md), coverage card zhao:b393039).
 Independent review finding 4 (issue #4): language-specific behavior leaks
 into the core engine via `lang` branches; move it behind the pack contract.
 Incremental refactor, NOT a rewrite. The shared resolution rule engine stays.
 
 ## 1. Current branching surface (verified)
 
-`src/glyphon/resolve.py` branches on `lang` for:
+`src/zhao/resolve.py` branches on `lang` for:
 - module→file candidates: `_module_candidates` (Python ancestor source-roots
   + exactly-one) vs `_ts_module_candidates` (TS relative/bare); selected at
   the mapper (`_module_to_file` / `_ts_module_to_file`).

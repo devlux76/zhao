@@ -1,11 +1,11 @@
-"""Task 16 driver: replace body of `noop` with `pass` via the Glyphon spike surface."""
+"""Task 16 driver: replace body of `noop` with `pass` via the Zhao spike surface."""
 import json
 import sys
 from pathlib import Path
 
-from glyphon.spike.parser import parse, find_function, AmbiguousTarget
-from glyphon.spike.edit import replace_body
-from glyphon.spike.validate import validate
+from zhao.spike.parser import parse, find_function, AmbiguousTarget
+from zhao.spike.edit import replace_body
+from zhao.spike.validate import validate
 
 ROOT = Path(__file__).resolve().parents[4]  # repo root
 SRC = ROOT / "eval/b0/tasks/task-16/source.py"

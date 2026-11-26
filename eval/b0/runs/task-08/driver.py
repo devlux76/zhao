@@ -1,4 +1,4 @@
-"""Task 08 driver: replace body of `double` via the Glyphon spike surface.
+"""Task 08 driver: replace body of `double` via the Zhao spike surface.
 
 Preservation requirement: source.py is CRLF everywhere; the output must
 contain no bare LF. All code modification goes through replace_body.
@@ -7,9 +7,9 @@ contain no bare LF. All code modification goes through replace_body.
 import json
 from pathlib import Path
 
-from glyphon.spike.parser import AmbiguousTarget, find_function, parse
-from glyphon.spike.edit import replace_body
-from glyphon.spike.validate import validate
+from zhao.spike.parser import AmbiguousTarget, find_function, parse
+from zhao.spike.edit import replace_body
+from zhao.spike.validate import validate
 
 HERE = Path(__file__).resolve().parent
 TASK = HERE.parent.parent / "tasks" / "task-08"

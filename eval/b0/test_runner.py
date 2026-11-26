@@ -11,8 +11,8 @@ replay, and the CLI exit codes.
 import json
 
 import runner
-from glyphon.spike.edit import replace_body
-from glyphon.spike.parser import find_function, parse
+from zhao.spike.edit import replace_body
+from zhao.spike.parser import find_function, parse
 
 
 def _edit(source: bytes, name: str, new_body: str, indent: str = "    ") -> bytes:

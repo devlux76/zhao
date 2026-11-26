@@ -9,7 +9,7 @@ refuses with the list, non-strict applies provable sites and carries warnings.
 The multi-file commit journals one pre-image per file under ONE batch_id,
 writes each file atomically, re-verifies disk immediately before each write,
 reindexes ONCE, and rolls back every already-written file from its pre-image
-on a mid-batch failure. ``undo_batch`` in glyphon.journal reverses the batch.
+on a mid-batch failure. ``undo_batch`` in zhao.journal reverses the batch.
 """
 
 from __future__ import annotations
@@ -19,12 +19,12 @@ import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from glyphon.graph import _rows
-from glyphon.indexer import index_repo  # top-level binding (spy convention, pinned)
-from glyphon.journal import Journal, atomic_write, open_repo_journal, record
-from glyphon.packs import ExtractedRef
-from glyphon.read import Repo, outline
-from glyphon.rename_sites import (
+from zhao.graph import _rows
+from zhao.indexer import index_repo  # top-level binding (spy convention, pinned)
+from zhao.journal import Journal, atomic_write, open_repo_journal, record
+from zhao.packs import ExtractedRef
+from zhao.read import Repo, outline
+from zhao.rename_sites import (
     ImportBinding,
     definition_range,
     enclosing_symbol,
@@ -32,8 +32,8 @@ from glyphon.rename_sites import (
     module_bound_names,
     whole_word_ranges,
 )
-from glyphon.resolve import resolve_ref
-from glyphon.write import (
+from zhao.resolve import resolve_ref
+from zhao.write import (
     _bytes_changed,
     _candidates,
     _indexed_file,

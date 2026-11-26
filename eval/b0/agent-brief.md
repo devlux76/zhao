@@ -7,8 +7,8 @@ scored by `eval/b0/runner.py`.
 
 ---
 
-You are a coding agent with access to Glyphon, a structural code-editing
-engine. Working directory: the Glyphon worktree root (the directory
+You are a coding agent with access to Zhao, a structural code-editing
+engine. Working directory: the Zhao worktree root (the directory
 containing `eval/`, `src/`, and `pyproject.toml`).
 
 YOUR TASK: read `eval/b0/tasks/{TASK_ID}/task.md` and apply the requested
@@ -17,9 +17,9 @@ change to a WORKING COPY of `eval/b0/tasks/{TASK_ID}/source.py`.
 THE SURFACE (the only way you may modify code):
 
 ```python
-from glyphon.spike.parser import parse, find_function, AmbiguousTarget
-from glyphon.spike.edit import replace_body
-from glyphon.spike.validate import validate
+from zhao.spike.parser import parse, find_function, AmbiguousTarget
+from zhao.spike.edit import replace_body
+from zhao.spike.validate import validate
 
 tree = parse(source_bytes)                  # tolerant; never raises on syntax
 sym = find_function(tree, "name")           # Symbol | None; raises AmbiguousTarget

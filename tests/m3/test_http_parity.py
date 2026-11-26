@@ -2,7 +2,7 @@
 (m3.md §3.4).
 
 Red-first: the current ``main()`` ignores argv and runs stdio only, so
-``python -m glyphon.mcp_server --http ...`` starts a STDIO server and NOTHING
+``python -m zhao.mcp_server --http ...`` starts a STDIO server and NOTHING
 binds the HTTP port (probed: connection refused). Every HTTP leg here therefore
 fails at connect — a clean, timeout-bounded CONNECTION red, never a hang. The
 stdio legs for the frozen read/replace_body requests still succeed, so those
@@ -13,7 +13,7 @@ Parity strategy (flagged): two equivalent fresh fixtures per case (identical
 bytes, distinct roots + state dirs), one per transport; payloads compared
 byte-for-byte after normalizing ONLY the absolute repo root and the random uuid4
 batch_id (both differ across any two fresh fixtures). Fresh server per transport
-per case. Hermetic: GLYPHON_STATE_DIR -> tmp, loopback only, free port per server,
+per case. Hermetic: ZHAO_STATE_DIR -> tmp, loopback only, free port per server,
 subprocess always reaped.
 """
 

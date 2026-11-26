@@ -7,10 +7,10 @@ Probed against the INSTALLED mcp 2.3.0 (not guessed): the client factory is
 the older ``streamablehttp_client`` name does not exist here), it yields a
 2-tuple (read_stream, write_stream), and the server endpoint is the SDK default
 ``/mcp`` (``MCPServer.run_streamable_http_async(host, port, streamable_http_path
-='/mcp')``). No glyphon.mcp_server import, so the suite stays collectable while
+='/mcp')``). No zhao.mcp_server import, so the suite stays collectable while
 the HTTP entry is absent (red-first).
 
-Hermetic: every server subprocess gets GLYPHON_STATE_DIR pointed at a fresh
+Hermetic: every server subprocess gets ZHAO_STATE_DIR pointed at a fresh
 pytest tmp dir; loopback (127.0.0.1) only; a free port per server via a bind-0
 probe; the subprocess is ALWAYS reaped (terminate -> wait -> kill on timeout) in
 a finally block, and each client lifecycle runs inside one asyncio.run under
@@ -83,15 +83,15 @@ def mk_repo(root: Path, sources: dict) -> Path:
 
 def stdio_params(root: Path, state: Path, cwd: Path) -> StdioServerParameters:
     return StdioServerParameters(
-        command=sys.executable, args=["-m", "glyphon.mcp_server"],
-        env={"GLYPHON_STATE_DIR": str(state)}, cwd=str(cwd),
+        command=sys.executable, args=["-m", "zhao.mcp_server"],
+        env={"ZHAO_STATE_DIR": str(state)}, cwd=str(cwd),
     )
 
 
 def _http_env(state: Path) -> dict:
     env = {k: v for k, v in os.environ.items()
-           if k not in ("GLYPHON_HTTP_HOST", "GLYPHON_HTTP_PORT")}
-    env["GLYPHON_STATE_DIR"] = str(state)
+           if k not in ("ZHAO_HTTP_HOST", "ZHAO_HTTP_PORT")}
+    env["ZHAO_STATE_DIR"] = str(state)
     return env
 
 
@@ -111,14 +111,14 @@ def _wait_port(port: int, proc: subprocess.Popen) -> None:
 
 @contextmanager
 def http_server(root: Path, state: Path, cwd: Path):
-    """Spawn ``python -m glyphon.mcp_server --http`` on a free loopback port.
+    """Spawn ``python -m zhao.mcp_server --http`` on a free loopback port.
 
     Yields SimpleNamespace(url, port, proc). ALWAYS reaps the subprocess on exit
     (normal, error, or cancellation): terminate -> wait -> kill. No orphans.
     """
     port = free_port()
     proc = subprocess.Popen(
-        [sys.executable, "-m", "glyphon.mcp_server",
+        [sys.executable, "-m", "zhao.mcp_server",
          "--http", "--host", "127.0.0.1", "--port", str(port)],
         stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
         env=_http_env(state), cwd=str(cwd),

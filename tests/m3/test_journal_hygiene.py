@@ -34,10 +34,10 @@ from types import SimpleNamespace
 import pytest
 from mcp import StdioServerParameters
 
-from glyphon.indexer import index_repo
-from glyphon.journal import open_journal, record
-from glyphon.read import activate_repo
-from glyphon.write import apply_replace_body
+from zhao.indexer import index_repo
+from zhao.journal import open_journal, record
+from zhao.read import activate_repo
+from zhao.write import apply_replace_body
 from m2.mcp_util import connected, err, ok, run
 
 A_BYTES = b"def add(a, b):\n    return a + b\n"
@@ -61,8 +61,8 @@ def _mkrepo(root: Path, source: bytes) -> Path:
 def _params(root: Path, state: Path) -> StdioServerParameters:
     return StdioServerParameters(
         command=sys.executable,
-        args=["-m", "glyphon.mcp_server"],
-        env={"GLYPHON_STATE_DIR": str(state)},
+        args=["-m", "zhao.mcp_server"],
+        env={"ZHAO_STATE_DIR": str(state)},
         cwd=str(root.parent),
     )
 

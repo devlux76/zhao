@@ -63,8 +63,8 @@ Files under `tests/m3/`. Reuse m1/m2 fixture builders where practical.
 | surface: rename | preview sites/uncertainty; strict scope_uncertain envelope; apply updates callers; undo {batch_id, apply:true} restores ALL files |
 | recover at activate | crash-state fixture (journal row, disk at pre-image) ⇒ activate_repo reconciles (row cleared) per §3.6 |
 
-Entry: `python -m glyphon.mcp_server --http [--host H --port P]` (env
-GLYPHON_HTTP_HOST/PORT, default 127.0.0.1:8765); console script glyphon-mcp
+Entry: `python -m zhao.mcp_server --http [--host H --port P]` (env
+ZHAO_HTTP_HOST/PORT, default 127.0.0.1:8765); console script zhao-mcp
 stays stdio. Tests drive HTTP via the mcp SDK streamable-HTTP client
 (probe the installed 2.x API), free port per test, subprocess always reaped.
 

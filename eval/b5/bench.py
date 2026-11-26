@@ -39,9 +39,9 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from gen_repo import SIZES, expected_counts, generate  # noqa: E402
 
-from glyphon.graph import init_schema, open_graph  # noqa: E402
-from glyphon.indexer import index_repo  # noqa: E402
-from glyphon.read import Repo, impact, uses, where  # noqa: E402
+from zhao.graph import init_schema, open_graph  # noqa: E402
+from zhao.indexer import index_repo  # noqa: E402
+from zhao.read import Repo, impact, uses, where  # noqa: E402
 
 DEFAULT_SEED = 20261123
 QUERIES_PER_API = 120  # >=100 per API on the 10k repo (spec §2)
@@ -114,7 +114,7 @@ def phase_cold(workdir: Path, n: int, single_core: bool, progress_every: int = 5
     g = _open(repo, workdir / "store-cold", single_core)
     # Measurement-only progress instrumentation: count committed per-file
     # writes so long (10k) runs are observable; restored afterwards.
-    import glyphon.indexer as indexer_mod
+    import zhao.indexer as indexer_mod
 
     orig_replace = indexer_mod.replace_file
     state = {"done": 0, "t0": time.perf_counter()}
@@ -295,7 +295,7 @@ def selftest() -> int:
         print(f"  [{'ok' if cond else 'FAIL'}] {msg}")
         ok = ok and cond
 
-    with tempfile.TemporaryDirectory(prefix="glyphon-b5-selftest-") as td:
+    with tempfile.TemporaryDirectory(prefix="zhao-b5-selftest-") as td:
         tmp = Path(td)
         n, seed = SIZES["tiny"], DEFAULT_SEED
         # determinism: same seed -> byte-identical repos
@@ -359,7 +359,7 @@ def main() -> int:
         n = int(args.size)
     phases = ["gen", "cold", "incremental", "queries"] if args.phase == "all" else args.phase.split(",")
     if args.workdir is None:
-        with tempfile.TemporaryDirectory(prefix=f"glyphon-b5-{args.size}-") as td:
+        with tempfile.TemporaryDirectory(prefix=f"zhao-b5-{args.size}-") as td:
             results = run_phases(Path(td), n, args.seed, phases, args.queries_per_api)
             _print_summary(results)
     else:

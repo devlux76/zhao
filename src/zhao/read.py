@@ -10,10 +10,10 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
-from glyphon.graph import Graph, _rows, init_schema, name_path_map, open_graph
-from glyphon.indexer import stale_files
-from glyphon.packs import pack_for_path
-from glyphon.state import repo_store_dir
+from zhao.graph import Graph, _rows, init_schema, name_path_map, open_graph
+from zhao.indexer import stale_files
+from zhao.packs import pack_for_path
+from zhao.state import repo_store_dir
 
 
 @dataclass

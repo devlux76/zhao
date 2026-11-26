@@ -1,6 +1,6 @@
-# Driving Glyphon: the navigate → address → edit → validate loop
+# Driving Zhao: the navigate → address → edit → validate loop
 
-Glyphon edits code **structurally**: you target a symbol by `name_path`, not by
+Zhao edits code **structurally**: you target a symbol by `name_path`, not by
 line number, and every mutation refreshes the code graph and cross-file
 resolution. Never emit line numbers or diffs as input — they are outputs
 (previews), not addresses.
@@ -73,7 +73,7 @@ with `isError=true`. Re-read and retry — do not guess:
 - `no_active_repo` — you called a read/write tool before `activate_repo`.
   Activate first.
 
-If files changed outside Glyphon, `status` reports them `stale`; run `reindex`
+If files changed outside Zhao, `status` reports them `stale`; run `reindex`
 to refresh the graph (resolution preserved) before editing.
 
 ## When to undo

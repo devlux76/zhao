@@ -20,7 +20,7 @@ from pathlib import Path
 
 import pytest
 
-from glyphon.indexer import _walk_stats, index_repo
+from zhao.indexer import _walk_stats, index_repo
 
 from m1.conftest import _write_proj, rows
 from m3.conftest import (

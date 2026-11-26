@@ -2,7 +2,7 @@
 (split from test_write_ops.py for the repository's <=500-line rule; test
 bodies unchanged).
 
-Pure: imports NO glyphon.write code, so this module stays importable while
+Pure: imports NO zhao.write code, so this module stays importable while
 the ops are absent (red-first collection errors live in the test modules).
 Corpus ground truth (probed via the oracle): arith.py add (0,31,19,31),
 sub (33,64,52,64); uses(add) == [caller.py/use_add]; uses(sub) == [];
@@ -11,7 +11,7 @@ sub (33,64,52,64); uses(add) == [caller.py/use_add]; uses(sub) == [];
 
 import hashlib
 
-from glyphon.read import outline
+from zhao.read import outline
 from m1.conftest import live_definitions
 
 MUL_CODE = "def mul(a, b):\n    return a * b\n"

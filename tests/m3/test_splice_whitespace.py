@@ -22,8 +22,8 @@ unsynced engine fix) observable as RED.
 import pytest
 
 from eval.dogfood import oracle as oracle_mod
-from glyphon.read import outline
-from glyphon.write import apply_replace_body, preview_replace_body
+from zhao.read import outline
+from zhao.write import apply_replace_body, preview_replace_body
 from m2.conftest import build_indexed_repo  # noqa: F401 (imported fixture)
 
 DOC_SOURCE = (

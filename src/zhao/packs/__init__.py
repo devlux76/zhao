@@ -198,9 +198,9 @@ def supported_extensions() -> frozenset[str]:
     return frozenset(e for p in _REGISTRY.values() for e in p.extensions)
 
 
-from glyphon.packs.go import GoPack  # noqa: E402  (registry bootstrap)
-from glyphon.packs.python import PythonPack  # noqa: E402
-from glyphon.packs.typescript import TypeScriptPack  # noqa: E402
+from zhao.packs.go import GoPack  # noqa: E402  (registry bootstrap)
+from zhao.packs.python import PythonPack  # noqa: E402
+from zhao.packs.typescript import TypeScriptPack  # noqa: E402
 
 _REGISTRY: dict[str, LanguagePack] = {
     "python": PythonPack(),

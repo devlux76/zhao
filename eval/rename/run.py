@@ -36,10 +36,10 @@ import sys
 import tempfile
 from pathlib import Path
 
-from glyphon.graph import _rows, init_schema, open_graph
-from glyphon.indexer import index_repo
-from glyphon.read import Repo
-from glyphon.rename import apply_rename, preview_rename  # RED until M3.3 lands
+from zhao.graph import _rows, init_schema, open_graph
+from zhao.indexer import index_repo
+from zhao.read import Repo
+from zhao.rename import apply_rename, preview_rename  # RED until M3.3 lands
 
 HERE = Path(__file__).resolve().parent
 MIN_CASES = 8  # guards against a vacuously-passing tiny corpus
@@ -256,7 +256,7 @@ def main() -> int:
     corpus_cases = {p.name for p in (HERE / "corpus").iterdir() if p.is_dir()}
     coverage_ok = set(manifest) == corpus_cases and len(manifest) >= MIN_CASES
     results = []
-    with tempfile.TemporaryDirectory(prefix="glyphon-rename-") as td:
+    with tempfile.TemporaryDirectory(prefix="zhao-rename-") as td:
         tmp = Path(td)
         for case in sorted(manifest):
             results.append(_evaluate(case, manifest[case], tmp))

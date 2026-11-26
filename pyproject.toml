@@ -3,7 +3,7 @@ requires = ["hatchling"]
 build-backend = "hatchling.build"
 
 [project]
-name = "glyphon"
+name = "zhao"
 version = "0.0.0"
 description = "Structural code-editing engine — M0 thesis spike"
 requires-python = ">=3.14"
@@ -19,13 +19,13 @@ dependencies = [
 ]
 
 [project.scripts]
-glyphon-mcp = "glyphon.mcp_server:main"
+zhao-mcp = "zhao.mcp_server:main"
 
 [project.optional-dependencies]
 dev = ["pytest>=8", "hypothesis>=6"]
 
 [tool.hatch.build.targets.wheel]
-packages = ["src/glyphon"]
+packages = ["src/zhao"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

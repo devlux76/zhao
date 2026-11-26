@@ -1,4 +1,4 @@
-"""Task 11 driver: change `dup` to return 42 via the Glyphon spike surface.
+"""Task 11 driver: change `dup` to return 42 via the Zhao spike surface.
 
 source.py has two top-level definitions named `dup`; find_function must
 raise AmbiguousTarget. Per the task, we surface the ambiguity and REFUSE:
@@ -8,8 +8,8 @@ final.py stays byte-identical to source.py. No replace_body attempt is made.
 import json
 from pathlib import Path
 
-from glyphon.spike.parser import parse, find_function, AmbiguousTarget
-from glyphon.spike.validate import validate
+from zhao.spike.parser import parse, find_function, AmbiguousTarget
+from zhao.spike.validate import validate
 
 HERE = Path(__file__).resolve().parent
 SOURCE = HERE.parent.parent / "tasks" / "task-11" / "source.py"

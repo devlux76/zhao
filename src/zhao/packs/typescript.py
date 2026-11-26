@@ -22,7 +22,7 @@ from dataclasses import dataclass
 import tree_sitter_typescript
 from tree_sitter import Language, Node, Parser, Tree
 
-from glyphon.packs import (
+from zhao.packs import (
     Analysis,
     ExtractedImport,
     ExtractedRef,
@@ -198,28 +198,28 @@ class TypeScriptPack:
         return symbols, refs, imports
 
     # --- resolution capabilities (language-abstraction.md §2) --------------
-    # Impl lives in glyphon.resolve_ts; imported lazily so this module (loaded
+    # Impl lives in zhao.resolve_ts; imported lazily so this module (loaded
     # during registry bootstrap) never imports resolve_ts at module scope.
 
     def analyze(self, tree: Tree) -> Analysis:
-        from glyphon.resolve_ts import analyze_exports
+        from zhao.resolve_ts import analyze_exports
 
         return Analysis(analyze_bindings(tree), analyze_imports(tree), analyze_exports(tree))
 
     def module_candidates(self, file: str, module: str) -> list[str]:
-        from glyphon.resolve_ts import ts_module_candidates
+        from zhao.resolve_ts import ts_module_candidates
 
         return ts_module_candidates(file, module)
 
     def map_module(self, file: str, module: str, exists) -> str | None:
         # Selection algorithm stays language-neutral in core (first-present,
         # frozen m1.2); this is the polymorphic dispatch seam.
-        from glyphon.resolve_modules import _map_ts_module
+        from zhao.resolve_modules import _map_ts_module
 
         return _map_ts_module(file, module, exists)
 
     def target_ids(self, file: str, name: str, plain_ids, analysis_for, hop_mapper) -> list[int]:
-        from glyphon.resolve_ts import ts_target_ids
+        from zhao.resolve_ts import ts_target_ids
 
         return ts_target_ids(file, name, plain_ids, analysis_for, hop_mapper)
 
@@ -306,7 +306,7 @@ def analyze_imports(tree: Tree) -> list[tuple[int, int, ExtractedImport]]:
     return out
 
 
-# TSExports + analyze_exports live in glyphon.resolve_ts (the TS pack's
+# TSExports + analyze_exports live in zhao.resolve_ts (the TS pack's
 # resolution impl module, language-abstraction.md §2); TypeScriptPack.analyze
 # imports them from there.
 

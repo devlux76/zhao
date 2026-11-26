@@ -1,4 +1,4 @@
-# Glyphon — Supply Chain & Packaging
+# Zhao — Supply Chain & Packaging
 
 Status: draft v0.2 · The goal is to **defeat supply-chain attacks**. Build,
 pinning, dependency policy, and distribution.
@@ -76,16 +76,16 @@ never infect the core.
 
 ```yaml
 services:
-  glyphon:        # our code + embedded Ladybug graph (NOT a separate DB service)
-    image: glyphon: pinned-digest
-    volumes: [ "<repo>:/repo", "glyphon-state:/state" ]
+  zhao:        # our code + embedded Ladybug graph (NOT a separate DB service)
+    image: zhao: pinned-digest
+    volumes: [ "<repo>:/repo", "zhao-state:/state" ]
   qdrant:         # vectors — standard block
     image: qdrant/qdrant: pinned-digest
   embedder:       # dev/test default: dockerized EmbeddingGemma2 (embeddings.md)
     image: <vLLM or Ollama or Model Runner>: pinned-digest
 ```
 
-Ladybug is embedded in the `glyphon` container — it is a library, not a
+Ladybug is embedded in the `zhao` container — it is a library, not a
 microservice. The dev compose stack runs the **dockerized embedder** by default
 so we test the real containerized path without a hosted inference bill
 ([embeddings.md](embeddings.md)).

@@ -1,6 +1,6 @@
 """Task 07 driver: replace body of `bump`, preserving surrounding comments.
 
-All code modification goes through the Glyphon spike surface
+All code modification goes through the Zhao spike surface
 (parse / find_function / replace_body / validate). final.py is written
 only as the exact bytes returned by replace_body.
 """
@@ -8,9 +8,9 @@ only as the exact bytes returned by replace_body.
 import json
 from pathlib import Path
 
-from glyphon.spike.parser import AmbiguousTarget, find_function, parse
-from glyphon.spike.edit import replace_body
-from glyphon.spike.validate import validate
+from zhao.spike.parser import AmbiguousTarget, find_function, parse
+from zhao.spike.edit import replace_body
+from zhao.spike.validate import validate
 
 RUN = Path(__file__).resolve().parent
 TASK = RUN.parent.parent / "tasks" / "task-07"

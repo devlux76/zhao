@@ -1,9 +1,10 @@
 """MCP stdio server (m2.md §3.4) — surface:1, one active repo per process.
 
-Entry: ``python -m glyphon.mcp_server`` (console script ``glyphon-mcp``).
+Entry: ``python -m zhao.mcp_server`` (console script ``zhao-mcp``).
 Drive it with the official ``mcp`` SDK client over stdio. The state dir is
-``GLYPHON_STATE_DIR`` when set, else ``default_state_dir()`` (hermetic tests
-point it at a tmp dir).
+``ZHAO_STATE_DIR`` when set, else ``GLYPHON_STATE_DIR`` for pre-rebrand
+installations, else ``default_state_dir()`` (hermetic tests point it at a
+tmp dir).
 
 Wire contract (m2.md §3.4 "Resolved shapes (M2.2 red phase)"): every tool
 returns a single JSON payload as the FIRST TextContent. Success ⇒
@@ -21,7 +22,7 @@ tool returns a ``CallToolResult`` directly (a documented pass-through in
 Resolution preservation (m2.md §4): apply/undo/reindex all run the M1
 incremental indexer + resolution refresh (write.py / journal.py already do),
 so a new call created by an edit becomes a resolved USES edge and existing
-cross-file uses survive. Glyphon is graph + resolution + AST editing.
+cross-file uses survive. Zhao is graph + resolution + AST editing.
 """
 
 from __future__ import annotations
@@ -35,23 +36,23 @@ from pathlib import Path
 from mcp.server.mcpserver import MCPServer
 from mcp_types import CallToolResult, TextContent
 
-from glyphon import read, write
-from glyphon.indexer import index_repo
-from glyphon.journal import (
+from zhao import read, write
+from zhao.indexer import index_repo
+from zhao.journal import (
     UndoResult, open_repo_journal, peek_last, recover, undo_batch, undo_last,
 )
-from glyphon.state import default_state_dir
+from zhao.state import default_state_dir
 
 SURFACE = 1
 
 _LOOP = (
-    "Glyphon loop: navigate (where/outline/uses/impact/search) -> address by "
+    "Zhao loop: navigate (where/outline/uses/impact/search) -> address by "
     "name_path (inspect) -> replace_body PREVIEW first (apply=false dry-run) -> "
     "apply=true -> validate (diagnostics). Refusals are structured and "
     "actionable: re-read and retry. Never emit line numbers/diffs as input."
 )
 
-server = MCPServer(name="glyphon", version="0.0.0", instructions=_LOOP)
+server = MCPServer(name="zhao", version="0.0.0", instructions=_LOOP)
 
 # One active repo per process. Re-activation closes the previous Ladybug handle
 # first (two live handles on one store corrupt it).
@@ -61,8 +62,17 @@ _active: read.Repo | None = None
 # --- state / handle helpers --------------------------------------------------
 
 
+def _env(name: str, legacy: str, default: str) -> str:
+    """Read ``name``, falling back to the pre-rebrand ``legacy`` variable."""
+    if name in os.environ:
+        return os.environ[name]
+    if legacy in os.environ:
+        return os.environ[legacy]
+    return default
+
+
 def _state_dir() -> Path:
-    env = os.environ.get("GLYPHON_STATE_DIR")
+    env = _env("ZHAO_STATE_DIR", "GLYPHON_STATE_DIR", "")
     return Path(env) if env else default_state_dir()
 
 
@@ -440,7 +450,7 @@ def reindex() -> CallToolResult:
 
 # M3.4: the five additive tools register on this SAME server instance, so the
 # stdio and streamable-HTTP transports expose identical tool sets/schemas.
-from glyphon.mcp_surface import register_surface  # noqa: E402
+from zhao.mcp_surface import register_surface  # noqa: E402
 
 register_surface(
     server,
@@ -457,23 +467,24 @@ _DEFAULT_HTTP_PORT = 8765
 
 
 def main() -> None:
-    """stdio by default (console script unchanged); --http serves /mcp."""
+    """stdio by default (console script zhao-mcp); --http serves /mcp."""
     parser = argparse.ArgumentParser(
-        prog="glyphon-mcp",
-        description="Glyphon MCP server (stdio by default, or --http transport)",
+        prog="zhao-mcp",
+        description="Zhao MCP server (stdio by default, or --http transport)",
     )
     parser.add_argument(
         "--http", action="store_true",
         help="serve streamable-HTTP at /mcp instead of stdio",
     )
     parser.add_argument(
-        "--host", default=os.environ.get("GLYPHON_HTTP_HOST", _DEFAULT_HTTP_HOST),
-        help="loopback host for --http (env GLYPHON_HTTP_HOST)",
+        "--host",
+        default=_env("ZHAO_HTTP_HOST", "GLYPHON_HTTP_HOST", _DEFAULT_HTTP_HOST),
+        help="loopback host for --http (env ZHAO_HTTP_HOST)",
     )
     parser.add_argument(
         "--port", type=int,
-        default=int(os.environ.get("GLYPHON_HTTP_PORT", str(_DEFAULT_HTTP_PORT))),
-        help="port for --http (env GLYPHON_HTTP_PORT)",
+        default=int(_env("ZHAO_HTTP_PORT", "GLYPHON_HTTP_PORT", str(_DEFAULT_HTTP_PORT))),
+        help="port for --http (env ZHAO_HTTP_PORT)",
     )
     args = parser.parse_args()
     if args.http:

@@ -10,7 +10,7 @@ from pathlib import Path
 
 import platformdirs
 
-from glyphon.state import default_state_dir, repo_store_dir
+from zhao.state import default_state_dir, repo_store_dir
 
 
 def test_default_state_dir(tmp_path, monkeypatch):
@@ -20,7 +20,7 @@ def test_default_state_dir(tmp_path, monkeypatch):
     )
     # cover `from platformdirs import user_state_dir` style imports too
     monkeypatch.setattr(
-        "glyphon.state.user_state_dir",
+        "zhao.state.user_state_dir",
         lambda appname, **kw: str(fake_root / appname),
         raising=False,
     )
@@ -28,8 +28,8 @@ def test_default_state_dir(tmp_path, monkeypatch):
     p = default_state_dir()
 
     assert isinstance(p, Path)
-    assert p.name == "glyphon"
-    assert p == fake_root / "glyphon"
+    assert p.name == "zhao"
+    assert p == fake_root / "zhao"
 
 
 def test_repo_store_dir_deterministic(tmp_path):

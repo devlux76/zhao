@@ -11,16 +11,16 @@ The structural body is spliced with the independent dogfood oracle (same byte ru
 
 | task | target | lines | struct chars | diff chars | char ratio | struct tok | diff tok | addr ratio | equal bytes |
 | --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |
-| b2-01 | `src/glyphon/indexer.py:_has_pack_suffix` | 61-65 | 468 | 449 | 0.959 (95.9%) | 117 | 113 | 0.814 (81.4%) | yes |
-| b2-02 | `src/glyphon/graph.py:symbol_id` | 167-169 | 380 | 492 | 1.295 (129.5%) | 95 | 123 | 0.909 (90.9%) | yes |
-| b2-03 | `src/glyphon/graph.py:ref_id` | 173-174 | 286 | 423 | 1.479 (147.9%) | 72 | 106 | 0.946 (94.6%) | yes |
-| b2-04 | `src/glyphon/graph.py:enclosing_for` | 150-163 | 728 | 440 | 0.604 (60.4%) | 182 | 110 | 0.864 (86.4%) | yes |
-| b2-05 | `src/glyphon/state.py:default_state_dir` | 14-17 | 333 | 377 | 1.132 (113.2%) | 84 | 95 | 0.800 (80.0%) | yes |
-| b2-06 | `src/glyphon/state.py:repo_store_dir` | 21-28 | 593 | 476 | 0.803 (80.3%) | 149 | 119 | 0.829 (82.9%) | yes |
-| b2-07 | `src/glyphon/packs/__init__.py:canonical_target` | 53-63 | 828 | 395 | 0.477 (47.7%) | 207 | 99 | 0.828 (82.8%) | yes |
-| b2-08 | `src/glyphon/packs/__init__.py:remember_source` | 107-113 | 487 | 486 | 0.998 (99.8%) | 122 | 122 | 0.859 (85.9%) | yes |
-| b2-09 | `src/glyphon/packs/__init__.py:cached_source` | 117-121 | 372 | 376 | 1.011 (101.1%) | 93 | 94 | 0.878 (87.8%) | yes |
-| b2-10 | `src/glyphon/packs/__init__.py:pack_for_path` | 133-138 | 396 | 427 | 1.078 (107.8%) | 99 | 107 | 0.878 (87.8%) | yes |
+| b2-01 | `src/zhao/indexer.py:_has_pack_suffix` | 61-65 | 468 | 449 | 0.959 (95.9%) | 117 | 113 | 0.814 (81.4%) | yes |
+| b2-02 | `src/zhao/graph.py:symbol_id` | 167-169 | 380 | 492 | 1.295 (129.5%) | 95 | 123 | 0.909 (90.9%) | yes |
+| b2-03 | `src/zhao/graph.py:ref_id` | 173-174 | 286 | 423 | 1.479 (147.9%) | 72 | 106 | 0.946 (94.6%) | yes |
+| b2-04 | `src/zhao/graph.py:enclosing_for` | 150-163 | 728 | 440 | 0.604 (60.4%) | 182 | 110 | 0.864 (86.4%) | yes |
+| b2-05 | `src/zhao/state.py:default_state_dir` | 14-17 | 333 | 377 | 1.132 (113.2%) | 84 | 95 | 0.800 (80.0%) | yes |
+| b2-06 | `src/zhao/state.py:repo_store_dir` | 21-28 | 593 | 476 | 0.803 (80.3%) | 149 | 119 | 0.829 (82.9%) | yes |
+| b2-07 | `src/zhao/packs/__init__.py:canonical_target` | 53-63 | 828 | 395 | 0.477 (47.7%) | 207 | 99 | 0.828 (82.8%) | yes |
+| b2-08 | `src/zhao/packs/__init__.py:remember_source` | 107-113 | 487 | 486 | 0.998 (99.8%) | 122 | 122 | 0.859 (85.9%) | yes |
+| b2-09 | `src/zhao/packs/__init__.py:cached_source` | 117-121 | 372 | 376 | 1.011 (101.1%) | 93 | 94 | 0.878 (87.8%) | yes |
+| b2-10 | `src/zhao/packs/__init__.py:pack_for_path` | 133-138 | 396 | 427 | 1.078 (107.8%) | 99 | 107 | 0.878 (87.8%) | yes |
 
 ## Aggregate
 

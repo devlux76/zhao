@@ -3,7 +3,7 @@
 Pure reads: the site set comes from the GRAPH (resolved USES edges) plus the
 pack's own parse tree for IDENTIFIER byte ranges — never from text search.
 This module stays under the repository's 500-line rule by holding only the
-range-extraction primitives; ``glyphon.rename`` owns the policy/transaction.
+range-extraction primitives; ``zhao.rename`` owns the policy/transaction.
 """
 
 from __future__ import annotations
@@ -11,7 +11,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
-from glyphon.packs import pack_for_path, parse_source
+from zhao.packs import pack_for_path, parse_source
 
 _PY_DEF = ("function_definition", "class_definition", "decorated_definition")
 _TS_DEF = (
@@ -195,9 +195,9 @@ def module_bound_names(file: str, source: bytes, imports: list[ImportBinding]) -
     pack = pack_for_path(file)
     tree = parse_source(pack, file, source)
     if pack.language_id == "python":
-        from glyphon.packs.python import analyze_bindings
+        from zhao.packs.python import analyze_bindings
     else:
-        from glyphon.packs.typescript import analyze_bindings
+        from zhao.packs.typescript import analyze_bindings
     b = analyze_bindings(tree)
     names = set(b.module_defs) | set(b.module_other)
     names.update(imp.bound_name for imp in imports if imp.module_level)

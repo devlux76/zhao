@@ -1,4 +1,4 @@
-# Glyphon — Language Packs
+# Zhao — Language Packs
 
 Status: draft v0.2 · Per-language adapters. Pack interface used by the indexer
 ([storage.md](storage.md)) and edit engine ([edit-engine.md](edit-engine.md)).

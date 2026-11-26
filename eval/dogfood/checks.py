@@ -9,7 +9,7 @@ task shapes (new ops, cross-file rename, strict refusals):
   bytes_unchanged                    post-image == baseline (refusal tasks);
   def_absent                         a whole definition was removed.
 
-`eval_check(check, disk, baseline)` stays pure and independent of glyphon.
+`eval_check(check, disk, baseline)` stays pure and independent of zhao.
 """
 
 from __future__ import annotations

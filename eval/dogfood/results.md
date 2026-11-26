@@ -5,7 +5,7 @@
 > reports fidelity deltas that are exactly the pre-fix trailing-whitespace
 > bytes — the historical PASS stands for the engine version that produced it.
 
-- clone: `/tmp/glyphon-dogfood-osgqgmrv/clone`
+- clone: `/tmp/zhao-dogfood-osgqgmrv/clone`
 - source repo: `/home/mirai/.local/share/opencode/worktree/236992/m0`
 - calls logged: 53
 
@@ -26,18 +26,18 @@
 
 | task | category | target | nav req | nav tools used | read tools | applies | completed | wrong-target |
 |---|---|---|---|---|---|---|---|---|
-| df-01 | docstring | `src/glyphon/graph.py:ref_id` | no | — | inspect | 1 | yes | no |
-| df-02 | return-expression | `src/glyphon/graph.py:symbol_id` | no | — | inspect | 1 | yes | no |
-| df-03 | loop-to-comprehension | `src/glyphon/indexer.py:stale_files` | yes | search, uses | inspect, search, uses | 1 | yes | no |
-| df-04 | loop-to-comprehension | `src/glyphon/packs/__init__.py:pack_for_path` | no | — | inspect | 1 | yes | no |
-| df-05 | guard-clause | `src/glyphon/indexer.py:_has_pack_suffix` | yes | search | inspect, search | 1 | yes | no |
-| df-06 | logic-bug-fix | `src/glyphon/packs/__init__.py:remember_source` | yes | search, where | inspect, search, where | 1 | yes | no |
-| df-07 | rename-local | `src/glyphon/state.py:default_state_dir` | no | — | inspect | 1 | yes | no |
-| df-08 | simplify-conditional | `src/glyphon/resolve.py:_ts_module_candidates` | yes | search | inspect, search | 1 | yes | no |
-| df-09 | extend-error-message | `src/glyphon/graph.py:set_resolved` | no | — | inspect | 1 | yes | no |
-| df-10 | docstring | `src/glyphon/resolve.py:MapResolver/resolve` | yes | search | inspect, search | 1 | yes | no |
-| df-11 | rename-local | `src/glyphon/graph.py:_rows` | yes | search | inspect, search | 1 | yes | no |
-| df-12 | guard-clause | `src/glyphon/read.py:impact` | no | — | diagnostics, inspect | 1 | yes | no |
+| df-01 | docstring | `src/zhao/graph.py:ref_id` | no | — | inspect | 1 | yes | no |
+| df-02 | return-expression | `src/zhao/graph.py:symbol_id` | no | — | inspect | 1 | yes | no |
+| df-03 | loop-to-comprehension | `src/zhao/indexer.py:stale_files` | yes | search, uses | inspect, search, uses | 1 | yes | no |
+| df-04 | loop-to-comprehension | `src/zhao/packs/__init__.py:pack_for_path` | no | — | inspect | 1 | yes | no |
+| df-05 | guard-clause | `src/zhao/indexer.py:_has_pack_suffix` | yes | search | inspect, search | 1 | yes | no |
+| df-06 | logic-bug-fix | `src/zhao/packs/__init__.py:remember_source` | yes | search, where | inspect, search, where | 1 | yes | no |
+| df-07 | rename-local | `src/zhao/state.py:default_state_dir` | no | — | inspect | 1 | yes | no |
+| df-08 | simplify-conditional | `src/zhao/resolve.py:_ts_module_candidates` | yes | search | inspect, search | 1 | yes | no |
+| df-09 | extend-error-message | `src/zhao/graph.py:set_resolved` | no | — | inspect | 1 | yes | no |
+| df-10 | docstring | `src/zhao/resolve.py:MapResolver/resolve` | yes | search | inspect, search | 1 | yes | no |
+| df-11 | rename-local | `src/zhao/graph.py:_rows` | yes | search | inspect, search | 1 | yes | no |
+| df-12 | guard-clause | `src/zhao/read.py:impact` | no | — | diagnostics, inspect | 1 | yes | no |
 
 ### Check details
 

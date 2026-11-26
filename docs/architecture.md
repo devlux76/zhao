@@ -1,4 +1,4 @@
-# Glyphon — Architecture
+# Zhao — Architecture
 
 Status: draft v0.2 · Components and runtime. Storage details: [storage.md](storage.md).
 
@@ -68,10 +68,10 @@ the LSP client is an optional extra that degrades gracefully when absent.
 
 ## 3. Storage layout
 
-State under `$XDG_STATE_HOME/glyphon/` (platformdirs resolves per-OS):
+State under `$XDG_STATE_HOME/zhao/` (platformdirs resolves per-OS):
 
 ```
-glyphon/
+zhao/
   repos/<repo-id>/          # repo-id = hash of canonical repo root
     ladybug/                # embedded graph + FTS + vector store
     journal.db              # SQLite undo journal
@@ -79,7 +79,7 @@ glyphon/
   config.toml               # global defaults
 ```
 
-Repo-local `glyphon.toml` (committed by the user):
+Repo-local `zhao.toml` (committed by the user):
 
 ```toml
 [languages]

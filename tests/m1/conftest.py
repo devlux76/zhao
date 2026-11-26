@@ -5,7 +5,7 @@ network, no services. The canonical ``proj`` repo is git-initialized so
 walk_repo's `git ls-files` branch is exercised; ``proj_nogit`` covers the
 os.walk branch.
 
-This module deliberately imports NO glyphon M1 code: the suite must stay
+This module deliberately imports NO zhao M1 code: the suite must stay
 collectable (red-first) while the implementation modules are absent. The
 only non-stdlib imports are pytest and tree-sitter (the I6 live-tree oracle
 below is independent of the pack under test).
@@ -288,7 +288,7 @@ def tsproj(tmp_path):
 
 # --- M1.3 B4: independent live-tree oracle for TypeScript -------------------
 # Same independence contract as live_definitions above: direct tree-sitter
-# parse, NO glyphon M1 imports. Semantics transcribed from m1.2.md §3:
+# parse, NO zhao M1 imports. Semantics transcribed from m1.2.md §3:
 # export wrappers included in the outer range; arrow/function-expression
 # symbols named by their variable_declarator (bare declarator = outer range
 # when not exported); arrow expression bodies ARE the body; interface body =

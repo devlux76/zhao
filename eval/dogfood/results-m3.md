@@ -1,6 +1,6 @@
 # M2.3 dogfood results
 
-- clone: `/tmp/glyphon-dogfood-9h0_ibec/clone`
+- clone: `/tmp/zhao-dogfood-9h0_ibec/clone`
 - source repo: `/home/mirai/.local/share/opencode/worktree/236992/m0`
 - calls logged: 66
 
@@ -21,13 +21,13 @@
 
 | task | category | target | nav req | nav tools used | read tools | applies | completed | wrong-target |
 |---|---|---|---|---|---|---|---|---|
-| m3-01 | insert-after | `src/glyphon/graph.py:ref_id` | no | — | diagnostics, inspect | 1 | yes | no |
-| m3-02 | delete-unreferenced-definition | `src/glyphon/mcp_server.py:inspect` | no | uses | diagnostics, inspect, uses | 1 | yes | no |
-| m3-03 | text-edit | `src/glyphon/indexer.py:_has_pack_suffix` | yes | search, where | diagnostics, inspect, search, where | 1 | yes | no |
-| m3-04 | apply-batch | `src/glyphon/graph.py:symbol_id` | no | — | diagnostics, inspect | 1 | yes | no |
-| m3-05 | cross-file-rename | `src/glyphon/packs/__init__.py:supported_extensions` | yes | uses, where | diagnostics, inspect, uses, where | 1 | yes | no |
-| m3-06 | strict-refusal-preview-only | `src/glyphon/state.py:default_state_dir` | no | — | — | 0 | yes | no |
-| m3-07 | insert-before | `src/glyphon/packs/__init__.py:pack_for_path` | no | — | diagnostics, inspect | 1 | yes | no |
+| m3-01 | insert-after | `src/zhao/graph.py:ref_id` | no | — | diagnostics, inspect | 1 | yes | no |
+| m3-02 | delete-unreferenced-definition | `src/zhao/mcp_server.py:inspect` | no | uses | diagnostics, inspect, uses | 1 | yes | no |
+| m3-03 | text-edit | `src/zhao/indexer.py:_has_pack_suffix` | yes | search, where | diagnostics, inspect, search, where | 1 | yes | no |
+| m3-04 | apply-batch | `src/zhao/graph.py:symbol_id` | no | — | diagnostics, inspect | 1 | yes | no |
+| m3-05 | cross-file-rename | `src/zhao/packs/__init__.py:supported_extensions` | yes | uses, where | diagnostics, inspect, uses, where | 1 | yes | no |
+| m3-06 | strict-refusal-preview-only | `src/zhao/state.py:default_state_dir` | no | — | — | 0 | yes | no |
+| m3-07 | insert-before | `src/zhao/packs/__init__.py:pack_for_path` | no | — | diagnostics, inspect | 1 | yes | no |
 
 ### Check details
 

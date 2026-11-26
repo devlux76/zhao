@@ -1,11 +1,11 @@
-"""Task 02 driver: replace greet's body via the Glyphon spike surface only."""
+"""Task 02 driver: replace greet's body via the Zhao spike surface only."""
 
 import json
 from pathlib import Path
 
-from glyphon.spike.parser import parse, find_function, AmbiguousTarget
-from glyphon.spike.edit import replace_body
-from glyphon.spike.validate import validate
+from zhao.spike.parser import parse, find_function, AmbiguousTarget
+from zhao.spike.edit import replace_body
+from zhao.spike.validate import validate
 
 RUN = Path(__file__).resolve().parent
 SRC = RUN.parents[1] / "tasks" / "task-02" / "source.py"

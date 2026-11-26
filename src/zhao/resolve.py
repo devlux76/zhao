@@ -1,33 +1,33 @@
 """Resolution machinery for the Ladybug store (m1.md §3.5, m1.2.md §5).
 
 Split out of graph.py (500-line hook limit); graph.py re-exports every name
-defined here, so ``from glyphon.graph import resolve_ref`` keeps working.
+defined here, so ``from zhao.graph import resolve_ref`` keeps working.
 ``graph`` is imported as a module and its attributes are accessed at CALL
 time, keeping the graph <-> resolve import cycle safe in either order.
 
 Language-pack abstraction (language-abstraction.md §2): this module is the
 language-NEUTRAL core. The shared local-rule engine (_resolve_core: rules
 0a/0b/0c/1/2) and the exactly-one-present / first-present selection algorithms
-live here and in glyphon.resolve_modules; the language-specific behavior
+live here and in zhao.resolve_modules; the language-specific behavior
 (analysis dispatch, module-candidate GENERATION, the import/re-export target
 hop) is dispatched through the LanguagePack contract (pack.analyze /
 pack.map_module / pack.target_ids), so NO ``lang`` string branch remains here.
 Unsupported language ⇒ no pack ⇒ resolution None (unchanged).
 
-The module->file selection layer lives in glyphon.resolve_modules and the
-digest-keyed binding analysis in glyphon.resolve_analysis (500-line hook
-headroom); every moved name is re-exported below so ``glyphon.resolve``'s
+The module->file selection layer lives in zhao.resolve_modules and the
+digest-keyed binding analysis in zhao.resolve_analysis (500-line hook
+headroom); every moved name is re-exported below so ``zhao.resolve``'s
 attribute surface is unchanged.
 """
 
-from glyphon import graph
-from glyphon.packs import ExtractedImport, ExtractedRef
-from glyphon.resolve_analysis import (
+from zhao import graph
+from zhao.packs import ExtractedImport, ExtractedRef
+from zhao.resolve_analysis import (
     _ANALYSIS_CACHE,
     _ANALYSIS_CACHE_MAX,
     _analysis_for,
 )
-from glyphon.resolve_modules import (
+from zhao.resolve_modules import (
     _exactly_one,
     _graph_exists,
     _imports_edges,
@@ -42,7 +42,7 @@ from glyphon.resolve_modules import (
     _ts_module_candidates,
     _ts_module_to_file,
 )
-from glyphon.resolve_ts import ts_target_ids
+from zhao.resolve_ts import ts_target_ids
 
 
 def _resolve_core(ref: ExtractedRef, analysis, syms, mapper, target_ids) -> int | None:

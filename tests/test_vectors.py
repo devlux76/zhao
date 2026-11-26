@@ -7,7 +7,7 @@ no network; store under tmp_path.
 
 import pytest
 
-from glyphon.spike.vectors import open_vectors, search_vectors, upsert_vectors
+from zhao.spike.vectors import open_vectors, search_vectors, upsert_vectors
 
 
 def test_upsert_and_search(tmp_db):

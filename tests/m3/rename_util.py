@@ -1,7 +1,7 @@
 """Shared helpers + corpus constants for the M3.3 rename tests
 (docs/specs/m3-tests.md §3; m3.md §3.3).
 
-Pure: imports NO glyphon.rename code, so this module stays importable while
+Pure: imports NO zhao.rename code, so this module stays importable while
 the rename module is absent (red-first collection errors live in the test
 modules). Ground truth is fixture bytes + independent oracles:
 

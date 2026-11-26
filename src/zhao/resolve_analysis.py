@@ -8,8 +8,8 @@ cycle safe in either order. resolve.py re-exports every name defined here.
 
 from collections import OrderedDict
 
-from glyphon import graph
-from glyphon.packs import Analysis, get_pack, parse_source
+from zhao import graph
+from zhao.packs import Analysis, get_pack, parse_source
 
 
 # Digest-keyed (bindings, imports) analysis cache (m1.3.md §2; M1.1 review

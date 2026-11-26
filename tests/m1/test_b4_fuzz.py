@@ -5,7 +5,7 @@ Continuous Hypothesis suites, derandomized, database=None, hermetic:
   (c) Incremental fuzz: random add/modify/delete sequences over a generated
       mini-repo; after EACH index run the resolution invariants, stale_files
       correctness and skip correctness are asserted.
-  (d) Splice regression on the FROZEN M0 spike (glyphon.spike): I1 with
+  (d) Splice regression on the FROZEN M0 spike (zhao.spike): I1 with
       CRLF sources, UTF-8 content outside the splice, comments adjacent to
       the body — byte-identity outside sym.body at shifted offsets.
 
@@ -20,11 +20,11 @@ property to weaken.
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
-from glyphon.graph import init_schema, open_graph
-from glyphon.indexer import index_repo, stale_files
-from glyphon.spike.edit import replace_body
-from glyphon.spike.parser import find_function, parse
-from glyphon.spike.validate import validate
+from zhao.graph import init_schema, open_graph
+from zhao.indexer import index_repo, stale_files
+from zhao.spike.edit import replace_body
+from zhao.spike.parser import find_function, parse
+from zhao.spike.validate import validate
 from m1.b4_helpers import (
     _B4_SETTINGS,
     _INVOCATION,

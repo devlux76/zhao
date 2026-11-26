@@ -8,8 +8,8 @@ import hashlib
 
 import pytest
 
-from glyphon.indexer import index_repo
-from glyphon.read import (
+from zhao.indexer import index_repo
+from zhao.read import (
     activate_repo,
     diagnostics,
     impact,
@@ -20,7 +20,7 @@ from glyphon.read import (
     uses,
     where,
 )
-from glyphon.state import repo_store_dir
+from zhao.state import repo_store_dir
 
 CHAIN_BYTES = (
     b"def c():\n"

@@ -9,7 +9,7 @@ concern, so this never raises on it.
 
 import textwrap
 
-from glyphon.spike.parser import Symbol
+from zhao.spike.parser import Symbol
 
 
 def replace_body(

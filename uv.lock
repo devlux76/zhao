@@ -183,42 +183,6 @@ wheels = [
 ]
 
 [[package]]
-name = "glyphon"
-version = "0.0.0"
-source = { editable = "." }
-dependencies = [
-    { name = "ladybug" },
-    { name = "mcp" },
-    { name = "platformdirs" },
-    { name = "qdrant-client" },
-    { name = "tree-sitter" },
-    { name = "tree-sitter-go" },
-    { name = "tree-sitter-python" },
-    { name = "tree-sitter-typescript" },
-]
-
-[package.optional-dependencies]
-dev = [
-    { name = "hypothesis" },
-    { name = "pytest" },
-]
-
-[package.metadata]
-requires-dist = [
-    { name = "hypothesis", marker = "extra == 'dev'", specifier = ">=6" },
-    { name = "ladybug" },
-    { name = "mcp", specifier = ">=2.3,<3" },
-    { name = "platformdirs", specifier = ">=4" },
-    { name = "pytest", marker = "extra == 'dev'", specifier = ">=8" },
-    { name = "qdrant-client", specifier = ">=1.12" },
-    { name = "tree-sitter", specifier = ">=0.25" },
-    { name = "tree-sitter-go", specifier = "==0.25.0" },
-    { name = "tree-sitter-python", specifier = ">=0.23" },
-    { name = "tree-sitter-typescript", specifier = ">=0.23" },
-]
-provides-extras = ["dev"]
-
-[[package]]
 name = "grpcio"
 version = "1.85.3"
 source = { registry = "https://pypi.org/simple" }
@@ -1045,3 +1009,39 @@ sdist = { url = "https://files.pythonhosted.org/packages/da/34/30e9280707135d2cf
 wheels = [
     { url = "https://files.pythonhosted.org/packages/38/0c/b54a4fdd7f90a3af8b02ebc9ce6712c2c208b7926a2f7bad95c33ebbe943/uvicorn-0.54.0-py3-none-any.whl", hash = "sha256:505bdb0f318731d45f1f712071fc781a8981f6847a31c902c9f5e652d4f67faf", size = 87427, upload-time = "2026-09-25T06:52:35.829Z" },
 ]
+
+[[package]]
+name = "zhao"
+version = "0.0.0"
+source = { editable = "." }
+dependencies = [
+    { name = "ladybug" },
+    { name = "mcp" },
+    { name = "platformdirs" },
+    { name = "qdrant-client" },
+    { name = "tree-sitter" },
+    { name = "tree-sitter-go" },
+    { name = "tree-sitter-python" },
+    { name = "tree-sitter-typescript" },
+]
+
+[package.optional-dependencies]
+dev = [
+    { name = "hypothesis" },
+    { name = "pytest" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "hypothesis", marker = "extra == 'dev'", specifier = ">=6" },
+    { name = "ladybug" },
+    { name = "mcp", specifier = ">=2.3,<3" },
+    { name = "platformdirs", specifier = ">=4" },
+    { name = "pytest", marker = "extra == 'dev'", specifier = ">=8" },
+    { name = "qdrant-client", specifier = ">=1.12" },
+    { name = "tree-sitter", specifier = ">=0.25" },
+    { name = "tree-sitter-go", specifier = "==0.25.0" },
+    { name = "tree-sitter-python", specifier = ">=0.23" },
+    { name = "tree-sitter-typescript", specifier = ">=0.23" },
+]
+provides-extras = ["dev"]

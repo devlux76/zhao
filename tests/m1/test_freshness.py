@@ -9,8 +9,8 @@ Hermetic: tmp_path repos/stores only; no network.
 
 import pytest
 
-from glyphon.graph import init_schema, open_graph
-from glyphon.indexer import index_repo
+from zhao.graph import init_schema, open_graph
+from zhao.indexer import index_repo
 from m1.conftest import rows
 
 UTIL_RENAMED_BYTES = (

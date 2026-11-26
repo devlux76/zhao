@@ -1,9 +1,9 @@
 """Python pack resolution impl (language-abstraction.md §2): module-candidate
 GENERATION + the one-hop __init__ re-export target lookup.
 
-Moved out of glyphon.resolve_modules so the language-specific behavior lives
+Moved out of zhao.resolve_modules so the language-specific behavior lives
 behind the PythonPack contract; resolve_modules re-exports these names for the
-unchanged ``glyphon.resolve`` attribute surface. The selection ALGORITHM
+unchanged ``zhao.resolve`` attribute surface. The selection ALGORITHM
 (exactly-one-present + the single-dot package guard) stays language-neutral in
 core (resolve_modules._map_python_module); PythonPack.map_module dispatches to
 it. Pure over callbacks so the graph-backed resolve_ref and the bulk MapResolver
@@ -12,7 +12,7 @@ share it identically (m1.4 §2.1 shape identity).
 
 import posixpath
 
-from glyphon.packs import ExtractedImport
+from zhao.packs import ExtractedImport
 
 
 def module_candidates(file: str, module: str) -> list[str]:

@@ -1,4 +1,4 @@
-# Glyphon — Evaluation
+# Zhao — Evaluation
 
 Status: draft v0.2 · How we know the thesis is right, and what "done" means per
 milestone ([roadmap.md](roadmap.md)).
@@ -12,7 +12,7 @@ milestone ([roadmap.md](roadmap.md)).
 - **H2 — Context efficiency.** Outline-first navigation + zoom costs fewer
   context tokens than full-file reads. Target: ≥40% read-side reduction on
   multi-file tasks.
-- **H3 — End-to-end quality.** With a fixed model, Glyphon yields ≥ parity task
+- **H3 — End-to-end quality.** With a fixed model, Zhao yields ≥ parity task
   success vs text editing, and strictly better on rename/refactor-heavy tasks.
 - **H4 — Fidelity.** Edits preserve all bytes outside splice ranges. Target 100%.
 
@@ -29,7 +29,7 @@ milestone ([roadmap.md](roadmap.md)).
   + check command. Metrics: apply-failure, wrong-target, fidelity violations,
   syntax-rejection. Baselines: search/replace, line-number edits, full rewrite.
 - **B2 — Token-efficiency.** B1 tasks + 20 multi-file feature tasks; fixed model;
-  read/write/total tokens. Compare Glyphon vs full-read+search/replace vs
+  read/write/total tokens. Compare Zhao vs full-read+search/replace vs
   symbol-only-no-graph (ablation: what the graph buys).
 - **B3 — End-to-end.** SWE-bench-lite subset (license-clean) + a novel refactor
   suite (rename-with-callers, extract-function, signature propagation). Fixed

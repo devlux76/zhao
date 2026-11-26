@@ -236,7 +236,7 @@ def undo_last(j: Journal, repo, path: str) -> UndoResult:
 
     # Local import: write.py imports this module for journal writes; the
     # cycle is only closed at call time.
-    from glyphon.indexer import index_repo
+    from zhao.indexer import index_repo
 
     atomic_write(target, pre_image)
     index_repo(repo.root, repo.graph)
@@ -274,7 +274,7 @@ def undo_batch(j: Journal, repo, batch_id: str) -> UndoResult:
 
     # Local import: write.py imports this module for journal writes; the cycle
     # is only closed at call time. ONE reindex for the whole restored batch.
-    from glyphon.indexer import index_repo
+    from zhao.indexer import index_repo
 
     index_repo(repo.root, repo.graph)
     j.conn.executemany(
@@ -353,7 +353,7 @@ def recover(repo) -> None:
         if post_paths:
             # Local import: write.py imports this module for journal writes;
             # the cycle is only closed at call time.
-            from glyphon.indexer import index_repo, stale_files
+            from zhao.indexer import index_repo, stale_files
 
             if post_paths.intersection(stale_files(repo.root, repo.graph)):
                 index_repo(repo.root, repo.graph)

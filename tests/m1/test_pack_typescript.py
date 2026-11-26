@@ -10,7 +10,7 @@ installed tree-sitter-typescript 0.23.2 (which exposes language_typescript()
 
 import pytest
 
-from glyphon.packs import ExtractedImport, get_pack, pack_for_path
+from zhao.packs import ExtractedImport, get_pack, pack_for_path
 
 
 def _extract(source: bytes, path: str = "a.ts"):

@@ -1,8 +1,8 @@
-# Glyphon — Design
+# Zhao — Design
 
 Status: draft v0.2 · The hub document. Start here, then follow the links.
 
-## 1. What Glyphon is
+## 1. What Zhao is
 
 A standalone, local **structural code-editing engine** for LLM agents, exposed
 as one MCP server. It gives a model a navigable, addressable view of a
@@ -12,7 +12,7 @@ splices, and validates the result before anything touches disk.
 
 One sentence: **the code graph becomes editable.**
 
-Glyphon is an engine, not a harness: it has no agent loop, no model, no
+Zhao is an engine, not a harness: it has no agent loop, no model, no
 conversation. Thin per-harness adapters connect it to any agent. The product
 shape and business model live in [product.md](product.md).
 
@@ -81,7 +81,7 @@ the repo's own check command. Mechanics: [edit-engine.md](edit-engine.md).
 ### Non-goals (v1)
 - No model training, fine-tuning, or custom tokenizers. Ever.
 - No AST-as-storage or code regeneration/reformatting.
-- No IDE or editor UI; no agent loop. Glyphon is a server other agents drive.
+- No IDE or editor UI; no agent loop. Zhao is a server other agents drive.
 - No semantic correctness guarantee beyond the configured check gate.
 - No user choice of embedding model (the model is a product constant).
 - No multi-user team server in the core (a later paid layer; [product.md](product.md)).
@@ -129,11 +129,11 @@ attributions:
 
 ## 7. Prior art
 
-| System | What it proves | What Glyphon takes / does differently |
+| System | What it proves | What Zhao takes / does differently |
 |---|---|---|
 | Serena (MCP, LSP) | Symbol-level agent editing works; name-path identity survives edits. | Tool-surface shape + name-path identity. Differ: persistent cross-file graph, no required LSP, impact-gated writes. |
 | ast-grep + MCP wrappers | Tree-sitter structural search/rewrite, formatting preservation, dry-run gating. | Byte-splice mechanics + preview-before-apply. Differ: graph-aware addressing, cross-file transactions. |
-| PICARD / Synchromesh | Validity enforceable at decode time without retraining. | Validates the no-training thesis; Glyphon enforces at apply time (parse-or-reject), model-agnostic. |
+| PICARD / Synchromesh | Validity enforceable at decode time without retraining. | Validates the no-training thesis; Zhao enforces at apply time (parse-or-reject), model-agnostic. |
 | JetBrains MPS | Projectional (structure-first) editing is workable. | The LLM is the projectional editor; the tool schema is the UX. |
 | TokDrift (arXiv:2510.14972) | Subword tokenization misaligns with grammar. | Motivation: structural addressing removes surface-form fragility at the edit boundary. |
 

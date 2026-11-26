@@ -32,8 +32,8 @@ import sys
 import tempfile
 from pathlib import Path
 
-from glyphon.graph import _rows, init_schema, open_graph
-from glyphon.indexer import index_repo
+from zhao.graph import _rows, init_schema, open_graph
+from zhao.indexer import index_repo
 
 HERE = Path(__file__).resolve().parent
 PRECISION_GATE = 1.0  # hard: zero false positives
@@ -129,7 +129,7 @@ def main() -> int:
 
     manifest = json.loads((HERE / "manifest.json").read_text(encoding="utf-8"))
     results = []
-    with tempfile.TemporaryDirectory(prefix="glyphon-go-resolution-") as td:
+    with tempfile.TemporaryDirectory(prefix="zhao-go-resolution-") as td:
         tmp = Path(td)
         for lang in manifest:
             results.append(_evaluate(lang, manifest[lang], tmp))

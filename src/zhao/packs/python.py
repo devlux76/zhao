@@ -19,7 +19,7 @@ from dataclasses import dataclass
 import tree_sitter_python
 from tree_sitter import Language, Node, Parser, Tree
 
-from glyphon.packs import (
+from zhao.packs import (
     Analysis,
     ExtractedImport,
     ExtractedRef,
@@ -28,8 +28,8 @@ from glyphon.packs import (
     canonical_target,
     remember_source,
 )
-from glyphon.packs.python_resolve import module_candidates as _py_module_candidates
-from glyphon.packs.python_resolve import reexport_ids
+from zhao.packs.python_resolve import module_candidates as _py_module_candidates
+from zhao.packs.python_resolve import reexport_ids
 
 _PARSER = Parser(Language(tree_sitter_python.language()))
 
@@ -137,7 +137,7 @@ class PythonPack:
     def map_module(self, file: str, module: str, exists) -> str | None:
         # Selection algorithm stays language-neutral in core (exactly-one +
         # single-dot package guard); this is the polymorphic dispatch seam.
-        from glyphon.resolve_modules import _map_python_module
+        from zhao.resolve_modules import _map_python_module
 
         return _map_python_module(file, module, exists)
 

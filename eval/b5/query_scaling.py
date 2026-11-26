@@ -38,9 +38,9 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from gen_repo import FUNCS_PER_FILE, SIZES, module_text  # noqa: E402
 
-from glyphon.graph import Graph, _rows, init_schema, ref_id, symbol_id  # noqa: E402
-from glyphon.packs import get_pack  # noqa: E402
-from glyphon.read import Repo, impact, uses, where  # noqa: E402
+from zhao.graph import Graph, _rows, init_schema, ref_id, symbol_id  # noqa: E402
+from zhao.packs import get_pack  # noqa: E402
+from zhao.read import Repo, impact, uses, where  # noqa: E402
 
 import ladybug  # noqa: E402
 
@@ -127,7 +127,7 @@ def bulk_load(store: Path, n: int, seed: int) -> dict:
     db = ladybug.Database(store)
     g = Graph(db=db, conn=ladybug.Connection(db))
     # schema tables first; FTS index is built AFTER the load by init_schema
-    from glyphon.graph import _SCHEMA
+    from zhao.graph import _SCHEMA
 
     for stmt in _SCHEMA:
         g.conn.execute(stmt)
@@ -287,7 +287,7 @@ def main() -> int:
     n = SIZES.get(args.size) or int(args.size)
     _pin_single_core()
 
-    with tempfile.TemporaryDirectory(prefix="glyphon-b5-qscale-") as td:
+    with tempfile.TemporaryDirectory(prefix="zhao-b5-qscale-") as td:
         store = Path(td) / "store"
         meta = bulk_load(store, n, args.seed)
         print(f"bulk load: {meta['bulk_load_seconds']:.1f}s, counts={meta['counts']}")

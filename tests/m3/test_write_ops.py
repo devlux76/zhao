@@ -14,9 +14,9 @@ unchanged from the tester's red suite).
 
 import pytest
 
-from glyphon.journal import open_journal, undo_last
-from glyphon.read import outline, status, uses
-from glyphon.write import (
+from zhao.journal import open_journal, undo_last
+from zhao.read import outline, status, uses
+from zhao.write import (
     ApplyResult,
     SpliceResult,
     apply_delete,

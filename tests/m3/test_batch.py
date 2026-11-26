@@ -11,9 +11,9 @@ import os
 
 import pytest
 
-from glyphon.journal import open_journal, undo_last
-from glyphon.read import status, uses
-from glyphon.write import (
+from zhao.journal import open_journal, undo_last
+from zhao.read import status, uses
+from zhao.write import (
     SpliceResult,
     apply_batch,
     apply_delete,
@@ -74,7 +74,7 @@ def test_batch_clean_preview_cumulative(repo, state_dir):
 
 
 def test_batch_apply_one_journal_one_write_one_reindex(repo, state_dir, tmp_path, monkeypatch):
-    import glyphon.write as w
+    import zhao.write as w
 
     target = repo.root / "arith.py"
     pre = target.read_bytes()
@@ -89,7 +89,7 @@ def test_batch_apply_one_journal_one_write_one_reindex(repo, state_dir, tmp_path
 
     monkeypatch.setattr(w, "index_repo", spy)
     try:
-        import glyphon.write_ops as wo
+        import zhao.write_ops as wo
     except ImportError:
         pass
     else:

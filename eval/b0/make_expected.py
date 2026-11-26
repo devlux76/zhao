@@ -8,7 +8,7 @@ For every task under eval/b0/tasks/, (re)write expected.py:
 This makes the ground truth exactly derivable from fixture + meta and
 guarantees it matches replace_body semantics (re-indent, line endings).
 The scorer (runner.py) never writes fixtures; only this construction
-script does. Stdlib + the installed glyphon spike package only.
+script does. Stdlib + the installed zhao spike package only.
 
 Usage: uv run python eval/b0/make_expected.py
 """
@@ -17,8 +17,8 @@ import json
 import sys
 from pathlib import Path
 
-from glyphon.spike.edit import replace_body
-from glyphon.spike.parser import find_function, parse
+from zhao.spike.edit import replace_body
+from zhao.spike.parser import find_function, parse
 
 TASKS_DIR = Path(__file__).resolve().parent / "tasks"
 

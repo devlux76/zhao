@@ -1,10 +1,10 @@
-# Glyphon — Product & Business Model
+# Zhao — Product & Business Model
 
-Status: draft v0.2 · How Glyphon is shaped, distributed, and monetized.
+Status: draft v0.2 · How Zhao is shaped, distributed, and monetized.
 
 ## 1. Engine, not harness
 
-The world does not need another agent harness. Glyphon has no agent loop, no
+The world does not need another agent harness. Zhao has no agent loop, no
 model, no conversation — it is a **tool server**. The product is:
 
 - **One core MCP server** (Python): indexer, graph, edit engine, validation,
@@ -28,7 +28,7 @@ Two packagings, one codebase ([supply-chain.md](supply-chain.md)):
   hosted embeddings. Submitted via PR to the Docker MCP Registry; Docker builds,
   signs, SBOMs it.
 - **Compose (dev / self-host power users)** — full stack, no Toolkit limits:
-  `glyphon` (code + embedded Ladybug graph) + `qdrant` (vectors) + embedding
+  `zhao` (code + embedded Ladybug graph) + `qdrant` (vectors) + embedding
   service. Ladybug is embedded, never a separate service; Qdrant is a standard
   compose block.
 
@@ -69,12 +69,12 @@ wrapper.
 
 ## 4. Licensing
 
-Glyphon is dedicated to the **public domain**: no copyright is claimed and no
+Zhao is dedicated to the **public domain**: no copyright is claimed and no
 license file is applied. The rationale is adoption: a public-domain core is
 viral — improvements cannot be closed off — giving GPL-like "giving back"
 without license friction, which maximizes the installed base the blades sell
 into. Monetization is therefore services and subscriptions, not licensing
-(§3). The name **Glyphon** is fixed.
+(§3). The name **Zhao** is fixed.
 
 **Third-party dependency licenses still apply** to the dependencies themselves
 regardless of our code's status. The dependency audit gate stands

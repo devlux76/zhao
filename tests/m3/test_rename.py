@@ -1,7 +1,7 @@
 """M3.3 graph-checked rename — preview/apply, collision, revision gate,
 negative targets (docs/specs/m3-tests.md §3 rows 1, 3, 8; m3.md §3.3).
 
-Red-first: glyphon.rename does not exist yet; collection fails with
+Red-first: zhao.rename does not exist yet; collection fails with
 ImportError until M3.3 lands. Ground truth: fixture bytes + independent
 oracles (m3.rename_util whole-word scan / reverse-offset splice), never the
 implementation. Transaction / rollback / undo-batch / corpus-gate cases:
@@ -9,7 +9,7 @@ test_rename_transaction.py (split for the repository's <=500-line rule).
 
 Pinned design (flagged in the tester report):
 - preview_rename/apply_rename(repo, path, name_path, new_name, revision=None,
-  strict=True) in glyphon.rename; RenamePreview/RenameApply result shapes.
+  strict=True) in zhao.rename; RenamePreview/RenameApply result shapes.
 - sites: {file, start_byte, end_byte, kind} — identifier ranges, kinds
   definition/use/import, ascending (file, start_byte). Import sites are the
   SOURCE name of a binding that resolves to the target (aliases stay).
@@ -25,8 +25,8 @@ Scope-uncertainty policy cases: test_rename_uncertainty.py (split for the
 repository's <=500-line rule; test bodies unchanged).
 """
 
-from glyphon.read import outline, status, uses
-from glyphon.rename import RenameApply, RenamePreview, apply_rename, preview_rename
+from zhao.read import outline, status, uses
+from zhao.rename import RenameApply, RenamePreview, apply_rename, preview_rename
 from m1.conftest import DUPE_BYTES
 from m2.conftest import build_indexed_repo, journal_entries  # noqa: F401 (fixture)
 from m3.rename_util import (

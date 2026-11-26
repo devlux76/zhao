@@ -1,10 +1,10 @@
-# Glyphon — Progress Log
+# Zhao — Progress Log
 
 Living checkpoint of the build. Updated at least hourly. Public-safe (no
 private strategy or identifying details). Milestones: [roadmap.md](roadmap.md);
 gates: [evaluation.md](evaluation.md).
 
-## Current focus: M2 — write surface + MCP + dogfooding
+## Current focus: Zhao rebrand → wave-1 language packs
 
 Dogfooding-first: get the engine usable end-to-end from OpenCode, then
 optimize performance holistically against the real integrated workload.
@@ -20,6 +20,7 @@ Performance numbers on the dev machine are characterization, not gates.
 | M2 write surface + MCP + dogfooding | **done** | 243 tests; dogfood 12/12 all gates; independent exit review APPROVE; merged to main |
 | M3 cross-file + full write engine | **done** | 381 tests; rename 0-missed-callers; resolution 100/100; HTTP parity (17 tools); dogfood 7/7; exit review approved; merged to main |
 | Post-M3 hardening + abstraction | **done** | scorer evasions + journal quarantine closed (issue #7); language-pack abstraction + Go validation done (411 tests, issue #4 closed); Zhao supports Python/TS/Go |
+| Zhao rebrand (Glyphon → Zhao) | **done** | bug 535fe11; `src/zhao/`, `zhao-mcp`, `ZHAO_STATE_DIR` (+ legacy fallbacks), adapter/MCP registration, full sweep, brand assets; rebrand tests 8/8 |
 | Zhao Observatory stress test | deferred | issue #8: spec placed (stresstest/SPEC.md); FINAL shakedown when product ready — operator has another model build a flawed codebase, then Zhao must understand/fix it without breaking |
 
 ## Evening checkpoint (2026-11-24)
@@ -50,7 +51,7 @@ without Zhao breaking). ~15% of monthly quota used to reach this point.
 - Provider note: a worker-model throttle recurred twice; the agreed
   fallback ladder (alternate worker models, spaced single sessions) is
   active and tracked in issue #1. No work lost; red tests safe in git.
-- Design pin: Glyphon is **graph + resolution + structural editing**, not
+- Design pin: Zhao is **graph + resolution + structural editing**, not
   AST editing alone. Every write/undo/reindex runs the same incremental
   indexer and conservative resolution engine as the read side; an applied
   edit must produce resolved use-edges, and the MCP surface exposes the
@@ -80,12 +81,14 @@ without Zhao breaking). ~15% of monthly quota used to reach this point.
   clients, and a blank-line whitespace artifact in splices. A scorer
   false-positive (method edits change the enclosing class's bytes) was fixed
   red→green with regression guards. Independent exit review in flight.
-- **Rebrand adopted: Glyphon → Zhao** (issue #5, trademark priority).
+- **Rebrand: Glyphon → Zhao** (issue #5, trademark priority).
   Brand bible captured (docs/brand.md): *"Get a grip on your code."* —
-  mission ZERO HALLUCINATIONS OR ACCIDENTAL OPERATIONS. Staged migration:
-  new copy uses Zhao now; the code/package rename is a dedicated sprint
-  after M3 exits and before M5 distribution. Contracts unchanged.
-- **Personal adoption achieved:** Glyphon registered as an MCP server in
+  mission ZERO HALLUCINATIONS OR ACCIDENTAL OPERATIONS. Post-M3 rename
+  sprint landed: package `zhao`, `src/zhao/`, `zhao-mcp`, MCP registration
+  `zhao`, `ZHAO_STATE_DIR` (legacy `GLYPHON_*` env fallbacks), full
+  tests/eval/docs/adapter sweep. Contracts unchanged; brand assets in
+  `brand_bible/`.
+- **Personal adoption achieved:** Zhao registered as an MCP server in
   OpenCode and hot-loaded without a restart; the orchestrator now edits
   through its own surface (first real self-edit applied, journaled, and
   validated). An independent code review (issue #4) surfaced four

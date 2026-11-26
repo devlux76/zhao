@@ -2,8 +2,8 @@
 
 Language-neutral SELECTION core of the language-pack abstraction
 (language-abstraction.md §2). Candidate GENERATION and the import/re-export
-target hop live behind the packs (glyphon.packs.python_resolve /
-glyphon.resolve_ts) and are re-exported here so ``glyphon.resolve``'s attribute
+target hop live behind the packs (zhao.packs.python_resolve /
+zhao.resolve_ts) and are re-exported here so ``zhao.resolve``'s attribute
 surface is unchanged; the shared exactly-one-present rule (Python) and the
 first-present rule (TS, frozen m1.2) plus the presence probe stay here so the
 graph-backed mappers and the bulk MapResolver cannot drift (m1.4 §2.1 shape
@@ -14,11 +14,11 @@ resolve.py re-exports every name defined here.
 
 import posixpath
 
-from glyphon import graph
-from glyphon.packs import ExtractedImport, get_pack
-from glyphon.packs.python_resolve import module_candidates as _module_candidates
-from glyphon.packs.python_resolve import reexport_ids as _reexport_ids
-from glyphon.resolve_ts import ts_module_candidates as _ts_module_candidates
+from zhao import graph
+from zhao.packs import ExtractedImport, get_pack
+from zhao.packs.python_resolve import module_candidates as _module_candidates
+from zhao.packs.python_resolve import reexport_ids as _reexport_ids
+from zhao.resolve_ts import ts_module_candidates as _ts_module_candidates
 
 
 def _exactly_one(candidates: list[str], exists) -> str | None:

@@ -7,9 +7,9 @@ CRLF line endings, empty body.
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
-from glyphon.spike.edit import replace_body
-from glyphon.spike.parser import find_function, parse
-from glyphon.spike.validate import validate
+from zhao.spike.edit import replace_body
+from zhao.spike.parser import find_function, parse
+from zhao.spike.validate import validate
 
 # --- Hypothesis strategy: small valid functions + valid replacement bodies ---
 

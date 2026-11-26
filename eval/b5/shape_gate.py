@@ -21,8 +21,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from gen_repo import SIZES, generate  # noqa: E402
 from query_scaling import _pin_single_core, verify  # noqa: E402
 
-from glyphon.graph import init_schema, open_graph  # noqa: E402
-from glyphon.indexer import _index_per_file, _walk_stats, index_repo  # noqa: E402
+from zhao.graph import init_schema, open_graph  # noqa: E402
+from zhao.indexer import _index_per_file, _walk_stats, index_repo  # noqa: E402
 
 DEFAULT_SEED = 20261123
 
@@ -36,7 +36,7 @@ def main() -> int:
     n = SIZES.get(args.size) or int(args.size)
     _pin_single_core()
 
-    with tempfile.TemporaryDirectory(prefix="glyphon-m14-shape-") as td:
+    with tempfile.TemporaryDirectory(prefix="zhao-m14-shape-") as td:
         workdir = args.workdir or Path(td)
         workdir.mkdir(parents=True, exist_ok=True)
         repo = workdir / "repo"

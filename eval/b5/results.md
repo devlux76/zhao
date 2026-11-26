@@ -82,7 +82,7 @@ All p95 <100 ms → **PASS** at 1k.
 
 ## The sanctioned fix (what changed in src)
 
-`src/glyphon/graph.py`: added `_ANALYSIS_CACHE` — a bounded (256-entry) LRU
+`src/zhao/graph.py`: added `_ANALYSIS_CACHE` — a bounded (256-entry) LRU
 keyed by `(lang, sha256(source))` holding `(bindings, import_sites)`.
 `resolve_ref` previously reparsed + re-ran `analyze_bindings` +
 `analyze_imports` for EVERY ref (a file with 11 refs was parsed 22+ times
