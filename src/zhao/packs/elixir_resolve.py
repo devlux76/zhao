@@ -28,6 +28,8 @@ from dataclasses import dataclass
 
 from tree_sitter import Node
 
+from zhao.packs import ExtractedSymbol
+
 _DEF_KEYWORDS = ("def", "defp", "defmacro", "defmacrop")
 _KINDS = {
     "def": "function",
@@ -412,3 +414,29 @@ class Bindings:
 
 def empty_counters() -> tuple[Counter, Counter]:
     return Counter(), Counter()
+
+
+class _Sym:
+    __slots__ = ("name_path", "kind", "start", "end", "body_start", "body_end")
+
+    def __init__(self, name_path, kind, start, end, body_start, body_end):
+        self.name_path = name_path
+        self.kind = kind
+        self.start = start
+        self.end = end
+        self.body_start = body_start
+        self.body_end = body_end
+
+    def frozen(self) -> ExtractedSymbol:
+        return ExtractedSymbol(
+            name_path=self.name_path,
+            kind=self.kind,
+            start_byte=self.start,
+            end_byte=self.end,
+            body_start=self.body_start,
+            body_end=self.body_end,
+        )
+
+
+class _Result:
+    __slots__ = ("symbols", "refs", "imports", "sites", "bindings")

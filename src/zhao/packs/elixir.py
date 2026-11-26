@@ -62,33 +62,15 @@ from zhao.packs.elixir_resolve import (
     target_ids as _ex_target_ids,
     text,
 )
-from zhao.packs.elixir_resolve import LOCAL_HOP
-
-class _Sym:
-    __slots__ = ("name_path", "kind", "start", "end", "body_start", "body_end")
-
-    def __init__(self, name_path, kind, start, end, body_start, body_end):
-        self.name_path = name_path
-        self.kind = kind
-        self.start = start
-        self.end = end
-        self.body_start = body_start
-        self.body_end = body_end
-
-    def frozen(self) -> ExtractedSymbol:
-        return ExtractedSymbol(
-            name_path=self.name_path,
-            kind=self.kind,
-            start_byte=self.start,
-            end_byte=self.end,
-            body_start=self.body_start,
-            body_end=self.body_end,
-        )
+from zhao.packs.elixir_resolve import LOCAL_HOP, _Result, _Sym
 
 
-class _Result:
-    __slots__ = ("symbols", "refs", "imports", "sites", "bindings")
-
+def _dotfree(np: str) -> str:
+    """Dot-free form of a module-qualified name_path (identity for
+    single-segment modules). The frozen core refuses any ref target
+    containing ``.``; the local-hop site carries the REAL np in
+    source_names so target_ids' plain_ids lookup stays exact."""
+    return np.replace(".", "__")
 
 def _walk(tree: Tree) -> _Result:
     """The single structural walk shared by extract() and analyze()."""
@@ -154,26 +136,25 @@ def _walk(tree: Tree) -> _Result:
                 elif kw in _DIRECTIVES:
                     visit_directive(node, kw)
                 else:
-                    # bare call: target is the FULL module-qualified name_path —
-                    # the frozen rule 1 matches np == t (an arity-suffixed np's
-                    # last /-segment is the arity, and cand_scope (np minus its
-                    # last segment) only prefixes refs INSIDE the same function,
-                    # so sibling calls resolve through rule 2 instead). The
-                    # per-call virtual site carries the local marker: target_ids
-                    # then knows the hop is a same-module bare call and applies
-                    # defp visibility correctly (qualified hops refuse defp).
+                    # bare call: target is the module-qualified name_path with
+                    # module dots encoded as ``__`` — the frozen core refuses
+                    # ANY dotted target (resolve.py "." pre-check), and the
+                    # encoding is the identity for single-segment modules.
+                    # Rule 1 cannot match it (an arity-suffixed np's last
+                    # /-segment is the arity, and cand_scope only prefixes
+                    # refs inside the same function), so every bare-family
+                    # ref resolves through its per-call local: virtual site
+                    # (rule 2, module -> own conventional file).
                     arity = call_arity(node) + (1 if piped else 0)
-                    target = (
-                        f"{module_np}/{kw}/{arity}" if module_np else f"{kw}/{arity}"
-                    )
+                    np_ = f"{module_np}/{kw}/{arity}" if module_np else f"{kw}/{arity}"
                     refs.append(
-                        ExtractedRef(target, "call",
+                        ExtractedRef(_dotfree(np_), "call",
                                      node.start_byte, node.end_byte, in_symbol())
                     )
                     if module_np is not None:
                         sites.append((node.start_byte, node.end_byte,
-                                      ExtractedImport(module_np, [target],
-                                                      [LOCAL_HOP + target], None)))
+                                      ExtractedImport(module_np, [_dotfree(np_)],
+                                                      [LOCAL_HOP + np_], None)))
                     walk_call_children(node)
                 return
             if tgt is not None and tgt.type == "dot":
@@ -274,10 +255,19 @@ def _walk(tree: Tree) -> _Result:
         else:
             rec.end = node.end_byte  # multi-clause merge: span to the last clause
             rec.body_end = dbe
-        # every clause head is a USES site of its symbol (rename coverage):
-        # the target is the full np (rule 1 matches np == t)
-        refs.append(ExtractedRef(np, "call",
+        # every clause head is a USES site of its symbol (rename coverage).
+        # Single-segment modules: target == np and NO site — rule 1 resolves
+        # it (np == t, the head sits in its own scope path). Dotted modules:
+        # the target is the dot-free encoding (the core refuses dotted
+        # targets), which never np-matches, so a local: site resolves it
+        # through rule 2 (module -> own conventional file).
+        head_target = _dotfree(np)
+        refs.append(ExtractedRef(head_target, "call",
                                  name_node.start_byte, name_node.end_byte, np))
+        if "." in np:
+            sites.append((name_node.start_byte, name_node.end_byte,
+                          ExtractedImport(module_np, [head_target],
+                                          [LOCAL_HOP + np], None)))
         function_scopes.append(
             FunctionScope(node.start_byte, node.end_byte, param_names(head))
         )
@@ -324,12 +314,20 @@ def _walk(tree: Tree) -> _Result:
         if operand is None:
             return
         if operand.type == "identifier":
-            # READ: @name resolves to the module's attribute symbol (rule 1)
+            # READ: @name — a same-module ref to the attribute symbol.
+            # Single-segment modules: rule 1 (np == t, no site); dotted
+            # modules: dot-free target + local: site through rule 2.
             if module_np is not None:
+                np_ = f"{module_np}/@{text(operand)}"
+                read_target = _dotfree(np_)
                 refs.append(
-                    ExtractedRef(f"{module_np}/@{text(operand)}", "call",
+                    ExtractedRef(read_target, "call",
                                  node.start_byte, node.end_byte, in_symbol())
                 )
+                if "." in np_:
+                    sites.append((node.start_byte, node.end_byte,
+                                  ExtractedImport(module_np, [read_target],
+                                                  [LOCAL_HOP + np_], None)))
             return
         if operand.type != "call":
             for ch in node.children:
@@ -430,18 +428,18 @@ def _walk(tree: Tree) -> _Result:
             ):
                 arity = int(text(right))
                 if left.type == "identifier":
-                    target = (
-                        f"{module_np}/{text(left)}/{arity}"
-                        if module_np
-                        else f"{text(left)}/{arity}"
-                    )
-                    refs.append(ExtractedRef(target, "call",
-                                             node.start_byte, node.end_byte,
-                                             in_symbol()))
                     if module_np is not None:
+                        np_ = f"{module_np}/{text(left)}/{arity}"
+                        refs.append(ExtractedRef(_dotfree(np_), "call",
+                                                 node.start_byte, node.end_byte,
+                                                 in_symbol()))
                         sites.append((node.start_byte, node.end_byte,
-                                      ExtractedImport(module_np, [target],
-                                                      [LOCAL_HOP + target], None)))
+                                      ExtractedImport(module_np, [_dotfree(np_)],
+                                                      [LOCAL_HOP + np_], None)))
+                    else:
+                        refs.append(ExtractedRef(f"{text(left)}/{arity}", "call",
+                                                 node.start_byte, node.end_byte,
+                                                 in_symbol()))
                     return
                 if left.type == "call":
                     ltgt = left.child_by_field_name("target")
