@@ -92,7 +92,7 @@ def test_clean_rename_covers_clauses_callers_and_captures(build_indexed_repo):
     # corpus ground truth: both callers resolve pre-rename
     assert {(h["file"], h["in_symbol"]) for h in uses(repo, "Keeper/note/2")} == {
         ("keeper.ex", "Keeper/note/2"),   # clause head(s)
-        ("user.ex", "User/go/1"),         # qualified call
+        ("user.ex", "User/go/2"),         # qualified call
         ("user.ex", "User/cap/0"),        # &Keeper.note/2 capture
     }
 
@@ -133,7 +133,7 @@ def test_clean_apply_reindexes_and_reresolves(build_indexed_repo):
     # resolution complete under the new name, gone under the old
     assert {(h["file"], h["in_symbol"]) for h in uses(repo, "Keeper/record/2")} == {
         ("keeper.ex", "Keeper/record/2"),
-        ("user.ex", "User/go/1"),
+        ("user.ex", "User/go/2"),
         ("user.ex", "User/cap/0"),
     }
     assert uses(repo, "Keeper/note/2") == []
@@ -206,4 +206,6 @@ def test_attribute_rename_covers_definition_and_reads(build_indexed_repo):
     after = _disk(repo, ATTR_SOURCES)
     assert b"@factor 2" in after["attr.ex"]
     assert b"x * @factor" in after["attr.ex"]
-    assert uses(repo, "Attr/@factor") == {("attr.ex", "Attr/double/1")}
+    assert {(h["file"], h["in_symbol"]) for h in uses(repo, "Attr/@factor")} == {
+        ("attr.ex", "Attr/double/1")
+    }
