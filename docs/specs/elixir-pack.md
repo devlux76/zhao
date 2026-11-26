@@ -57,7 +57,10 @@ keeps `f/1` and `f/2` distinct symbols.
 (Elixir separates macro/function namespaces; the merge is a documented
 approximation — USES-driven rename covers both clause sets either way).
 `defp` + `def` of the same name/arity is a compile error in Elixir; merging
-is harmless.
+is harmless. A module REOPENED in the same file accumulates clauses in
+Elixir; the walk merges them by module+name+arity into the SAME symbol
+(span = first clause start → last clause end), so a reopen is not an
+ambiguity.
 
 ### 2.1 Function body range
 
@@ -73,14 +76,21 @@ spaces — pass `indent="  "` to replace_body (the engine default is 4).
 Refs extracted (kind `call` unless noted), all dot-free (the shared core
 refuses dotted targets):
 
-1. **Local calls** `fun(args)` — target `fun/<k>` where k = explicit
-   arguments (a trailing keyword list counts as ONE argument, a `\\`
-   default parameter counts as ONE declared parameter) + 1 when the call is
-   the right operand of `|>` (pipe injects the piped value) + 1 when the
-   call has a `do` block (do-block sugar is a trailing `do:` keyword).
-   Clause heads emit a ref on the NAME identifier (target
-   `<name>/<arity>`, in_symbol = the function) so all clauses are USES sites
-   of their symbol — this is what makes rename cover every clause head.
+1. **Local calls** `fun(args)` — target is the FULL module-qualified
+   name_path, `MiraiRedux.Alarm/normalize_at/1` (not `normalize_at/1`; a
+   bare call outside any `defmodule` degrades to `fun/<k>` and gets no
+   site), where k = explicit arguments (a trailing keyword list counts as
+   ONE argument, a `\\` default parameter counts as ONE declared parameter)
+   + 1 when the call is the right operand of `|>` (pipe injects the piped
+   value) + 1 when the call has a `do` block (do-block sugar is a trailing
+   `do:` keyword). The full target is load-bearing: rule 1 matches
+   `np == t`, but its scope-prefix check only covers refs inside the same
+   function's own scope path, so a SIBLING call can never resolve through
+   rule 1 — the full name_path plus a per-call `local:` virtual site (§5)
+   resolves bare calls through rule 2 instead. Clause heads emit a ref on
+   the NAME identifier (target `<name>/<arity>`, in_symbol = the function)
+   so all clauses are USES sites of their symbol — this is what makes
+   rename cover every clause head.
 2. **Qualified calls** `Mod.fun(args)` — target is the dot-free encoding
    `<written-qualifier>__<fun>/<k>` (e.g. `Tools__dispatch/3`,
    `MiraiRedux__Tools__dispatch/3`, `:gen_statem__call/2`); the `__` form
@@ -88,8 +98,9 @@ refuses dotted targets):
    1's import-conflict check cannot fire on it (Go pack precedent). The
    function name may be an `operator_identifier` (`Kernel__++/2`).
 3. **Function captures** `&Mod.fun/2` / `&fun/2` — same targets as 1/2 with
-   the arity taken from the capture text. `&var`-style and `&fun.(x)`
-   captures are variable captures: no ref.
+   the arity taken from the capture text (so a LOCAL capture `&fun/2` also
+   carries the full module-qualified target and gets a `local:` site, §5).
+   `&var`-style and `&fun.(x)` captures are variable captures: no ref.
 4. **`__MODULE__` refs** — every `__MODULE__` identifier occurrence (bare
    argument, struct `%__MODULE__{}`, interpolation) emits a ref with target
    `__MODULE__` that resolves to the current module's symbol through the
@@ -128,12 +139,18 @@ The frozen core engine (`resolve._resolve_core` rules 0a/0b/0c/1/2) is used
 unmodified. The pack supplies `analyze` / `module_candidates` / `map_module`
 / `target_ids`:
 
-- **Virtual import sites** (Go pack precedent): every qualified call,
-  capture and `__MODULE__` ref gets a per-call site
+- **Virtual import sites** (Go pack precedent): every call/capture ref
+  except clause-head refs and attribute reads (see (d) below) gets a
+  per-call site scoped to its own byte range, in two flavors. A QUALIFIED
+  call, qualified capture or `__MODULE__` ref gets
   `(module = resolved module, names = [encoded target], source_names = [full
-  target name_path], alias = written qualifier)` scoped to the call's byte
-  range. Rule 2 maps the module and calls `target_ids` with the full
-  name_path.
+  target name_path], alias = written qualifier)`. A BARE local call or local
+  `&fun/k` capture gets the per-call LOCAL site
+  `(module = the current module, names = [full target], source_names =
+  ["local:" + full target])` — the `local:` marker is
+  `zhao.packs.elixir_resolve.LOCAL_HOP`; it tells `target_ids` the hop is a
+  same-module bare call, not a qualified one. Rule 2 maps the module and
+  calls `target_ids` with the full name_path.
 - **`module_candidates(file, module)`** — conservative dotted→path
   candidates, NO mix project knowledge: for module `A.B.C` the snake_case
   tails `a/b/c.ex`, `a/b.ex`, `a/c.ex`… (every suffix start) under each
@@ -145,35 +162,55 @@ unmodified. The pack supplies `analyze` / `module_candidates` / `map_module`
   `target_ids` keeps this FP-free.
 - **`target_ids(file, name)`** — `name` is the full target name_path with
   the CALL's arity. It (a) refuses module-private targets (`functionp` /
-  `macrop`: a qualified call can never reach a defp — verified t4, even
-  same-module); (b) applies **default-arity matching**: a call of arity k
+  `macrop`) on QUALIFIED hops only (a qualified call can never reach a
+  defp — verified t4, even same-module; a `local:`-marked hop is the
+  module's own bare call and MAY reach a defp, verified against Elixir
+  1.20); (b) applies **default-arity matching**: a call of arity k
   resolves to the declared `name/N` (N > k) only when EVERY parameter
   position k+1..N has a `\\` default in the declaration — e.g.
   `HotLoad.load(server)` (k=1) → `MiraiRedux.HotLoad/load/2` because
   `timeout \\ 300_000` defaults position 2; ambiguous N candidates refuse;
   (c) falls back to exact `plain_ids(file, name)`.
-- **Arity matters** — bare local calls resolve through rule 1 ONLY at exact
-  arity (`note/2` call → `note/2` symbol). A bare call with k < N cannot
-  carry a virtual site (its own site would poison rule 1's import-conflict
-  check for the same name), so default-skipping bare calls are unresolved
-  (documented recall gap; the corpus has none — corpus default-skippers are
-  all qualified: tools.ex:619, hot_load tests).
+- **Bare calls resolve through rule 2, not rule 1** — a bare call (or local
+  capture) carries the full module-qualified target and a `local:` site, so
+  it resolves when the CURRENT module maps to its own conventional file
+  (`module_candidates` → exactly-one present → rule 2). Consequences:
+  (a) bare default-skipping calls (k < N) DO resolve when the module maps —
+  `target_ids`' default-arity jump applies to `local:` hops too;
+  (b) bare calls and captures in syntactically nested modules, and in files
+  whose name does not follow the snake_case-module convention, stay
+  unresolved: those modules have no own conventional file for the mapper
+  (recall gap §11);
+  (c) the defp/defmacrop privacy refusal in `target_ids` applies ONLY to
+  qualified hops — a `local:` hop is the same module calling itself and may
+  reach a defp (verified against Elixir 1.20);
+  (d) clause-head refs and attribute reads carry NO virtual site: they
+  resolve through rule 1 (`np == t`, and the ref's enclosing scope path
+  prefixes the candidate's — true inside a function body and for a clause
+  head, whose in_symbol is the symbol itself). A read at module-body level
+  has no such scope, so it stays unresolved (recall gap §11). One further
+  caveat, reported never guessed: a VISIBLE `local:` hop binding the SAME
+  target makes rule 1's import-conflict check refuse first — so a recursive
+  bare call, and the clause-head refs that see that hop (self-recursion, or
+  a bare call at module-body level), stay unresolved.
 - **Scope model** — `Bindings.functions` carries one pseudo-scope per
   defmodule body (range = the do_block) plus one scope per def clause
-  (params). The module pseudo-scope keeps virtual import sites
-  module-local: a module-level site in module A is invisible to refs in a
-  sibling module B of the same file (two-modules-per-file safety), while
-  nested modules DO see the enclosing module's sites (t1 semantics). Rule
-  0a/0b/0c never fire for Elixir (targets are arity- or `__`-encoded and
-  can never equal a plain binding name) — a documented no-op, kept to
-  preserve the duck-typed Bindings contract.
+  (params). The module pseudo-scope keeps both flavors of virtual site
+  (`local:` included) module-local: a module-level site in module A is
+  invisible to refs in a sibling module B of the same file
+  (two-modules-per-file safety), while nested modules DO see the enclosing
+  module's sites (t1 semantics). Rule 0a/0b/0c never fire for Elixir
+  (targets are arity- or `__`-encoded and can never equal a plain binding
+  name) — a documented no-op, kept to preserve the duck-typed Bindings
+  contract.
 - **Module-body-level refs** (macro blocks: `test`/`setup`/`route` do
-  bodies, attribute values) get in_symbol = the module symbol. Rule 1's
-  prefix check cannot match module functions from there (the module is not
-  a scope-prefix of itself in the frozen engine), so bare calls to
-  same-module helpers inside test bodies stay unresolved — reported, never
-  guessed. Qualified calls there resolve normally. Characterized recall
-  gap, measured in validation.
+  bodies, attribute values) get in_symbol = the module symbol. Their bare
+  calls and captures carry `local:` sites too, so they resolve when the
+  module maps to its own conventional file and the target symbol exists;
+  ExUnit test modules live in `.exs`, which `module_candidates` never
+  proposes, so same-module bare calls inside test bodies stay unresolved
+  there — reported, never guessed. Qualified calls there resolve normally.
+  Characterized recall gap, measured in validation.
 
 ## 6. Rename rules
 
@@ -225,7 +262,7 @@ mirrors these shapes hermetically; validation indexes the corpus itself.
 |---|---|---|
 | grouped alias + nested module | mirai_redux/executive.ex:16-22 | `MiraiRedux.Executive` + `MiraiRedux.Executive.Turn` symbols; alias expands Context/Scrub/ToolCall/Wire |
 | two modules per file | mirai_redux/gateway.ex:1,156 | two module symbols, refs in each stay module-local |
-| multi-clause defp with guards | mirai_redux/alarm.ex:246-272 | ONE `MiraiRedux.Alarm/normalize_at/1` symbol; 4 clause-head refs; bare calls resolve (alarm.ex:141,255) |
+| multi-clause defp with guards | mirai_redux/alarm.ex:246-272 | ONE `MiraiRedux.Alarm/normalize_at/1` symbol; 4 clause-head refs; bare calls resolve through the `local:` hop (§5) (alarm.ex:141,255) |
 | multi-line guard continuation | mirai_redux/tools.ex:513-524 | one symbol, head+guard not split |
 | default args, qualified caller | mirai_redux/hot_load.ex:47 + tools.ex:619 | `MiraiRedux.HotLoad/load/2`; `MiraiRedux.HotLoad.load(server)` (k=1) resolves via default-arity matching |
 | late alias | mirai_redux/semantic_memory.ex:407 | Bookmarks/Repair bind for later calls |
@@ -242,11 +279,18 @@ Validation symbols (where/uses/impact): `MiraiRedux.HotLoad.load/2`,
 
 ## 10. Conformance + gates
 
-- `tests/m3/test_pack_conformance.py`: Elixir joins the shared scenario set
-  — import_binding (alias-qualified call), ambiguous_refusal (module
-  reopened in-file), unsupported_import (external module), arity_refusal
-  (call arity ≠ declared arity) — asserting zero-FP, resolved⇔USES,
-  bulk==incremental.
+- `tests/m3/test_pack_conformance.py`: Elixir runs five scenarios —
+  import_binding (alias-qualified call), default_arity (call arity k < N
+  where positions k+1..N all default), arity_refusal (call arity ≠ declared
+  arity and no default: refuse), ambiguous_refusal (the ambiguous ALIAS
+  case: `alias Helper` + `alias Other.Helper` binds one short name to two
+  modules in one module, so every `Helper.`-qualified call is an unresolved
+  attribute_call), unsupported_import (external module, no present
+  candidate) — asserting zero-FP, resolved⇔USES, and bulk==incremental (the
+  bulk case runs on import_binding and ambiguous_refusal).
+- A module reopened in-file is NOT an ambiguity: the reopened clauses merge
+  into the same function symbol (§2), so only a short name bound to two
+  DIFFERENT modules refuses (§4).
 - `tests/m1/test_pack_elixir.py`: pack-level contract tests (symbol
   extraction, refs, import sites, tolerant bad syntax) mirroring
   test_pack_python.py, plus the §9 trap cases.
@@ -256,13 +300,16 @@ Validation symbols (where/uses/impact): `MiraiRedux.HotLoad.load/2`,
 
 ## 11. Known recall gaps (all reported as unresolved refs, never guessed)
 
-Module-body bare calls (§5); bare default-skipping calls (§5); bare
-0-arity no-paren calls; qualified calls to modules nested inside another
-module's defmodule (the nested module has no own file, so the path-based
-mapper cannot find one — the symbol exists in `where`/`outline` but the
-call stays unresolved; corpus has none); `%Mod.Name{}` struct-name
-references; macro-block bodies (test/setup) for same-module bare calls;
-`alias __MODULE__.Sub`; umbrella `apps/` layouts; macro-generated
-definitions (use Plug.Router / ExUnit.Case); imports (`import M` — corpus
-has none) do not bind bare calls; single-file modules whose file name does
-not follow the snake_case-module convention.
+Module-body bare calls inside `.exs` test modules (§5 — `module_candidates`
+never proposes `.exs`); bare calls and captures inside modules that do not
+map to their own conventional file (nested defmodules, non-snake_case file
+names); bare 0-arity no-paren calls; attribute reads at module-body level
+(§5); recursive bare calls and the clause-head refs that see their `local:`
+hop (§5, rule-1 import conflict); qualified calls to modules nested inside
+another module's defmodule (the nested module has no own file, so the
+path-based mapper cannot find one — the symbol exists in `where`/`outline`
+but the call stays unresolved; corpus has none); `%Mod.Name{}` struct-name
+references; `alias __MODULE__.Sub`; umbrella `apps/` layouts;
+macro-generated definitions (use Plug.Router / ExUnit.Case); `import M`
+binds nothing (its site keeps `names` empty), so a function imported from
+another module and called bare stays unresolved (corpus has none).
