@@ -330,11 +330,16 @@ def preview_rename(
             return _preview_refusal("stale_revision", candidates=candidates)
 
     ds, de = definition_range(src, path, sym, old)
-    site_map: dict[tuple[str, int, int], str] = {(path, ds, de): "definition"}
+    site_map: dict[tuple[str, int, int], str] = {}
     for s in use_sites:
         site_map[(s["file"], s["start_byte"], s["end_byte"])] = "use"
     for b in imports:
         site_map[(b.file, b.start_byte, b.end_byte)] = "import"
+    # The definition wins a coinciding range (an Elixir clause-head ref is a
+    # USES site that covers the first clause's name identifier; Python/TS/Go
+    # definition ranges never coincide with a use/import, so their kinds are
+    # unchanged).
+    site_map[(path, ds, de)] = "definition"
     sites = [
         {"file": f, "start_byte": sb, "end_byte": eb, "kind": kind}
         for (f, sb, eb), kind in sorted(site_map.items())
