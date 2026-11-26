@@ -186,6 +186,21 @@ def _diff_all(sources: dict[str, bytes], new_sources: dict[str, bytes]) -> str:
     return "".join(chunks)
 
 
+def _rename_identifier(name_path: str) -> str:
+    """Identifier a rename rewrites.
+
+    A function symbol is ``Module/name/arity``: a name_path whose last
+    ``/``-segment is all digits carries an arity, so the identifier is the
+    second-to-last segment (``Keeper/note/2`` -> ``note``). Any other
+    name_path renames its last segment — Python/TS/Go identifiers cannot be
+    all digits, so their behavior is provably identical.
+    """
+    parts = name_path.split("/")
+    if len(parts) >= 3 and parts[-1].isdigit():
+        return parts[-2]
+    return parts[-1]
+
+
 def _collision(
     repo: Repo,
     path: str,
@@ -196,8 +211,15 @@ def _collision(
     imports: list[ImportBinding],
 ) -> bool:
     """Same-scope def-file symbol + caller module-scope new_name bindings."""
-    scope = name_path.rsplit("/", 1)[0] if "/" in name_path else ""
-    new_np = f"{scope}/{new_name}" if scope else new_name
+    parts = name_path.split("/")
+    if len(parts) >= 3 and parts[-1].isdigit():
+        # Module/name/arity: the new name_path keeps scope + arity
+        # (Keeper/note/2 renamed to record -> Keeper/record/2).
+        scope = "/".join(parts[:-2])
+        new_np = f"{scope}/{new_name}/{parts[-1]}" if scope else f"{new_name}/{parts[-1]}"
+    else:
+        scope = name_path.rsplit("/", 1)[0] if "/" in name_path else ""
+        new_np = f"{scope}/{new_name}" if scope else new_name
     if any(s["name_path"] == new_np for s in outline(repo, path)):
         return True
     if scope:  # caller-scope rule applies to module-level targets only
@@ -275,7 +297,7 @@ def preview_rename(
         return _preview_refusal("stale_revision", candidates=candidates)
 
     sym = matches[0]
-    old = name_path.rsplit("/", 1)[-1]
+    old = _rename_identifier(name_path)
     old_b = old.encode("utf-8")
     target_id = sym["id"]
 
