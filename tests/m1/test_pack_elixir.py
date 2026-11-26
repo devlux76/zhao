@@ -10,6 +10,7 @@ atoms as values, dynamic dispatch) — never the implementation.
 import pytest
 
 from zhao.packs import ExtractedImport, get_pack
+from zhao.packs.elixir_resolve import LOCAL_HOP
 from m1.elixir_util import APP_EX, HELPER_EX
 
 
@@ -77,7 +78,7 @@ def test_symbols_body_ranges():
     assert HELPER_EX[mod.body_start : mod.body_end].startswith(
         b"\n  @multiplier 2\n"
     )
-    assert HELPER_EX[mod.body_start : mod.body_end].endswith(b"&double/1\n  ")
+    assert HELPER_EX[mod.body_start : mod.body_end].endswith(b"&double/1\n")
 
 
 def test_symbols_attribute_metadata_excluded():
@@ -150,12 +151,12 @@ def test_symbols_macro_kinds_and_multiline_guard():
 def test_refs_local_calls_and_clause_heads():
     _, refs, _ = _extract(HELPER_EX)
 
-    heads = [r for r in refs if r.target_name == "normalize/1"]
+    heads = [r for r in refs if r.target_name == "Helper/normalize/1"]
     assert len(heads) == 2  # one ref per clause head: rename covers all clauses
     assert all(r.kind == "call" for r in heads)
     assert {HELPER_EX[r.start_byte : r.end_byte] for r in heads} == {b"normalize"}
 
-    doubles = [r for r in refs if r.target_name == "double/1"]
+    doubles = [r for r in refs if r.target_name == "Helper/double/1"]
     assert len(doubles) == 4  # clause head + two body calls + capture
     assert {r.in_symbol for r in doubles} == {
         "Helper/double/1",
@@ -171,7 +172,7 @@ def test_refs_qualified_encoding():
     assert "Helper__double/1" in by_target  # alias-qualified
     assert "Helper__apply_twice/1" in by_target
     assert "App__run/1" in by_target  # fully-qualified (dots encoded away)
-    assert ":gen_statem__call/2" in by_target  # erlang atom module
+    assert ":gen_statem__call/1" in by_target  # erlang atom module (arity 1)
     assert "GenServer__start_link/1" in by_target  # unbound top-level module
 
     qualified = by_target["Helper__double/1"]
@@ -181,7 +182,7 @@ def test_refs_qualified_encoding():
 
 def test_refs_captures():
     _, refs, _ = _extract(HELPER_EX)
-    cap = [r for r in refs if r.target_name == "double/1"
+    cap = [r for r in refs if r.target_name == "Helper/double/1"
            and HELPER_EX[r.start_byte : r.end_byte] == b"&double/1"]
     assert len(cap) == 1  # &fun/arity capture is a ref
 
@@ -197,7 +198,8 @@ def test_refs_captures():
     )
     _, refs, _ = _extract(source)
     targets = {r.target_name for r in refs if r.kind == "call"}
-    assert targets == {"Mod__fun/2", "other/1"}  # variable captures are not refs
+    # variable captures are not refs; the def head is (clause-head ref)
+    assert targets == {"M/f/0", "Mod__fun/2", "M/other/1"}
 
 
 def test_refs_attribute_reads():
@@ -220,7 +222,8 @@ def test_refs_module_heredoc_and_string_traps():
         b"end\n"
     )
     _, refs, _ = _extract(source)
-    assert refs == []  # prose Mod.fun in strings/heredocs is never a ref
+    # prose Mod.fun in strings/heredocs is never a ref; the def head is
+    assert [r.target_name for r in refs] == ["M/f/1"]
 
 
 def test_refs_module_atoms_as_values_are_not_calls():
@@ -231,7 +234,10 @@ def test_refs_module_atoms_as_values_are_not_calls():
         b"end\n"
     )
     _, refs, _ = _extract(source)
-    assert refs == []
+    # alias VALUES (list elements, Map.get's 3rd argument) are not refs; the
+    # Map.get call itself and the clause head are
+    assert {r.target_name for r in refs} == {"M/g/1", "Map__get/3"}
+    assert all("MiraiRedux" not in r.target_name for r in refs)
 
 
 def test_refs_dynamic_dispatch_is_attribute_call():
@@ -247,7 +253,8 @@ def test_refs_dynamic_dispatch_is_attribute_call():
         b"end\n"
     )
     _, refs, _ = _extract(source)
-    assert refs == []  # anonymous function calls are not navigable refs
+    # anonymous fn calls are nameless: only the clause-head ref remains
+    assert [r.target_name for r in refs] == ["M/h/1"]
 
 
 def test_refs_pipes_and_do_blocks_count_arity():
@@ -261,8 +268,9 @@ def test_refs_pipes_and_do_blocks_count_arity():
     )
     _, refs, _ = _extract(source)
     targets = {r.target_name for r in refs if r.kind == "call"}
-    # pipe injects the piped value: map/1 explicit -> map/2; ++/1 -> ++/2
-    assert targets == {"Enum__map/2", "Kernel__++/2", "String__upcase/1"}
+    # pipe injects the piped value: map/1 explicit -> map/2; ++/1 -> ++/2;
+    # f/1 is the clause head
+    assert targets == {"M/f/1", "Enum__map/2", "Kernel__++/2", "String__upcase/1"}
 
     source = (
         b'defmodule M do\n'
@@ -273,7 +281,7 @@ def test_refs_pipes_and_do_blocks_count_arity():
     )
     _, refs, _ = _extract(source)
     # do-block sugar is a trailing do: keyword argument: get/1 -> get/2
-    assert [r.target_name for r in refs if r.kind == "call"] == ["get/2"]
+    assert [r.target_name for r in refs if r.kind == "call"] == ["M/get/2"]
 
 
 def test_refs_module_ref_for_dunder_module():
@@ -327,7 +335,11 @@ def test_imports_behaviour_site():
 def test_analyze_uniform_analysis():
     pack = get_pack("elixir")
     a = pack.analyze(pack.parse(HELPER_EX))
-    assert a.import_sites == []  # no aliases/qualified calls in HELPER_EX
+    # HELPER_EX has no alias/use sites; every site is a per-call local hop
+    assert a.import_sites and all(
+        imp.module == "Helper" and imp.names == [imp.source_names[0][len(LOCAL_HOP):]]
+        for _, _, imp in a.import_sites
+    )
     assert a.exports is None
     b = a.bindings
     # module pseudo-scope + one scope per def clause

@@ -154,8 +154,8 @@ def _scenarios(lang: str) -> dict:
                     ),
                 },
                 {("app.ex", "Helper__double/1", "helper.ex", "Helper/double/1"),
-                 ("app.ex", "caller/1", "app.ex", "App/caller/1"),
-                 ("helper.ex", "double/1", "helper.ex", "Helper/double/1")},
+                 ("app.ex", "App/caller/1", "app.ex", "App/caller/1"),
+                 ("helper.ex", "Helper/double/1", "helper.ex", "Helper/double/1")},
             ),
             "default_arity": (
                 {
@@ -173,8 +173,8 @@ def _scenarios(lang: str) -> dict:
                     ),
                 },
                 {("app.ex", "Helper__triple/1", "helper.ex", "Helper/triple/2"),
-                 ("app.ex", "caller/1", "app.ex", "App/caller/1"),
-                 ("helper.ex", "triple/2", "helper.ex", "Helper/triple/2")},
+                 ("app.ex", "App/caller/1", "app.ex", "App/caller/1"),
+                 ("helper.ex", "Helper/triple/2", "helper.ex", "Helper/triple/2")},
             ),
             "arity_refusal": (
                 {
@@ -192,8 +192,8 @@ def _scenarios(lang: str) -> dict:
                     ),
                 },
                 # call arity 1 != declared arity 2 and no default: refuse.
-                {("app.ex", "caller/1", "app.ex", "App/caller/1"),
-                 ("helper.ex", "triple/2", "helper.ex", "Helper/triple/2")},
+                {("app.ex", "App/caller/1", "app.ex", "App/caller/1"),
+                 ("helper.ex", "Helper/triple/2", "helper.ex", "Helper/triple/2")},
             ),
             "ambiguous_refusal": (
                 {
@@ -210,7 +210,7 @@ def _scenarios(lang: str) -> dict:
                 },
                 # module reopened in-file: two Dupe/twin/0 symbols => the bare
                 # twin() call must refuse; caller/0 stays unique.
-                {("dupe.ex", "caller/0", "dupe.ex", "Dupe/caller/0")},
+                {("dupe.ex", "Dupe/caller/0", "dupe.ex", "Dupe/caller/0")},
             ),
             "unsupported_import": (
                 {
@@ -221,7 +221,7 @@ def _scenarios(lang: str) -> dict:
                     ),
                 },
                 # external top-level module, no present candidate: unmappable
-                {("app.ex", "caller/1", "app.ex", "App/caller/1")},
+                {("app.ex", "App/caller/1", "app.ex", "App/caller/1")},
             ),
         }
     return {

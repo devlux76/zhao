@@ -40,6 +40,8 @@ APP_EX = (
     b"  end\n"
     b"\n"
     b"  def dyn(f), do: f.stat(x)\n"
+    b"\n"
+    b"  def ident(x), do: __MODULE__\n"
     b"end\n"
 )
 

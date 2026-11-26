@@ -15,21 +15,23 @@ from m3.conftest import assert_resolution_invariants, resolved_refs
 # Hand-verified ground truth: every resolution in the corpus, plus the
 # refusals that prove zero-FP (externals, bare unknown, dynamic dispatch).
 RESOLVED = {
-    ("helper.ex", "double/1", "helper.ex", "Helper/double/1"),
-    ("helper.ex", "apply_twice/2", "helper.ex", "Helper/apply_twice/2"),
-    ("helper.ex", "normalize/1", "helper.ex", "Helper/normalize/1"),
-    ("helper.ex", "capture_check/0", "helper.ex", "Helper/capture_check/0"),
+    ("helper.ex", "Helper/double/1", "helper.ex", "Helper/double/1"),
+    ("helper.ex", "Helper/apply_twice/2", "helper.ex", "Helper/apply_twice/2"),
+    ("helper.ex", "Helper/normalize/1", "helper.ex", "Helper/normalize/1"),
+    ("helper.ex", "Helper/capture_check/0", "helper.ex", "Helper/capture_check/0"),
     ("helper.ex", "Helper/@multiplier", "helper.ex", "Helper/@multiplier"),
     ("app.ex", "Helper__double/1", "helper.ex", "Helper/double/1"),
     ("app.ex", "Helper__apply_twice/1", "helper.ex", "Helper/apply_twice/2"),
     ("app.ex", "App__run/1", "app.ex", "App/run/1"),
-    ("app.ex", "run/1", "app.ex", "App/run/1"),
-    ("app.ex", "dyn/1", "app.ex", "App/dyn/1"),
+    ("app.ex", "App/run/1", "app.ex", "App/run/1"),
+    ("app.ex", "App/dyn/1", "app.ex", "App/dyn/1"),
+    ("app.ex", "App/ident/1", "app.ex", "App/ident/1"),
+    ("app.ex", "__MODULE__", "app.ex", "App"),
 }
 UNRESOLVED = {
     ("app.ex", ":gen_statem__call/2"),     # erlang atom module: never mapped
     ("app.ex", "GenServer__start_link/1"),  # external, no present candidate
-    ("app.ex", "double/1"),                # bare call to an unimported function
+    ("app.ex", "App/double/1"),                # bare call to an unimported function
     ("app.ex", "stat"),                    # dynamic dispatch: attribute_call
 }
 

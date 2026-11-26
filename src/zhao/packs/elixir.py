@@ -1,0 +1,494 @@
+"""Elixir language pack (bug f6fc93e, docs/specs/elixir-pack.md).
+
+Fourth pack on the frozen contract, following the Go pack's shape. Grammar
+facts are probed against tree-sitter-elixir 0.3.5 (see elixir_resolve);
+Elixir alias/nesting/defp semantics were verified empirically against
+Elixir 1.20.4 / OTP 29 (spec §3.4):
+
+- aliases bind per module and are inherited by syntactically nested
+  defmodules; the nested module's short name binds in the enclosing module;
+  nested modules do NOT see the parent's functions bare (dotted module
+  name_paths make the frozen rule-1 prefix check model this exactly);
+- unbound single-segment qualifiers are top-level modules; dotted ones are
+  absolute;
+- a qualified call can never reach a defp (refused in target_ids).
+
+ONE walk (``_walk``) computes symbols, refs, imports, resolution sites and
+bindings, so extract() and analyze() cannot drift apart — the graph-backed
+and bulk paths share the identical output by construction.
+
+Conventions: module name_path = the full dotted name (one segment);
+functions ``Mod/name/arity`` (multi-clause merged); attributes
+``Mod/@name``; qualified call refs are dot-free ``qualifier__name/arity``
+with per-call virtual import sites (Go precedent) so the frozen core
+resolves them through rule 2; clause heads emit refs on the name
+identifier, which makes rename cover every clause.
+"""
+
+from collections import Counter
+
+from tree_sitter import Node, Tree
+
+from zhao.packs import (
+    Analysis,
+    ExtractedImport,
+    ExtractedRef,
+    ExtractedSymbol,
+    Extraction,
+    remember_source,
+)
+from zhao.packs.elixir_resolve import (
+    _ARG_PUNCT,
+    _DEF_KEYWORDS,
+    _DIRECTIVES,
+    _KINDS,
+    _METADATA_ATTRS,
+    Bindings,
+    ClassScope,
+    FunctionScope,
+    alias_bindings,
+    arguments,
+    call_arity,
+    clause_body_range,
+    default_positions,
+    directive_module,
+    do_block,
+    head_of,
+    module_body_range,
+    module_candidates as _ex_module_candidates,
+    module_name_of,
+    param_names,
+    qualified_target,
+    target_ids as _ex_target_ids,
+    text,
+)
+from zhao.packs.elixir_resolve import LOCAL_HOP
+
+class _Sym:
+    __slots__ = ("name_path", "kind", "start", "end", "body_start", "body_end")
+
+    def __init__(self, name_path, kind, start, end, body_start, body_end):
+        self.name_path = name_path
+        self.kind = kind
+        self.start = start
+        self.end = end
+        self.body_start = body_start
+        self.body_end = body_end
+
+    def frozen(self) -> ExtractedSymbol:
+        return ExtractedSymbol(
+            name_path=self.name_path,
+            kind=self.kind,
+            start_byte=self.start,
+            end_byte=self.end,
+            body_start=self.body_start,
+            body_end=self.body_end,
+        )
+
+
+class _Result:
+    __slots__ = ("symbols", "refs", "imports", "sites", "bindings")
+
+
+def _walk(tree: Tree) -> _Result:
+    """The single structural walk shared by extract() and analyze()."""
+    funcs: dict[tuple[str, str, int], _Sym] = {}
+    attrs: dict[tuple[str, str], _Sym] = {}
+    modules: list[_Sym] = []
+    refs: list[ExtractedRef] = []
+    imports: list[ExtractedImport] = []
+    sites: list[tuple[int, int, ExtractedImport]] = []
+    function_scopes: list[FunctionScope] = []
+    class_scopes: list[ClassScope] = []
+    private: set[str] = set()
+    funcs_table: dict[str, dict[int, set[int]]] = {}
+    module_defs: Counter = Counter()
+    module_other: Counter = Counter()
+
+    module_np: str | None = None
+    aliases: dict[str, str] = {}
+    ambiguous: set[str] = set()
+    stack: list[str] = []
+    scope_names: set[str] = set()  # current module's plain scope names
+
+    def emit_import(node: Node, imp: ExtractedImport) -> None:
+        imports.append(imp)
+        sites.append((node.start_byte, node.end_byte, imp))
+
+    def bind_alias(short: str, mod: str) -> None:
+        nonlocal aliases, ambiguous, scope_names
+        if short in ambiguous:
+            return
+        if short in aliases and aliases[short] != mod:
+            ambiguous.add(short)  # two different modules: refuse (zero-FP)
+            return
+        aliases[short] = mod
+        scope_names.add(short)
+        module_other[short] += 1
+
+    def in_symbol():
+        return stack[-1] if stack else None
+
+    def walk_call_children(node: Node) -> None:
+        args = arguments(node)
+        if args is not None:
+            for ch in args.children:
+                visit(ch)
+        db = do_block(node)
+        if db is not None:
+            for ch in db.children:
+                if ch.type not in ("do", "end"):
+                    visit(ch)
+
+    def visit(node: Node, piped: bool = False) -> None:
+        nonlocal module_np, aliases, ambiguous, scope_names
+        ntype = node.type
+        if ntype == "call":
+            tgt = node.child_by_field_name("target")
+            if tgt is not None and tgt.type == "identifier":
+                kw = text(tgt)
+                if kw == "defmodule":
+                    visit_module(node)
+                elif kw in _DEF_KEYWORDS:
+                    visit_def(node, kw)
+                elif kw in _DIRECTIVES:
+                    visit_directive(node, kw)
+                else:
+                    # bare call: target is the FULL module-qualified name_path —
+                    # the frozen rule 1 matches np == t (an arity-suffixed np's
+                    # last /-segment is the arity, and cand_scope (np minus its
+                    # last segment) only prefixes refs INSIDE the same function,
+                    # so sibling calls resolve through rule 2 instead). The
+                    # per-call virtual site carries the local marker: target_ids
+                    # then knows the hop is a same-module bare call and applies
+                    # defp visibility correctly (qualified hops refuse defp).
+                    arity = call_arity(node) + (1 if piped else 0)
+                    target = (
+                        f"{module_np}/{kw}/{arity}" if module_np else f"{kw}/{arity}"
+                    )
+                    refs.append(
+                        ExtractedRef(target, "call",
+                                     node.start_byte, node.end_byte, in_symbol())
+                    )
+                    if module_np is not None:
+                        sites.append((node.start_byte, node.end_byte,
+                                      ExtractedImport(module_np, [target],
+                                                      [LOCAL_HOP + target], None)))
+                    walk_call_children(node)
+                return
+            if tgt is not None and tgt.type == "dot":
+                visit_qualified(node, tgt, piped)
+                return
+            walk_call_children(node)
+            return
+        if ntype == "unary_operator":
+            op = node.child_by_field_name("operator")
+            opt = text(op) if op is not None else ""
+            if opt == "@":
+                visit_attribute(node)
+                return
+            if opt == "&":
+                visit_capture(node)
+                return
+            for ch in node.children:
+                visit(ch)
+            return
+        if ntype == "binary_operator":
+            op = node.child_by_field_name("operator")
+            if op is not None and text(op) == "|>":
+                left = node.child_by_field_name("left")
+                right = node.child_by_field_name("right")
+                if left is not None:
+                    visit(left)
+                if right is not None:
+                    visit(right, True)  # pipe injects the piped value: arity + 1
+                return
+            for ch in node.children:
+                visit(ch)
+            return
+        if ntype == "identifier":
+            if text(node) == "__MODULE__" and module_np is not None:
+                refs.append(ExtractedRef("__MODULE__", "call",
+                                         node.start_byte, node.end_byte, in_symbol()))
+                sites.append((node.start_byte, node.end_byte,
+                              ExtractedImport(module_np, ["__MODULE__"],
+                                              [module_np], None)))
+            return
+        for ch in node.children:
+            visit(ch)
+
+    # --- definitions ---------------------------------------------------------
+
+    def visit_module(node: Node) -> None:
+        nonlocal module_np, aliases, ambiguous, scope_names
+        name = module_name_of(node)
+        if name is None:
+            for ch in node.children:
+                visit(ch)
+            return
+        full = f"{module_np}.{name}" if module_np else name
+        dbs, dbe = module_body_range(node)
+        modules.append(_Sym(full, "module", node.start_byte, node.end_byte, dbs, dbe))
+        db = do_block(node)
+        scope_start = db.start_byte if db is not None else node.start_byte
+        scope_end = db.end_byte if db is not None else node.end_byte
+        first_seg = name.split(".", 1)[0]
+        if module_np is not None:
+            # the nested module's short name binds in the enclosing module
+            bind_alias(first_seg, f"{module_np}.{first_seg}")
+        else:
+            module_other[first_seg] += 1
+        stack.append(full)
+        old_np, old_map, old_amb, old_names = module_np, aliases, ambiguous, scope_names
+        module_np = full
+        aliases, ambiguous, scope_names = dict(old_map), set(old_amb), set(old_names)
+        if db is not None:
+            for ch in db.children:
+                if ch.type not in ("do", "end"):
+                    visit(ch)
+        class_scopes.append(ClassScope(scope_start, scope_end, full,
+                                       frozenset(scope_names)))
+        function_scopes.append(FunctionScope(scope_start, scope_end, frozenset()))
+        module_np, aliases, ambiguous, scope_names = old_np, old_map, old_amb, old_names
+        stack.pop()
+
+    def visit_def(node: Node, kw: str) -> None:
+        name_node, head, arity = head_of(node)
+        if name_node is None or module_np is None:
+            for ch in node.children:
+                visit(ch)
+            return
+        name = text(name_node)
+        np = f"{module_np}/{name}/{arity}"
+        key = (module_np, name, arity)
+        dbs, dbe = clause_body_range(node)
+        rec = funcs.get(key)
+        if rec is None:
+            funcs[key] = _Sym(np, _KINDS[kw], node.start_byte, node.end_byte, dbs, dbe)
+            module_defs[name] += 1
+            if kw in ("defp", "defmacrop"):
+                private.add(np)
+            funcs_table.setdefault(f"{module_np}/{name}", {})[arity] = set(
+                default_positions(head)
+            )
+        else:
+            rec.end = node.end_byte  # multi-clause merge: span to the last clause
+            rec.body_end = dbe
+        # every clause head is a USES site of its symbol (rename coverage):
+        # the target is the full np (rule 1 matches np == t)
+        refs.append(ExtractedRef(np, "call",
+                                 name_node.start_byte, name_node.end_byte, np))
+        function_scopes.append(
+            FunctionScope(node.start_byte, node.end_byte, param_names(head))
+        )
+        stack.append(np)
+        # walk guards + body, but never the head call itself (it is the
+        # definition, not a ref)
+        args = arguments(node)
+        if args is not None:
+            first = True
+            for ch in args.children:
+                if ch.type in _ARG_PUNCT:
+                    continue
+                if first:
+                    first = False
+                    if ch.type == "binary_operator":
+                        guard = ch.child_by_field_name("right")
+                        if guard is not None:
+                            visit(guard)
+                    continue
+                visit(ch)
+        db = do_block(node)
+        if db is not None:
+            for ch in db.children:
+                if ch.type not in ("do", "end"):
+                    visit(ch)
+        stack.pop()
+
+    def visit_directive(node: Node, kw: str) -> None:
+        if kw == "alias":
+            for short, mod in alias_bindings(node):
+                emit_import(node, ExtractedImport(mod, [], [], short))
+                bind_alias(short, mod)
+        else:
+            mod = directive_module(node)
+            if mod:
+                emit_import(node, ExtractedImport(mod, [], [], None))
+        args = arguments(node)
+        if args is not None:
+            for ch in args.children:
+                visit(ch)
+
+    def visit_attribute(node: Node) -> None:
+        operand = node.child_by_field_name("operand")
+        if operand is None:
+            return
+        if operand.type == "identifier":
+            # READ: @name resolves to the module's attribute symbol (rule 1)
+            if module_np is not None:
+                refs.append(
+                    ExtractedRef(f"{module_np}/@{text(operand)}", "call",
+                                 node.start_byte, node.end_byte, in_symbol())
+                )
+            return
+        if operand.type != "call":
+            for ch in node.children:
+                visit(ch)
+            return
+        name_node = operand.child_by_field_name("target")
+        if name_node is None or name_node.type != "identifier":
+            for ch in node.children:
+                visit(ch)
+            return
+        name = text(name_node)
+        args = arguments(operand)
+        if name == "behaviour":
+            mod = directive_module(operand)
+            if mod is not None:
+                emit_import(node, ExtractedImport(mod, [], [], None))
+            return  # metadata: no refs from the value
+        if name in _METADATA_ATTRS:
+            return  # doc/spec/type metadata: no symbol, no refs from the value
+        if module_np is not None:
+            key = (module_np, name)
+            body = (args.start_byte, args.end_byte) if args is not None else (
+                node.start_byte, node.end_byte
+            )
+            rec = attrs.get(key)
+            if rec is None:
+                attrs[key] = _Sym(f"{module_np}/@{name}", "attribute",
+                                  node.start_byte, node.end_byte, body[0], body[1])
+                scope_names.add(name)
+                module_other[name] += 1
+            else:  # re-assigned attribute: last value is the effective body
+                rec.end = node.end_byte
+                rec.body_start, rec.body_end = body
+        if args is not None:
+            for ch in args.children:
+                visit(ch)
+
+    # --- references ----------------------------------------------------------
+
+    def visit_qualified(node: Node, dot: Node, piped: bool) -> None:
+        left = dot.child_by_field_name("left")
+        right = dot.child_by_field_name("right")
+        arity = call_arity(node) + (1 if piped else 0)
+        if right is None:
+            # anonymous function call f.(:ok): nameless, dynamic — no ref
+            walk_call_children(node)
+            return
+        fname = text(right)
+        qual = text(left) if left is not None else ""
+        if left is not None and left.type == "identifier":
+            if qual == "__MODULE__" and module_np is not None:
+                encoded = qualified_target(module_np, fname, arity)
+                source_np = f"{module_np}/{fname}/{arity}"
+                refs.append(ExtractedRef(encoded, "call",
+                                         node.start_byte, node.end_byte, in_symbol()))
+                sites.append((node.start_byte, node.end_byte,
+                              ExtractedImport(module_np, [encoded], [source_np], qual)))
+            else:
+                # a variable holding a module/function: dynamic, reported
+                refs.append(ExtractedRef(fname, "attribute_call",
+                                         node.start_byte, node.end_byte, in_symbol()))
+            walk_call_children(node)
+            return
+        mod = None
+        if left is not None and left.type == "alias":
+            if "." in qual:
+                mod = qual  # dotted multi-segment qualifier is absolute
+            elif qual in ambiguous:
+                mod = None  # bound to two modules this module: refuse
+            else:
+                mod = aliases.get(qual, qual)  # unbound => top-level module
+        elif left is not None and left.type == "atom":
+            mod = qual  # erlang module: candidates [] => unresolved
+        if mod is None:
+            refs.append(ExtractedRef(fname, "attribute_call",
+                                     node.start_byte, node.end_byte, in_symbol()))
+            walk_call_children(node)
+            return
+        encoded = qualified_target(qual, fname, arity)
+        refs.append(ExtractedRef(encoded, "call",
+                                 node.start_byte, node.end_byte, in_symbol()))
+        sites.append((node.start_byte, node.end_byte,
+                      ExtractedImport(mod, [encoded], [f"{mod}/{fname}/{arity}"], qual)))
+        walk_call_children(node)
+
+    def visit_capture(node: Node) -> None:
+        operand = node.child_by_field_name("operand")
+        if operand is not None and operand.type == "binary_operator":
+            op = operand.child_by_field_name("operator")
+            left = operand.child_by_field_name("left")
+            right = operand.child_by_field_name("right")
+            if (
+                op is not None
+                and text(op) == "/"
+                and right is not None
+                and right.type == "integer"
+                and left is not None
+            ):
+                arity = int(text(right))
+                if left.type == "identifier":
+                    target = (
+                        f"{module_np}/{text(left)}/{arity}"
+                        if module_np
+                        else f"{text(left)}/{arity}"
+                    )
+                    refs.append(ExtractedRef(target, "call",
+                                             node.start_byte, node.end_byte,
+                                             in_symbol()))
+                    if module_np is not None:
+                        sites.append((node.start_byte, node.end_byte,
+                                      ExtractedImport(module_np, [target],
+                                                      [LOCAL_HOP + target], None)))
+                    return
+                if left.type == "call":
+                    ltgt = left.child_by_field_name("target")
+                    if ltgt is not None and ltgt.type == "dot":
+                        lleft = ltgt.child_by_field_name("left")
+                        lright = ltgt.child_by_field_name("right")
+                        if lleft is not None and lleft.type == "alias" and lright is not None:
+                            qual, fname = text(lleft), text(lright)
+                            mod = None
+                            if "." in qual:
+                                mod = qual
+                            elif qual in ambiguous:
+                                mod = None
+                            else:
+                                mod = aliases.get(qual, qual)
+                            if mod is not None:
+                                encoded = qualified_target(qual, fname, arity)
+                                refs.append(ExtractedRef(
+                                    encoded, "call", node.start_byte, node.end_byte,
+                                    in_symbol()))
+                                sites.append((node.start_byte, node.end_byte,
+                                              ExtractedImport(
+                                                  mod, [encoded],
+                                                  [f"{mod}/{fname}/{arity}"], qual)))
+                                return
+        for ch in node.children:
+            visit(ch)
+
+    visit(tree.root_node)
+
+    out = _Result()
+    out.symbols = sorted(
+        list(modules) + list(funcs.values()) + list(attrs.values()),
+        key=lambda s: s.start,
+    )
+    out.symbols = [s.frozen() for s in out.symbols]
+    out.refs = refs
+    out.imports = imports
+    out.sites = sorted(sites, key=lambda s: s[0])
+    out.bindings = Bindings(
+        module_defs=dict(module_defs),
+        module_other=dict(module_other),
+        functions=tuple(function_scopes),
+        classes=tuple(class_scopes),
+        private=frozenset(private),
+        funcs={k: {a: frozenset(d) for a, d in v.items()} for k, v in funcs_table.items()},
+    )
+    return out
+
+
