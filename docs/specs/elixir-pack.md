@@ -257,9 +257,12 @@ Validation symbols (where/uses/impact): `MiraiRedux.HotLoad.load/2`,
 ## 11. Known recall gaps (all reported as unresolved refs, never guessed)
 
 Module-body bare calls (§5); bare default-skipping calls (§5); bare
-0-arity no-paren calls; `%Mod.Name{}` struct-name references; macro-block
-bodies (test/setup) for same-module bare calls; `alias __MODULE__.Sub`;
-umbrella `apps/` layouts; macro-generated definitions (use Plug.Router /
-ExUnit.Case); imports (`import M` — corpus has none) do not bind bare
-calls; single-file modules whose file name does not follow the
-snake_case-module convention.
+0-arity no-paren calls; qualified calls to modules nested inside another
+module's defmodule (the nested module has no own file, so the path-based
+mapper cannot find one — the symbol exists in `where`/`outline` but the
+call stays unresolved; corpus has none); `%Mod.Name{}` struct-name
+references; macro-block bodies (test/setup) for same-module bare calls;
+`alias __MODULE__.Sub`; umbrella `apps/` layouts; macro-generated
+definitions (use Plug.Router / ExUnit.Case); imports (`import M` — corpus
+has none) do not bind bare calls; single-file modules whose file name does
+not follow the snake_case-module convention.

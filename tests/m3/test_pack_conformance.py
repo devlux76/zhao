@@ -134,6 +134,96 @@ def _scenarios(lang: str) -> dict:
                 set(),  # single-segment stdlib import: unmappable (zero-FP)
             ),
         }
+    if lang == "elixir":
+        # Elixir scenarios (bug f6fc93e): qualified calls are stored dot-free
+        # (qualifier__fun/arity) with a per-call virtual import site (Go pack
+        # precedent); no re-export hop. default_arity: a call of arity k
+        # resolves to the declared name/N when positions k+1..N all default.
+        # Clause heads are refs, so each scenario's expected set includes them.
+        helper = b"defmodule Helper do\n  def double(x), do: x * 2\nend\n"
+        return {
+            "import_binding": (
+                {
+                    "helper.ex": helper,
+                    "app.ex": (
+                        b"defmodule App do\n"
+                        b"  alias Helper\n"
+                        b"\n"
+                        b"  def caller(x), do: Helper.double(x)\n"
+                        b"end\n"
+                    ),
+                },
+                {("app.ex", "Helper__double/1", "helper.ex", "Helper/double/1"),
+                 ("app.ex", "caller/1", "app.ex", "App/caller/1"),
+                 ("helper.ex", "double/1", "helper.ex", "Helper/double/1")},
+            ),
+            "default_arity": (
+                {
+                    "helper.ex": (
+                        b"defmodule Helper do\n"
+                        b"  def triple(x, y \\\\ 3), do: x * y\n"
+                        b"end\n"
+                    ),
+                    "app.ex": (
+                        b"defmodule App do\n"
+                        b"  alias Helper\n"
+                        b"\n"
+                        b"  def caller(x), do: Helper.triple(x)\n"
+                        b"end\n"
+                    ),
+                },
+                {("app.ex", "Helper__triple/1", "helper.ex", "Helper/triple/2"),
+                 ("app.ex", "caller/1", "app.ex", "App/caller/1"),
+                 ("helper.ex", "triple/2", "helper.ex", "Helper/triple/2")},
+            ),
+            "arity_refusal": (
+                {
+                    "helper.ex": (
+                        b"defmodule Helper do\n"
+                        b"  def triple(x, y), do: x * y\n"
+                        b"end\n"
+                    ),
+                    "app.ex": (
+                        b"defmodule App do\n"
+                        b"  alias Helper\n"
+                        b"\n"
+                        b"  def caller(x), do: Helper.triple(x)\n"
+                        b"end\n"
+                    ),
+                },
+                # call arity 1 != declared arity 2 and no default: refuse.
+                {("app.ex", "caller/1", "app.ex", "App/caller/1"),
+                 ("helper.ex", "triple/2", "helper.ex", "Helper/triple/2")},
+            ),
+            "ambiguous_refusal": (
+                {
+                    "dupe.ex": (
+                        b"defmodule Dupe do\n"
+                        b"  def twin, do: 1\n"
+                        b"end\n"
+                        b"\n"
+                        b"defmodule Dupe do\n"
+                        b"  def twin, do: 2\n"
+                        b"  def caller, do: twin()\n"
+                        b"end\n"
+                    ),
+                },
+                # module reopened in-file: two Dupe/twin/0 symbols => the bare
+                # twin() call must refuse; caller/0 stays unique.
+                {("dupe.ex", "caller/0", "dupe.ex", "Dupe/caller/0")},
+            ),
+            "unsupported_import": (
+                {
+                    "app.ex": (
+                        b"defmodule App do\n"
+                        b"  def caller(x), do: GenServer.start_link(x)\n"
+                        b"end\n"
+                    ),
+                },
+                # external top-level module, no present candidate: unmappable
+                {("app.ex", "caller/1", "app.ex", "App/caller/1")},
+            ),
+        }
     return {
         "import_binding": (
             {
@@ -181,13 +271,19 @@ def _scenarios(lang: str) -> dict:
 
 _PY_TS_SCENARIOS = ["import_binding", "local_shadow", "reexport_hop", "ambiguous_refusal"]
 _GO_SCENARIOS = ["import_binding", "local_shadow", "ambiguous_refusal", "unsupported_import"]
+_ELIXIR_SCENARIOS = [
+    "import_binding", "default_arity", "arity_refusal",
+    "ambiguous_refusal", "unsupported_import",
+]
 _LANG_SCENARIOS = (
     [(lang, s) for lang in ("python", "typescript") for s in _PY_TS_SCENARIOS]
     + [("go", s) for s in _GO_SCENARIOS]
+    + [("elixir", s) for s in _ELIXIR_SCENARIOS]
 )
 _BULK_CASES = (
     [(lang, s) for lang in ("python", "typescript") for s in ("import_binding", "reexport_hop")]
     + [("go", "import_binding"), ("go", "ambiguous_refusal")]
+    + [("elixir", "import_binding"), ("elixir", "ambiguous_refusal")]
 )
 
 
@@ -231,26 +327,28 @@ def test_pack_bulk_equals_incremental(tmp_path, lang, scenario):
 # --- direct contract checks -------------------------------------------------
 
 
-@pytest.mark.parametrize("lang", ["python", "typescript", "go"])
+@pytest.mark.parametrize("lang", ["python", "typescript", "go", "elixir"])
 def test_pack_analyze_returns_uniform_analysis(lang):
     pack = get_pack(lang)
     if lang == "python":
         src = b"def helper(x):\n    return x\n"
     elif lang == "go":
         src = b"package main\n\nfunc helper(x int) int { return x }\n"
+    elif lang == "elixir":
+        src = b"defmodule M do\n  def helper(x), do: x\nend\n"
     else:
         src = b"export function helper(x: number) { return x; }\n"
     a = pack.analyze(pack.parse(src))
     assert isinstance(a, Analysis)
     assert a.bindings is not None
     assert isinstance(a.import_sites, list)
-    if lang in ("python", "go"):  # Go has no re-export visibility
+    if lang in ("python", "go", "elixir"):  # no re-export visibility
         assert a.exports is None
     else:
         assert a.exports is not None and "helper" in a.exports.named
 
 
-@pytest.mark.parametrize("lang", ["python", "typescript", "go"])
+@pytest.mark.parametrize("lang", ["python", "typescript", "go", "elixir"])
 def test_pack_module_candidates_generation(lang):
     pack = get_pack(lang)
     if lang == "python":
@@ -265,6 +363,14 @@ def test_pack_module_candidates_generation(lang):
             "cmd/app.go", "example.com/proj/helper"
         )
         assert pack.module_candidates("app.go", "fmt") == []  # no stdlib guessing
+    elif lang == "elixir":
+        assert pack.module_candidates("app.ex", "Helper") == [
+            "helper.ex", "lib/helper.ex", "test/support/helper.ex",
+        ]
+        assert pack.module_candidates("app.ex", ":gen_statem") == []  # erlang atom
+        assert "lib/mirai_redux/executive/context.ex" in pack.module_candidates(
+            "lib/exec.ex", "MiraiRedux.Executive.Context"
+        )
     else:
         assert pack.module_candidates("app.ts", "./util") == [
             "util.ts", "util.tsx", "util/index.ts", "util/index.tsx",
@@ -301,9 +407,18 @@ def test_pack_map_module_selection_rules():
         is None
     )
 
+    ex = get_pack("elixir")
+    # Elixir shares the exactly-one-present rule (zero-FP), like Python/Go.
+    assert ex.map_module("app.ex", "Helper", lambda c: c == "helper.ex") == "helper.ex"
+    assert (
+        ex.map_module("app.ex", "Helper", lambda c: c in ("helper.ex", "lib/helper.ex"))
+        is None
+    )
+
 
 def test_unsupported_language_not_indexed(build_indexed):
     assert pack_for_path("x.go").language_id == "go"  # third pack registered
+    assert pack_for_path("x.ex").language_id == "elixir"  # fourth pack registered
     assert pack_for_path("x.rb") is None
     assert pack_for_path("x.js") is None
     ns = build_indexed(
