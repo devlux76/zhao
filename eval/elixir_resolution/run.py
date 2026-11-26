@@ -58,9 +58,26 @@ _UNRESOLVED_QUERY = (
 )
 
 
-def _index_corpus(repo: Path, state_dir: Path):
-    """Activate + index a corpus, returning (Repo, IndexReport)."""
+def _index_corpus(repo: Path, state_dir: Path, per_file: bool = False):
+    """Activate + index a corpus, returning (Repo, IndexReport).
+
+    ``per_file`` pre-seeds one dummy File row so ``index_repo`` takes the
+    per-file transactional path instead of the bulk CSV COPY — the
+    workaround for bug 41a8f6f (COPY mis-parses quote-bearing ref targets
+    that a mixed-language corpus may carry, e.g. Python scripts). The two
+    paths are shape-identical for the Elixir pack (conformance suite
+    ``test_pack_bulk_equals_incremental``).
+    """
     activated = activate_repo(Path(repo), state_dir=Path(state_dir))
+    if per_file:
+        from zhao.graph import _rows
+
+        _rows(
+            activated.graph,
+            "MERGE (f:File {path: '.zhao-seed'}) "
+            "SET f.lang='python', f.sha256='seed', f.mtime_ns=0, f.size=0, "
+            "f.indexed_at=0",
+        )
     report = index_repo(Path(repo), activated.graph)
     return activated, report
 
@@ -191,7 +208,7 @@ def _run_repo(args) -> int:
 
     activated = None
     try:
-        activated, report = _index_corpus(repo, state)
+        activated, report = _index_corpus(repo, state, per_file=args.per_file)
         data = _collect(activated, report, args.depth)
         data["state_dir"] = str(state)
         if args.json:
@@ -391,6 +408,12 @@ def main() -> int:
     )
     ap.add_argument(
         "--depth", type=int, default=2, help="impact BFS depth (default 2)"
+    )
+    ap.add_argument(
+        "--per-file",
+        action="store_true",
+        help="index via the per-file transactional path (bug 41a8f6f "
+        "workaround for quote-bearing ref targets in mixed-language corpora)",
     )
     args = ap.parse_args()
 
