@@ -76,21 +76,23 @@ spaces — pass `indent="  "` to replace_body (the engine default is 4).
 Refs extracted (kind `call` unless noted), all dot-free (the shared core
 refuses dotted targets):
 
-1. **Local calls** `fun(args)` — target is the FULL module-qualified
-   name_path, `MiraiRedux.Alarm/normalize_at/1` (not `normalize_at/1`; a
-   bare call outside any `defmodule` degrades to `fun/<k>` and gets no
-   site), where k = explicit arguments (a trailing keyword list counts as
-   ONE argument, a `\\` default parameter counts as ONE declared parameter)
-   + 1 when the call is the right operand of `|>` (pipe injects the piped
-   value) + 1 when the call has a `do` block (do-block sugar is a trailing
-   `do:` keyword). The full target is load-bearing: rule 1 matches
-   `np == t`, but its scope-prefix check only covers refs inside the same
-   function's own scope path, so a SIBLING call can never resolve through
-   rule 1 — the full name_path plus a per-call `local:` virtual site (§5)
-   resolves bare calls through rule 2 instead. Clause heads emit a ref on
-   the NAME identifier (target `<name>/<arity>`, in_symbol = the function)
-   so all clauses are USES sites of their symbol — this is what makes
-   rename cover every clause head.
+1. **Local calls** `fun(args)` — target is the module-qualified name_path
+   with the module's dots encoded away, `MiraiRedux__Alarm/normalize_at/1`
+   (identity for single-segment modules, `Helper/double/1`; a bare call
+   outside any `defmodule` degrades to `fun/<k>` and gets no site), where
+   k = explicit arguments (a trailing keyword list counts as ONE argument,
+   a `\\` default parameter counts as ONE declared parameter) + 1 when the
+   call is the right operand of `|>` (pipe injects the piped value) + 1
+   when the call has a `do` block (do-block sugar is a trailing `do:`
+   keyword). The dot-free form is load-bearing: the frozen core refuses
+   ANY dotted target (resolve.py `.` pre-check), and rule 1's scope-prefix
+   check only covers refs inside the same function's own scope path, so a
+   SIBLING call can never resolve through rule 1 — the dot-free target
+   plus a per-call `local:` virtual site (§5) resolves bare calls through
+   rule 2 instead. Clause heads emit a ref on the NAME identifier (the
+   same dot-free np target, in_symbol = the function) so all clauses are
+   USES sites of their symbol — this is what makes rename cover every
+   clause head.
 2. **Qualified calls** `Mod.fun(args)` — target is the dot-free encoding
    `<written-qualifier>__<fun>/<k>` (e.g. `Tools__dispatch/3`,
    `MiraiRedux__Tools__dispatch/3`, `:gen_statem__call/2`); the `__` form
@@ -140,17 +142,17 @@ unmodified. The pack supplies `analyze` / `module_candidates` / `map_module`
 / `target_ids`:
 
 - **Virtual import sites** (Go pack precedent): every call/capture ref
-  except clause-head refs and attribute reads (see (d) below) gets a
-  per-call site scoped to its own byte range, in two flavors. A QUALIFIED
-  call, qualified capture or `__MODULE__` ref gets
+  except single-segment clause-head refs and single-segment attribute reads
+  (see (d) below) gets a per-call site scoped to its own byte range, in two
+  flavors. A QUALIFIED call, qualified capture or `__MODULE__` ref gets
   `(module = resolved module, names = [encoded target], source_names = [full
-  target name_path], alias = written qualifier)`. A BARE local call or local
-  `&fun/k` capture gets the per-call LOCAL site
-  `(module = the current module, names = [full target], source_names =
-  ["local:" + full target])` — the `local:` marker is
+  target name_path], alias = written qualifier)`. A BARE local call, local
+  `&fun/k` capture, or dotted-module head/read gets the per-call LOCAL site
+  `(module = the current module, names = [dot-free target], source_names =
+  ["local:" + full target name_path])` — the `local:` marker is
   `zhao.packs.elixir_resolve.LOCAL_HOP`; it tells `target_ids` the hop is a
   same-module bare call, not a qualified one. Rule 2 maps the module and
-  calls `target_ids` with the full name_path.
+  calls `target_ids` with the full (dotted) name_path.
 - **`module_candidates(file, module)`** — conservative dotted→path
   candidates, NO mix project knowledge: for module `A.B.C` the snake_case
   tails `a/b/c.ex`, `a/b.ex`, `a/c.ex`… (every suffix start) under each
@@ -172,8 +174,8 @@ unmodified. The pack supplies `analyze` / `module_candidates` / `map_module`
   `timeout \\ 300_000` defaults position 2; ambiguous N candidates refuse;
   (c) falls back to exact `plain_ids(file, name)`.
 - **Bare calls resolve through rule 2, not rule 1** — a bare call (or local
-  capture) carries the full module-qualified target and a `local:` site, so
-  it resolves when the CURRENT module maps to its own conventional file
+  capture) carries the dot-free module-qualified target and a `local:` site,
+  so it resolves when the CURRENT module maps to its own conventional file
   (`module_candidates` → exactly-one present → rule 2). Consequences:
   (a) bare default-skipping calls (k < N) DO resolve when the module maps —
   `target_ids`' default-arity jump applies to `local:` hops too;
@@ -184,15 +186,22 @@ unmodified. The pack supplies `analyze` / `module_candidates` / `map_module`
   (c) the defp/defmacrop privacy refusal in `target_ids` applies ONLY to
   qualified hops — a `local:` hop is the same module calling itself and may
   reach a defp (verified against Elixir 1.20);
-  (d) clause-head refs and attribute reads carry NO virtual site: they
-  resolve through rule 1 (`np == t`, and the ref's enclosing scope path
-  prefixes the candidate's — true inside a function body and for a clause
-  head, whose in_symbol is the symbol itself). A read at module-body level
-  has no such scope, so it stays unresolved (recall gap §11). One further
-  caveat, reported never guessed: a VISIBLE `local:` hop binding the SAME
-  target makes rule 1's import-conflict check refuse first — so a recursive
-  bare call, and the clause-head refs that see that hop (self-recursion, or
-  a bare call at module-body level), stay unresolved.
+  (d) clause-head refs and attribute reads resolve WITHOUT a site when the
+  module is single-segment (rule 1: `np == t`, the ref's enclosing scope
+  path prefixes the candidate's — true inside a function body and for a
+  clause head, whose in_symbol is the symbol itself; the encoded target is
+  the identity there). When the module np is DOTTED the encoded target can
+  never np-match (rule 1 gives zero candidates and its import-conflict
+  refusal is never reached), so heads and reads switch to a `local:` site
+  and resolve through rule 2 like every bare call. A read at module-body
+  level has no such scope, so it stays unresolved in single-segment
+  modules (recall gap §11). One further caveat, reported never guessed:
+  for single-segment modules a VISIBLE `local:` hop binding the SAME
+  target makes rule 1's import-conflict check refuse first — so a
+  recursive bare call, and the clause-head refs that see that hop
+  (self-recursion, or a bare call at module-body level), stay unresolved;
+  dotted modules (the real-corpus shape) cannot hit this path because
+  their targets never np-match.
 - **Scope model** — `Bindings.functions` carries one pseudo-scope per
   defmodule body (range = the do_block) plus one scope per def clause
   (params). The module pseudo-scope keeps both flavors of virtual site
