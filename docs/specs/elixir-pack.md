@@ -1,0 +1,265 @@
+# Elixir Language Pack (bug f6fc93e)
+
+Status: draft v1 · Owner: Elixir arm · Fourth pack on the frozen contract
+([language-packs.md](../language-packs.md), [language-abstraction.md](language-abstraction.md)).
+Follows the Go pack's third-language validation pattern: spec → red
+conformance tests → tree-sitter implementation. No core redesign; every
+language-specific behavior lives behind `LanguagePack` capabilities, with two
+surgical, language-neutral edits in `zhao/rename.py` / `zhao/rename_sites.py`
+(§8) that the existing Python/TS/Go suites prove behavior-identical.
+
+Grammar facts below are PROBED against tree-sitter-elixir 0.3.5 (pinned),
+never guessed. Elixir nesting/alias/defp semantics are verified empirically
+against Elixir 1.20.4 / OTP 29 (§3.4).
+
+## 1. Scope
+
+Symbols (per file, `name_path` conventions in §2):
+
+- **Modules** — `defmodule X.Y do ... end`, including nested
+  (`defmodule Turn` inside `MiraiRedux.Executive` → `MiraiRedux.Executive.Turn`)
+  and multiple top-level modules per file (1:N file→module). Erlang-atom
+  module names (`defmodule :m`) use the atom text as the name.
+- **Functions** — `def` / `defp` / `defmacro` / `defmacrop` with arity:
+  multi-clause definitions merge into ONE symbol (first clause start → last
+  clause end; Elixir interleaved clauses are legal and merge the same way).
+  Clause heads with `when` guards, multi-line guard continuation
+  (`defp f(x)\n when is_integer(x) do`) and one-liner `do:` bodies are one
+  clause each — never split by the extractor.
+- **Module attributes** — value-binding `@name value` (e.g. `@task_sup`,
+  `@max_delay_ms`) become symbols. Compile/doc metadata attributes are NOT
+  symbols: doc, moduledoc, typedoc, spec, type, typep, opaque, behaviour,
+  callback, macrocallback, impl, compile, derive, enforce_keys,
+  before_compile, after_compile, after_verify, on_load, external_resource,
+  dialyzer, vsn. `@behaviour X` additionally emits a module edge (§4).
+
+Out of scope v1 (reported, never guessed): macro-generated definitions from
+`use` (Plug.Router routes, ExUnit `test` blocks), `defstruct`/`defprotocol`
+bodies, `quote`-internal structure, umbrella `apps/` layouts.
+
+## 2. Symbol model
+
+| Elixir | name_path | kind | body range |
+|---|---|---|---|
+| `defmodule A.B` | `A.B` (nested: full dotted concatenation) | `module` | do_block contents between `do`/`end` |
+| `def f/defmacro f` | `A.B/f/2` | `function` / `macro` | §2.1 |
+| `defp f/defmacrop f` | `A.B/f/2` | `functionp` / `macrop` | §2.1 |
+| `@name value` | `A.B/@name` | `attribute` | the value expression |
+
+The dotted module is ONE name_path segment: `A.B/C/f/1` never exists.
+This makes the frozen rule-1 scope-prefix check model Elixir module
+isolation exactly (a nested module's refs never prefix-match the parent
+module's functions; verified, §3.4 t2). `where("A.B")` exact-matches a
+module; `where("f/2")` last-segment-matches every `f/2`; the arity suffix
+keeps `f/1` and `f/2` distinct symbols.
+
+`def` and `defmacro` clauses of the same name/arity merge to one symbol
+(Elixir separates macro/function namespaces; the merge is a documented
+approximation — USES-driven rename covers both clause sets either way).
+`defp` + `def` of the same name/arity is a compile error in Elixir; merging
+is harmless.
+
+### 2.1 Function body range
+
+One clause's body: the contents between `do`/`end` (do-block clause), or the
+`do:` pair VALUE expression (one-liner clause). A multi-clause symbol's body
+spans first-clause-body → last-clause-body, covering intermediate clause
+heads: `replace_body` on a multi-clause function rewrites the whole
+implementation while keeping the first clause's head. Elixir indents with 2
+spaces — pass `indent="  "` to replace_body (the engine default is 4).
+
+## 3. References
+
+Refs extracted (kind `call` unless noted), all dot-free (the shared core
+refuses dotted targets):
+
+1. **Local calls** `fun(args)` — target `fun/<k>` where k = explicit
+   arguments (a trailing keyword list counts as ONE argument, a `\\`
+   default parameter counts as ONE declared parameter) + 1 when the call is
+   the right operand of `|>` (pipe injects the piped value) + 1 when the
+   call has a `do` block (do-block sugar is a trailing `do:` keyword).
+   Clause heads emit a ref on the NAME identifier (target
+   `<name>/<arity>`, in_symbol = the function) so all clauses are USES sites
+   of their symbol — this is what makes rename cover every clause head.
+2. **Qualified calls** `Mod.fun(args)` — target is the dot-free encoding
+   `<written-qualifier>__<fun>/<k>` (e.g. `Tools__dispatch/3`,
+   `MiraiRedux__Tools__dispatch/3`, `:gen_statem__call/2`); the `__` form
+   never matches a same-file symbol, so rule 1 cannot mis-bind it and rule
+   1's import-conflict check cannot fire on it (Go pack precedent). The
+   function name may be an `operator_identifier` (`Kernel__++/2`).
+3. **Function captures** `&Mod.fun/2` / `&fun/2` — same targets as 1/2 with
+   the arity taken from the capture text. `&var`-style and `&fun.(x)`
+   captures are variable captures: no ref.
+4. **`__MODULE__` refs** — every `__MODULE__` identifier occurrence (bare
+   argument, struct `%__MODULE__{}`, interpolation) emits a ref with target
+   `__MODULE__` that resolves to the current module's symbol through the
+   import hop (§5). `%Mod.Name{}` struct names are NOT refs (recall gap).
+5. **Dynamic calls** — `var.fun(args)` (dot left is a lowercase identifier
+   that is not `__MODULE__`) and `fun.(args)` (anonymous function call) are
+   `attribute_call` refs: stored, reported unresolved, never guessed.
+   Bare 0-arity no-paren calls are plain identifiers in the grammar: not
+   refs (documented recall gap).
+
+Import SITES (real, for IMPORTS edges — `names` stay empty so they are
+inert for resolution): `alias <target>` (+ grouped expansion, one site per
+short name, alias field = the bound short name), `use M`, `require M`,
+`import M`, `@behaviour M`. Grouped `alias P.{A, B}` and nested-group
+`alias P.Q.{A, B}` expand to A→P.A, B→P.B and A→P.Q.A, B→P.Q.B.
+
+## 4. Alias scoping (verified against Elixir 1.20.4)
+
+| rule | result |
+|---|---|
+| aliases bind per module, visible module-wide (zhao file-wide model) | frozen zhao semantic; late aliases after defs work (semantic_memory.ex:407) |
+| syntactically nested defmodule inherits the enclosing module's aliases | t1 ✓ |
+| after `defmodule Inner` (nested), the ENCLOSING module binds `Inner` → full name | t5 ✓ |
+| nested module can call the PARENT by short name | t7 ✗ (no binding) |
+| unbound single-segment qualifier (`Jason.encode!`) = top-level module | t6 ✓ |
+| dotted multi-segment qualifier (`MiraiRedux.Tools.dispatch`) = absolute | t3 ✓ |
+| variables cannot shadow aliases (capitalized) or parenthesized calls | grammar-guaranteed |
+
+Duplicate short-name bindings to DIFFERENT modules inside one module make
+every call with that qualifier unresolved (zero-FP refusal); re-aliasing to
+the same module is idempotent.
+
+## 5. Resolution rules
+
+The frozen core engine (`resolve._resolve_core` rules 0a/0b/0c/1/2) is used
+unmodified. The pack supplies `analyze` / `module_candidates` / `map_module`
+/ `target_ids`:
+
+- **Virtual import sites** (Go pack precedent): every qualified call,
+  capture and `__MODULE__` ref gets a per-call site
+  `(module = resolved module, names = [encoded target], source_names = [full
+  target name_path], alias = written qualifier)` scoped to the call's byte
+  range. Rule 2 maps the module and calls `target_ids` with the full
+  name_path.
+- **`module_candidates(file, module)`** — conservative dotted→path
+  candidates, NO mix project knowledge: for module `A.B.C` the snake_case
+  tails `a/b/c.ex`, `a/b.ex`, `a/c.ex`… (every suffix start) under each
+  ancestor directory of the importing file, plus `lib/` and `test/support/`
+  bases. Erlang atoms (`:m`) yield `[]`. Selection is the shared
+  exactly-one-present rule (I2): ambiguity refuses, externals with no
+  present candidate stay unresolved. Single-segment modules DO generate
+  candidates (Elixir has no stdlib marker); the name_path match in
+  `target_ids` keeps this FP-free.
+- **`target_ids(file, name)`** — `name` is the full target name_path with
+  the CALL's arity. It (a) refuses module-private targets (`functionp` /
+  `macrop`: a qualified call can never reach a defp — verified t4, even
+  same-module); (b) applies **default-arity matching**: a call of arity k
+  resolves to the declared `name/N` (N > k) only when EVERY parameter
+  position k+1..N has a `\\` default in the declaration — e.g.
+  `HotLoad.load(server)` (k=1) → `MiraiRedux.HotLoad/load/2` because
+  `timeout \\ 300_000` defaults position 2; ambiguous N candidates refuse;
+  (c) falls back to exact `plain_ids(file, name)`.
+- **Arity matters** — bare local calls resolve through rule 1 ONLY at exact
+  arity (`note/2` call → `note/2` symbol). A bare call with k < N cannot
+  carry a virtual site (its own site would poison rule 1's import-conflict
+  check for the same name), so default-skipping bare calls are unresolved
+  (documented recall gap; the corpus has none — corpus default-skippers are
+  all qualified: tools.ex:619, hot_load tests).
+- **Scope model** — `Bindings.functions` carries one pseudo-scope per
+  defmodule body (range = the do_block) plus one scope per def clause
+  (params). The module pseudo-scope keeps virtual import sites
+  module-local: a module-level site in module A is invisible to refs in a
+  sibling module B of the same file (two-modules-per-file safety), while
+  nested modules DO see the enclosing module's sites (t1 semantics). Rule
+  0a/0b/0c never fire for Elixir (targets are arity- or `__`-encoded and
+  can never equal a plain binding name) — a documented no-op, kept to
+  preserve the duck-typed Bindings contract.
+- **Module-body-level refs** (macro blocks: `test`/`setup`/`route` do
+  bodies, attribute values) get in_symbol = the module symbol. Rule 1's
+  prefix check cannot match module functions from there (the module is not
+  a scope-prefix of itself in the frozen engine), so bare calls to
+  same-module helpers inside test bodies stay unresolved — reported, never
+  guessed. Qualified calls there resolve normally. Characterized recall
+  gap, measured in validation.
+
+## 6. Rename rules
+
+`preview_rename` / `apply_rename` are used unmodified with two generic edits
+(§8). Function rename covers: the definition name (first clause), every
+OTHER clause head (clause-head refs are USES sites), all resolved callers
+(bare and qualified), and `&fun/arity` captures (the capture ref's byte
+range contains the plain name). Multi-clause merge means ONE symbol = ONE
+rename. Anything dynamic — `var.fun(...)` attribute_calls, apply/3,
+`String.to_atom`-derived module calls, macro-generated route functions —
+has no USES edge, so its occurrences surface as `scope_uncertain`
+(`unresolved_occurrence`) in strict mode and as warnings in non-strict
+mode: never silently renamed, never guessed. Module rename and attribute
+rename work over their symbols (`A.B/@name`): attribute reads are refs
+(§3.1 note) so they rename too; module rename rewrites the `defmodule` name
+and qualified dotted callers, but NOT `__MODULE__` occurrences (they are
+name-independent — their USES sites carry no matching identifier text and
+are skipped, by design).
+
+## 7. default_check
+
+`mix compile --warnings-as-errors`, run with `MIX_ENV=test` against a TEMP
+COPY of the project (never the live tree — Mirai hot-loads her own code; a
+compile artifact in the live tree is a behavioral change). The check runner
+is not part of this card (no pack implements one yet); the spec pins the
+command so a future runner consumes it unchanged. Interim post-edit
+validation is the engine's grammar reparse (`validate` / `diagnostics`).
+
+## 8. Core edits (surgical, language-neutral)
+
+1. `zhao/rename.py`: the rename identifier for `A.B/f/2` is `f`, not
+   `f/2`; the new name_path preserves scope + arity
+   (`A.B/g/2`). Implemented as a generic trailing-arity-segment rule — a
+   name_path whose last `/` segment is all digits (an arity) renames the
+   second-to-last segment. Python/TS/Go name_paths never end in an
+   all-digit segment (identifiers cannot be all digits), so their behavior
+   is provably identical.
+2. `zhao/rename_sites.py`: `definition_range` / `module_bound_names` learn
+   the Elixir node shapes (def-call name extraction, `@attr` unary
+   operator, defmodule) and dispatch Elixir binding analysis; the
+   `_DEF_TYPES` union gains the Elixir call forms.
+
+## 9. Acceptance cases (real corpus, path:line from the verified inventory)
+
+Corpus: `~/projects/mirai-agent-redux` (read-only). Conformance corpus
+mirrors these shapes hermetically; validation indexes the corpus itself.
+
+| case | source | must |
+|---|---|---|
+| grouped alias + nested module | mirai_redux/executive.ex:16-22 | `MiraiRedux.Executive` + `MiraiRedux.Executive.Turn` symbols; alias expands Context/Scrub/ToolCall/Wire |
+| two modules per file | mirai_redux/gateway.ex:1,156 | two module symbols, refs in each stay module-local |
+| multi-clause defp with guards | mirai_redux/alarm.ex:246-272 | ONE `MiraiRedux.Alarm/normalize_at/1` symbol; 4 clause-head refs; bare calls resolve (alarm.ex:141,255) |
+| multi-line guard continuation | mirai_redux/tools.ex:513-524 | one symbol, head+guard not split |
+| default args, qualified caller | mirai_redux/hot_load.ex:47 + tools.ex:619 | `MiraiRedux.HotLoad/load/2`; `MiraiRedux.HotLoad.load(server)` (k=1) resolves via default-arity matching |
+| late alias | mirai_redux/semantic_memory.ex:407 | Bookmarks/Repair bind for later calls |
+| remote captures | mirai_redux/life.ex:44-46 | `&Executive.respond/2` etc. resolve through the alias hop |
+| `__MODULE__` | mirai_redux/store.ex:14-15, immune.ex:22 | `__MODULE__` refs resolve to the module symbol |
+| dynamic dispatch | mirai_redux/identity.ex:73-84 | `reader.stat` stays attribute_call, unresolved |
+| heredoc traps | mirai_redux/store.ex:30-32 | no refs from doc prose |
+| module atoms as values | mirai_redux/hot_load.ex:39 | `@stable_core [MiraiRedux.HotLoad, …]` emits no call refs |
+| Erlang + Kernel | mirai_redux/life.ex:62, executive/context.ex:49-54 | `:gen_statem.start_link`, `Kernel.++` unresolved, no crash |
+
+Validation symbols (where/uses/impact): `MiraiRedux.HotLoad.load/2`,
+`MiraiRedux.Relay.Unsent.note/2`, `MiraiRedux.Executive.Turn`,
+`MiraiRedux.Life.Hand`, `MiraiRedux.Alarm.normalize_at/1` (defp + guards).
+
+## 10. Conformance + gates
+
+- `tests/m3/test_pack_conformance.py`: Elixir joins the shared scenario set
+  — import_binding (alias-qualified call), ambiguous_refusal (module
+  reopened in-file), unsupported_import (external module), arity_refusal
+  (call arity ≠ declared arity) — asserting zero-FP, resolved⇔USES,
+  bulk==incremental.
+- `tests/m1/test_pack_elixir.py`: pack-level contract tests (symbol
+  extraction, refs, import sites, tolerant bad syntax) mirroring
+  test_pack_python.py, plus the §9 trap cases.
+- Full suite `uv run python -m pytest -q` green (Python/TS/Go unchanged).
+- Read-only corpus validation with the §9 table and the 5-symbol
+  where/uses/impact report.
+
+## 11. Known recall gaps (all reported as unresolved refs, never guessed)
+
+Module-body bare calls (§5); bare default-skipping calls (§5); bare
+0-arity no-paren calls; `%Mod.Name{}` struct-name references; macro-block
+bodies (test/setup) for same-module bare calls; `alias __MODULE__.Sub`;
+umbrella `apps/` layouts; macro-generated definitions (use Plug.Router /
+ExUnit.Case); imports (`import M` — corpus has none) do not bind bare
+calls; single-file modules whose file name does not follow the
+snake_case-module convention.
