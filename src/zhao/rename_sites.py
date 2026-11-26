@@ -79,6 +79,14 @@ def definition_range(source: bytes, path: str, sym: dict, old_name: str) -> tupl
     tree = parse_source(pack, path, source)
     target = sym["start_byte"]
 
+    if pack.language_id == "elixir":
+        from zhao.packs.elixir_resolve import definition_name_range
+
+        rng = definition_name_range(tree.root_node, target)
+        if rng is not None:
+            return rng
+        return target, target + len(old_name.encode("utf-8"))
+
     def find(node):
         if node.start_byte == target and node.type in _DEF_TYPES:
             return node
@@ -196,9 +204,14 @@ def module_bound_names(file: str, source: bytes, imports: list[ImportBinding]) -
     tree = parse_source(pack, file, source)
     if pack.language_id == "python":
         from zhao.packs.python import analyze_bindings
+        b = analyze_bindings(tree)
+    elif pack.language_id == "elixir":
+        # Elixir exposes its binding analysis through the pack's analyze()
+        # capability (the single shared walk), not a module analyze_bindings.
+        b = pack.analyze(tree).bindings
     else:
         from zhao.packs.typescript import analyze_bindings
-    b = analyze_bindings(tree)
+        b = analyze_bindings(tree)
     names = set(b.module_defs) | set(b.module_other)
     names.update(imp.bound_name for imp in imports if imp.module_level)
     return names
