@@ -29,10 +29,11 @@ RESOLVED = {
     ("app.ex", "__MODULE__", "app.ex", "App"),
 }
 UNRESOLVED = {
-    ("app.ex", ":gen_statem__call/2"),     # erlang atom module: never mapped
+    ("app.ex", ":gen_statem__call/1"),    # erlang atom module: never mapped
     ("app.ex", "GenServer__start_link/1"),  # external, no present candidate
     ("app.ex", "App/double/1"),                # bare call to an unimported function
     ("app.ex", "stat"),                    # dynamic dispatch: attribute_call
+    ("helper.ex", "Helper/is_integer/1"),  # Kernel guard call: no such function
 }
 
 

@@ -197,20 +197,25 @@ def _scenarios(lang: str) -> dict:
             ),
             "ambiguous_refusal": (
                 {
-                    "dupe.ex": (
-                        b"defmodule Dupe do\n"
-                        b"  def twin, do: 1\n"
+                    "helper.ex": helper,
+                    "other_helper.ex": (
+                        b"defmodule Other.Helper do\n"
+                        b"  def double(x), do: x - 1\n"
                         b"end\n"
+                    ),
+                    "app.ex": (
+                        b"defmodule App do\n"
+                        b"  alias Helper\n"
+                        b"  alias Other.Helper\n"
                         b"\n"
-                        b"defmodule Dupe do\n"
-                        b"  def twin, do: 2\n"
-                        b"  def caller, do: twin()\n"
+                        b"  def caller(x), do: Helper.double(x)\n"
                         b"end\n"
                     ),
                 },
-                # module reopened in-file: two Dupe/twin/0 symbols => the bare
-                # twin() call must refuse; caller/0 stays unique.
-                {("dupe.ex", "Dupe/caller/0", "dupe.ex", "Dupe/caller/0")},
+                # the short name Helper binds TWO different modules: every
+                # Helper-qualified call refuses (zero-FP); heads resolve.
+                {("app.ex", "App/caller/1", "app.ex", "App/caller/1"),
+                 ("helper.ex", "Helper/double/1", "helper.ex", "Helper/double/1")},
             ),
             "unsupported_import": (
                 {
