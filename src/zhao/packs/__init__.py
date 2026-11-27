@@ -170,7 +170,10 @@ def parse_source(pack: LanguagePack, path: str, source: bytes) -> Tree:
     the path is part of the key; the same bytes parsed as two paths may
     differ). Trees are immutable and every consumer only walks them.
     """
-    key = (pack.language_id, path, hashlib.sha256(source).hexdigest())
+    # Registration runs on hits too: the source cache is smaller than this one,
+    # so a cached tree's bytes may have been evicted (b30e826 follow-up).
+    digest = remember_source(source)
+    key = (pack.language_id, path, digest)
     tree = _TREE_CACHE.get(key)
     if tree is not None:
         _TREE_CACHE.move_to_end(key)
@@ -205,7 +208,9 @@ def extract_cached(pack: LanguagePack, path: str, source: bytes) -> Extraction:
     apply/undo re-walked every touched tree (~10 ms/file on Elixir).
     Returned tuples are shared: treat them, and the Extracted* items inside,
     as read-only — the same convention as _ANALYSIS_CACHE's values."""
-    key = (pack.language_id, hashlib.sha256(source).hexdigest())
+    # The suffix is part of the key: it selects the grammar (TypeScript .tsx
+    # vs .ts), so identical bytes can extract differently (b30e826 follow-up).
+    key = (pack.language_id, Path(path).suffix.lower(), hashlib.sha256(source).hexdigest())
     hit = _EXTRACTION_CACHE.get(key)
     if hit is not None:
         _EXTRACTION_CACHE.move_to_end(key)

@@ -358,11 +358,9 @@ def replace_file(
             conn.execute("ROLLBACK")
         except Exception:
             pass
-        # The txn never landed: drop the inside-txn seeds so no resolution
-        # probe can read them (db6a7da; conservative, like the pre-txn pops).
-        for cache in (g._file_cache, g._meta_cache, g._defs_cache, g._ref_cache):
-            if cache is not None:
-                cache.pop(path, None)
+        # The txn never landed: the inside-txn seeds must not survive, and
+        # the other paths' entries must match the rolled-back store (b30e826).
+        reset_warm_maps(g)
         raise
 
 
@@ -406,6 +404,9 @@ def remove_file(g: Graph, path: str) -> None:
             conn.execute("ROLLBACK")
         except Exception:
             pass
+        # The pre-txn pops above assumed the delete would land; after a
+        # rollback the file is still stored, so rebuild every warm map.
+        reset_warm_maps(g)
         raise
 
 
@@ -421,6 +422,7 @@ from zhao.caches import (  # noqa: E402,F401  (m1.4 §2.2-§2.4, db6a7da)
     file_meta_map,
     invalidate_symbol_cache,
     name_path_map,
+    reset_warm_maps,
 )
 
 _RESOLVE_EXPORTS = frozenset(

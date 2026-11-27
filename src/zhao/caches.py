@@ -22,6 +22,21 @@ def invalidate_symbol_cache(g) -> None:
     g._np_cache = None
 
 
+def reset_warm_maps(g) -> None:
+    """Drop EVERY warm map after a failed/rolled-back write (db6a7da fix).
+
+    A failed write pops only the touched path's entries, but a map that is
+    not None is never rebuilt, so the popped path would read as absent while
+    the store still holds it (the rollback restored it). Setting the maps to
+    None forces one clean rebuild from the committed store on next use."""
+    g._np_cache = None
+    g._file_cache = None
+    g._ref_cache = None
+    g._meta_cache = None
+    g._defs_cache = None
+    g._files_gen += 1  # the File set may differ from the one the memo saw
+
+
 def name_path_map(g) -> dict[str, list[int]]:
     """name_path -> [symbol ids] from ONE scan, cached until the next symbol
     write (m1.4 §2.2 fallback: ladybug 0.22.3 has no secondary indexes).
