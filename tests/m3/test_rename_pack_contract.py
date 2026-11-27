@@ -25,24 +25,51 @@ def test_core_has_no_branches_on_language_names():
     assert not violations, "Branches on language names: " + ", ".join(violations)
 
 
-GRAMMAR_NODE_TYPES = (
+GRAMMAR_NODE_TYPES = frozenset({
     "unary_operator",
+    "call",
     "call_expression",
     "new_expression",
+    "attribute",
     "member_expression",
     "selector_expression",
+    "dot",
     "property_identifier",
     "field_identifier",
-)
+    "identifier",
+    "binary_operator",
+})
+
+
+def _string_literals_outside_docstrings(tree):
+    docstrings = set()
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.Module, ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            first = node.body[0] if node.body else None
+            if (
+                isinstance(first, ast.Expr)
+                and isinstance(first.value, ast.Constant)
+                and isinstance(first.value.value, str)
+            ):
+                docstrings.add(first.value)
+    return [
+        node.value
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Constant)
+        and isinstance(node.value, str)
+        and node not in docstrings
+    ]
 
 
 def test_core_rename_files_name_no_grammar_node_types():
     root = Path(__file__).resolve().parents[2] / "src" / "zhao"
     offenders = [
-        f"{name}:{node_type}"
+        f"{name}:{literal}"
         for name in ("rename_sites.py", "rename.py")
-        for node_type in GRAMMAR_NODE_TYPES
-        if node_type in (root / name).read_text(encoding="utf-8")
+        for literal in _string_literals_outside_docstrings(
+            ast.parse((root / name).read_bytes())
+        )
+        if literal in GRAMMAR_NODE_TYPES
     ]
     assert not offenders, "Grammar node types in core rename: " + ", ".join(offenders)
 

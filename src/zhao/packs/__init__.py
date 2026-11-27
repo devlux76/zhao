@@ -30,6 +30,9 @@ class ExtractedSymbol:
     body_end: int
 
 
+CALL_REF_KIND = "call"  # ExtractedRef.kind for plain call references
+
+
 @dataclass(frozen=True)
 class ExtractedRef:
     target_name: str  # canonical_target() of identifier/dotted text (single-line)
