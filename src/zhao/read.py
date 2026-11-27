@@ -122,6 +122,19 @@ def outline(repo: Repo, file: str) -> list[dict]:
     return [_symbol_dict(r) for r in rows]
 
 
+def indexed_outline(repo: Repo, file: str) -> tuple[str | None, list[dict]]:
+    """Read the revision and its symbol ranges from the same index snapshot."""
+    rows = _rows(
+        repo.graph,
+        f"MATCH (f:File {{path: $f}}) OPTIONAL MATCH (f)-[:DEFINES]->(s:Symbol) "
+        f"RETURN f.sha256, {_SYMBOL_COLS} ORDER BY s.start_byte",
+        {"f": file},
+    )
+    if not rows:
+        return None, []
+    return rows[0][0], [_symbol_dict(r[1:]) for r in rows if r[1] is not None]
+
+
 def inspect_symbol(repo: Repo, name_path: str, file: str | None = None) -> dict | None:
     """Full record + sig_hash; None if absent; ValueError on ambiguity (I2)."""
     if file is None:

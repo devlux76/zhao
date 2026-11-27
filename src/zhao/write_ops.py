@@ -33,7 +33,7 @@ from zhao import container_check
 from zhao.indexer import index_repo
 from zhao.journal import Journal, atomic_write, open_repo_journal, record
 from zhao.packs import pack_for_path, parse_source
-from zhao.read import Repo, outline, uses
+from zhao.read import Repo, indexed_outline, uses
 from zhao.write import (
     ApplyResult,
     SpliceResult,
@@ -48,6 +48,7 @@ from zhao.write import (
     _sha,
     _splice,
     _store_file,
+    _structural_gate,
     _unified_diff,
     file_revision,
     validate,
@@ -81,29 +82,6 @@ def _live_symbols(path: str, source: bytes) -> list[dict]:
         }
         for s in syms
     ]
-
-
-def _structural_gate(
-    path: str,
-    source: bytes,
-    symbols: list[dict],
-    name_path: str,
-    revision: str | None,
-) -> tuple[dict | None, SpliceResult | None]:
-    """Shared resolve + revision gate (replace_body's frozen gate order).
-
-    Returns (symbol, None) on success or (None, refusal). Structural tools
-    attach re-resolved candidates to ambiguous_target / stale_revision (I3).
-    """
-    matches = [s for s in symbols if s["name_path"] == name_path]
-    if not matches:
-        return None, _refusal(source, "unknown_target")
-    candidates = _candidates(path, matches)
-    if len(matches) > 1:
-        return None, _refusal(source, "ambiguous_target", candidates=candidates)
-    if revision is not None and revision != _sha(source):
-        return None, _refusal(source, "stale_revision", candidates=candidates)
-    return matches[0], None
 
 
 def _finish(path: str, source: bytes, new_source: bytes) -> SpliceResult:
@@ -173,12 +151,13 @@ def _replace_body_on(
 
 def _insert_adjacent_on(
     path: str,
-    source: bytes,
+    source: bytes | None,
     symbols: list[dict],
     name_path: str,
     position: str,
     code: str,
     revision: str | None,
+    indexed_revision: str | None = None,
 ) -> SpliceResult:
     """Insert a FULL definition before/after the target at the same scope.
 
@@ -187,7 +166,7 @@ def _insert_adjacent_on(
     `double` does not collide with `Calc/double`. Neighbors are never
     rewritten; the insertion only adds bytes (spacing polish is M3.5).
     """
-    sym, refusal = _structural_gate(path, source, symbols, name_path, revision)
+    sym, refusal = _structural_gate(path, source, symbols, name_path, revision, indexed_revision)
     if refusal is not None:
         return refusal
     if position not in ("before", "after"):
@@ -238,13 +217,14 @@ def _insert_adjacent_on(
 def _delete_on(
     repo: Repo,
     path: str,
-    source: bytes,
+    source: bytes | None,
     symbols: list[dict],
     name_path: str,
     revision: str | None,
+    indexed_revision: str | None = None,
 ) -> SpliceResult:
     """Remove a whole definition; resolved callers ⇒ has_callers + list."""
-    sym, refusal = _structural_gate(path, source, symbols, name_path, revision)
+    sym, refusal = _structural_gate(path, source, symbols, name_path, revision, indexed_revision)
     if refusal is not None:
         return refusal
     callers = uses(repo, name_path)
@@ -308,11 +288,12 @@ def preview_insert_adjacent(
     revision: str | None = None,
 ) -> SpliceResult:
     """Preview an adjacent full-definition insert; never mutates anything."""
-    if not _indexed_file(repo, path):
+    indexed_revision, symbols = indexed_outline(repo, path)
+    if indexed_revision is None:
         return _refusal(b"", "unindexed_file")
-    source = (repo.root / path).read_bytes()
+    source = _read_pre_image(repo.root / path)
     return _insert_adjacent_on(
-        path, source, outline(repo, path), name_path, position, code, revision
+        path, source, symbols, name_path, position, code, revision, indexed_revision
     )
 
 
@@ -334,10 +315,11 @@ def preview_delete(
     repo: Repo, path: str, name_path: str, revision: str | None = None
 ) -> SpliceResult:
     """Preview removing a definition; never mutates anything."""
-    if not _indexed_file(repo, path):
+    indexed_revision, symbols = indexed_outline(repo, path)
+    if indexed_revision is None:
         return _refusal(b"", "unindexed_file")
-    source = (repo.root / path).read_bytes()
-    return _delete_on(repo, path, source, outline(repo, path), name_path, revision)
+    source = _read_pre_image(repo.root / path)
+    return _delete_on(repo, path, source, symbols, name_path, revision, indexed_revision)
 
 
 def apply_delete(
@@ -433,11 +415,12 @@ def preview_batch(
     the pre-batch bytes (zero mutation). Success carries the cumulative
     diff/byte count from the ORIGINAL bytes to the final intermediate.
     """
-    if not _indexed_file(repo, path):
+    indexed_revision, symbols = indexed_outline(repo, path)
+    if indexed_revision is None:
         return _refusal(b"", "unindexed_file")
-    original = (repo.root / path).read_bytes()
-    symbols = outline(repo, path)
-    if revision is not None and revision != _sha(original):
+    original = _read_pre_image(repo.root / path)
+    source_revision = _sha(original) if original is not None else None
+    if indexed_revision != source_revision or revision not in (None, source_revision):
         targets: list[dict] = []
         seen: set[tuple] = set()
         for op in ops:
@@ -448,7 +431,7 @@ def preview_batch(
                 if s["name_path"] == op.get("name_path") and key not in seen:
                     seen.add(key)
                     targets.append(s)
-        return _refusal(original, "stale_revision", candidates=_candidates(path, targets))
+        return _refusal(original or b"", "stale_revision", candidates=_candidates(path, targets))
     conflict = _batch_conflict(path, original, symbols, ops)
     if conflict is not None:
         return conflict
@@ -475,7 +458,7 @@ def preview_batch(
     if last is None:  # empty batch: identity, nothing to validate
         return SpliceResult(
             True, original, Validation(True, []), None, [], "", 0,
-            source_revision=_sha(original),
+            source_revision=source_revision,
         )
     return SpliceResult(
         ok=True,
@@ -485,7 +468,7 @@ def preview_batch(
         candidates=[],
         diff=_unified_diff(path, original, source),
         bytes_changed=_bytes_changed(original, source),
-        source_revision=_sha(original),  # disk bytes the preview actually used
+        source_revision=source_revision,  # disk bytes the preview actually used
     )
 
 

@@ -27,6 +27,25 @@ from m2.mcp_util import (
 # --- replace_body preview / apply -------------------------------------------
 
 
+def test_address_reads_report_stale_ranges(mcp_env):
+    path = mcp_env.root / "arith.py"
+
+    async def body():
+        async with connected(mcp_env.params) as (session, _):
+            await activate(session, mcp_env.root)
+            args = {"path": "arith.py", "name_path": "add"}
+            original = await ok(session, "inspect", args)
+            path.write_bytes(b"# shift the definitions\n" + path.read_bytes())
+            assert (await err(session, "inspect", args))["code"] == "stale_revision"
+            assert (await err(session, "outline", {"path": "arith.py"}))["code"] == "stale_revision"
+            await ok(session, "reindex", {})
+            live = await ok(session, "inspect", args)
+            assert live["revision"] == _sha(path.read_bytes())
+            assert live["start_byte"] > original["start_byte"]
+
+    run(body())
+
+
 def test_replace_preview_no_mutation(mcp_env):
     target = mcp_env.root / "arith.py"
     pre = target.read_bytes()

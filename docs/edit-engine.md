@@ -20,7 +20,7 @@ candidates (I2).
 
 ```
 resolve(target, repo):
-  file ← load(path); ensure_indexed(file)        # hash check, re-index if stale (I6)
+  file ← load(path); compare hash with index    # stale_revision on mismatch (I6)
   tree ← parser_pool.parse(file)                 # cached per (path, revision)
   if handle:
       (rev, node_id) ← decode(handle)
@@ -35,8 +35,10 @@ resolve(target, repo):
   return Resolved(node, file, revision)
 ```
 
-Graph byte ranges are cross-checked against the live tree; mismatch ⇒ re-index
-and retry once, then report.
+Structural previews pair indexed ranges with their source hash and return
+`stale_revision` when disk bytes differ, including when the caller omits a
+revision pin. Run `reindex` and read the target again before retrying. Previews
+are read-only. Literal `text_edit` locates its match directly in the live bytes.
 
 ## 3. Reconciliation across edits
 

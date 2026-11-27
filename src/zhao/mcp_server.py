@@ -104,7 +104,7 @@ _MESSAGES = {
     "no_active_repo": "No repo is active. Call activate_repo first.",
     "unknown_target": "name_path was not found. Re-read outline/where/inspect and retry with an exact target.",
     "ambiguous_target": "name_path matches more than one symbol. Disambiguate using the attached candidates.",
-    "stale_revision": "The file changed since the pinned revision. Re-read for the current revision and retry.",
+    "stale_revision": "The disk, index, or pinned revision differs. Check status, reindex if stale, and re-read before retrying an edit.",
     "syntax_rejected": "The replacement body does not parse. Fix the code (see validation.errors) and retry.",
     "check_failed": "The container check blocked the write. See check for diagnostics.",
     "unindexed_file": "The path is not in the index. Run activate_repo or reindex, then retry.",
@@ -166,7 +166,8 @@ def _write_refusal(res) -> CallToolResult:
 
 
 def _disk_revision(repo: read.Repo, path: str) -> str | None:
-    return write.file_revision(repo, path) if (repo.root / path).is_file() else None
+    source = write._read_pre_image(repo.root / path)
+    return write._sha(source) if source is not None else None
 
 
 # --- tools -------------------------------------------------------------------
@@ -221,44 +222,43 @@ def status() -> CallToolResult:
     name="outline",
     description=(
         "Navigate: list a file's symbols (name_path, kind, byte ranges) sorted by "
-        "position, wrapped with the file revision (sha256 of disk bytes). Use it "
-        "to address a target by name_path before replace_body. Read-only."
+        "position with their indexed revision. Stale files require reindexing."
     ),
     structured_output=False,
 )
 def outline(path: str) -> CallToolResult:
     if _active is None:
         return _no_active()
-    rev = _disk_revision(_active, path)
+    rev, symbols = read.indexed_outline(_active, path)
     if rev is None:
         return _err("unindexed_file")
-    return _ok({"file": path, "revision": rev, "symbols": read.outline(_active, path)})
+    if _disk_revision(_active, path) != rev:
+        return _err("stale_revision")
+    return _ok({"file": path, "revision": rev, "symbols": symbols})
 
 
 @server.tool(
     name="inspect",
     description=(
-        "Address: fetch one symbol's full record by name_path within a file "
-        "(path), plus the file revision. Confirms the exact target "
-        "(body_start/body_end) before editing. unknown_target if absent; "
-        "ambiguous_target if more than one match."
+        "Address: fetch one symbol's record and indexed revision by path and "
+        "name_path. Refuses stale files, missing targets, and ambiguous targets."
     ),
     structured_output=False,
 )
 def inspect(path: str, name_path: str) -> CallToolResult:
     if _active is None:
         return _no_active()
-    rev = _disk_revision(_active, path)
+    rev, symbols = read.indexed_outline(_active, path)
     if rev is None:
         return _err("unindexed_file")
-    try:
-        sym = read.inspect_symbol(_active, name_path, file=path)
-    except ValueError:
-        matches = [s for s in read.outline(_active, path) if s["name_path"] == name_path]
-        return _err("ambiguous_target", candidates=write._candidates(path, matches))
-    if sym is None:
+    if _disk_revision(_active, path) != rev:
+        return _err("stale_revision")
+    matches = [s for s in symbols if s["name_path"] == name_path]
+    if not matches:
         return _err("unknown_target")
-    return _ok({**sym, "revision": rev})
+    if len(matches) > 1:
+        return _err("ambiguous_target", candidates=write._candidates(path, matches))
+    return _ok({**matches[0], "revision": rev})
 
 
 @server.tool(

@@ -2,8 +2,7 @@
 
 Covers: bulk cold path (COPY) on an EMPTY graph with shape identity vs the
 per-file transactional path; per-file path kept for non-empty graphs;
-mtime/size skip (content hash stays the correctness anchor, stale_files stays
-hash-based); File.size storage + old-store migration; impact name_path map
+content hash skip; File.size storage + old-store migration; impact name_path map
 invalidation on writes.
 
 Hermetic: tmp_path repos/stores only; no network. Existing frozen tests are
@@ -13,7 +12,6 @@ untouched; this file only ADDS cases.
 import hashlib
 import os
 import subprocess
-from pathlib import Path
 
 import pytest
 
@@ -253,7 +251,7 @@ def test_mixed_state_keeps_per_file(proj, store_path, monkeypatch):
     ) == [["pkg/core.py", "helper"]]
 
 
-# --- File.size + mtime/size skip --------------------------------------------
+# --- File.size + content hash skip -----------------------------------------
 
 
 def test_file_size_stored_bulk_and_perfile(proj, tmp_path):
@@ -267,20 +265,16 @@ def test_file_size_stored_bulk_and_perfile(proj, tmp_path):
             assert stored[rel] == (proj / rel).stat().st_size
 
 
-def test_skip_does_not_reread_unchanged_files(proj, store_path, monkeypatch):
+def test_skip_does_not_reparse_unchanged_files(proj, store_path, monkeypatch):
     g = _open(store_path)
     index_repo(proj, g)
-    reads = []
-    orig_read = Path.read_bytes
 
-    def counting_read(self):
-        reads.append(str(self))
-        return orig_read(self)
+    def unexpected_parse(*args):
+        pytest.fail("unchanged source was reparsed")
 
-    monkeypatch.setattr(Path, "read_bytes", counting_read)
+    monkeypatch.setattr("zhao.indexer.parse_source", unexpected_parse)
     report = index_repo(proj, g)
     assert report.indexed == 0 and report.skipped == 4
-    assert reads == []  # mtime AND size match ⇒ no content read, no hash
 
 
 def test_mtime_change_same_content_still_skips(proj, store_path):
@@ -293,10 +287,7 @@ def test_mtime_change_same_content_still_skips(proj, store_path):
     assert report.skipped == 4
 
 
-def test_same_mtime_size_content_change_is_stale(proj, store_path, fixture_sources):
-    """Sanctioned mtime/size-skip tradeoff (m1.4 §2.3): a same-size edit with
-    restored mtime is skipped by index_repo, but stale_files (hash-based, I6)
-    still detects it — the content hash remains the correctness anchor."""
+def test_same_mtime_size_content_change_is_reindexed(proj, store_path, fixture_sources):
     g = _open(store_path)
     index_repo(proj, g)
     p = proj / "app.py"
@@ -306,9 +297,10 @@ def test_same_mtime_size_content_change_is_stale(proj, store_path, fixture_sourc
     assert len(forged) == len(data)
     p.write_bytes(forged)
     os.utime(p, ns=(st.st_atime_ns, st.st_mtime_ns))  # restore mtime_ns
+    assert stale_files(proj, g) == ["app.py"]
     report = index_repo(proj, g)
-    assert report.indexed == 0  # mtime+size match ⇒ skip without hashing
-    assert stale_files(proj, g) == ["app.py"]  # I6 signal stays hash-based
+    assert report.indexed == 1 and report.skipped == 3
+    assert stale_files(proj, g) == []
 
 
 def test_content_change_reindexes_and_updates_size(proj, store_path, fixture_sources):

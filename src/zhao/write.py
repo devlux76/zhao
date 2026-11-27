@@ -39,7 +39,7 @@ from zhao.graph import _rows
 from zhao.indexer import index_repo
 from zhao.journal import Journal, atomic_write, open_repo_journal, record
 from zhao.packs import pack_for_path, parse_source
-from zhao.read import Repo, outline
+from zhao.read import Repo, indexed_outline
 
 
 @dataclass(frozen=True)
@@ -209,6 +209,29 @@ def _refusal(
     )
 
 
+def _structural_gate(
+    path: str,
+    source: bytes | None,
+    symbols: list[dict],
+    name_path: str,
+    revision: str | None,
+    indexed_revision: str | None = None,
+) -> tuple[dict | None, SpliceResult | None]:
+    """Resolve and verify both the user's pin and the index's source hash."""
+    matches = [s for s in symbols if s["name_path"] == name_path]
+    source_revision = _sha(source) if source is not None else None
+    candidates = _candidates(path, matches)
+    if source_revision is None or indexed_revision not in (None, source_revision):
+        return None, _refusal(source or b"", "stale_revision", candidates=candidates)
+    if not matches:
+        return None, _refusal(source, "unknown_target")
+    if len(matches) > 1:
+        return None, _refusal(source, "ambiguous_target", candidates=candidates)
+    if revision not in (None, source_revision):
+        return None, _refusal(source, "stale_revision", candidates=candidates)
+    return matches[0], None
+
+
 def preview_replace_body(
     repo: Repo,
     path: str,
@@ -218,22 +241,14 @@ def preview_replace_body(
     indent: str = "    ",
 ) -> SpliceResult:
     """Resolve the target, splice ``code``, validate; never mutate anything."""
-    if not _indexed_file(repo, path):
+    indexed_revision, symbols = indexed_outline(repo, path)
+    if indexed_revision is None:
         return _refusal(b"", "unindexed_file")
+    source = _read_pre_image(repo.root / path)
+    sym, refusal = _structural_gate(path, source, symbols, name_path, revision, indexed_revision)
+    if refusal is not None:
+        return refusal
 
-    target = repo.root / path
-    source = target.read_bytes()
-    source_revision = _sha(source)
-    matches = [s for s in outline(repo, path) if s["name_path"] == name_path]
-    if not matches:
-        return _refusal(source, "unknown_target")
-    candidates = _candidates(path, matches)
-    if len(matches) > 1:
-        return _refusal(source, "ambiguous_target", candidates=candidates)
-    if revision is not None and revision != source_revision:
-        return _refusal(source, "stale_revision", candidates=candidates)
-
-    sym = matches[0]
     new_source = _splice(source, sym["body_start"], sym["body_end"], code, indent)
     validation = validate(new_source, path)
     diff = _unified_diff(path, source, new_source)
@@ -247,7 +262,7 @@ def preview_replace_body(
             candidates=[],
             diff=diff,
             bytes_changed=changed,
-            source_revision=source_revision,
+            source_revision=indexed_revision,
         )
     return SpliceResult(
         ok=True,
@@ -257,7 +272,7 @@ def preview_replace_body(
         candidates=[],
         diff=diff,
         bytes_changed=changed,
-        source_revision=source_revision,
+        source_revision=indexed_revision,
     )
 
 

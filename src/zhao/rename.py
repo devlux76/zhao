@@ -24,7 +24,7 @@ from zhao.graph import _rows
 from zhao.indexer import index_repo  # top-level binding (spy convention, pinned)
 from zhao.journal import Journal, atomic_write, open_repo_journal, record
 from zhao.packs import ExtractedRef
-from zhao.read import Repo, outline
+from zhao.read import Repo, indexed_outline, outline
 from zhao.rename_sites import (
     ImportBinding,
     definition_range,
@@ -37,7 +37,6 @@ from zhao.resolve import resolve_ref
 from zhao.write import (
     _bytes_changed,
     _candidates,
-    _indexed_file,
     _read_pre_image,
     _sha,
     validate,
@@ -102,17 +101,6 @@ def _apply_refusal(
         uncertainty=p.uncertainty, warnings=p.uncertainty, diff=p.diff,
         bytes_changed=p.bytes_changed, candidates=p.candidates, check=check,
     )
-
-
-def _file_source(repo: Repo, file: str, cache: dict[str, bytes]) -> bytes:
-    if file not in cache:
-        cache[file] = (repo.root / file).read_bytes()
-    return cache[file]
-
-
-def _stored_sha(g, file: str) -> str | None:
-    rows = _rows(g, "MATCH (f:File {path: $p}) RETURN f.sha256", {"p": file})
-    return rows[0][0] if rows else None
 
 
 def _reverse_importers(g, start: str) -> set[str]:
@@ -286,21 +274,23 @@ def preview_rename(
     strict: bool = True,
 ) -> RenamePreview:
     """Resolve target + all affected sites, validate, gate; never mutates."""
-    if not _indexed_file(repo, path):
+    indexed_revision, syms = indexed_outline(repo, path)
+    if indexed_revision is None:
         return _preview_refusal("unindexed_file")
 
-    sources: dict[str, bytes] = {}
-    src = _file_source(repo, path, sources)
-    syms = outline(repo, path)
     matches = [s for s in syms if s["name_path"] == name_path]
+    candidates = _candidates(path, matches)
+    src = _read_pre_image(repo.root / path)
+    if src is None or _sha(src) != indexed_revision:
+        return _preview_refusal("stale_revision", candidates=candidates)
     if not matches:
         return _preview_refusal("unknown_target")
-    candidates = _candidates(path, matches)
     if len(matches) > 1:
         return _preview_refusal("ambiguous_target", candidates=candidates)
-    if revision is not None and revision != _sha(src):
+    if revision not in (None, indexed_revision):
         return _preview_refusal("stale_revision", candidates=candidates)
 
+    sources = {path: src}
     sym = matches[0]
     old = _rename_identifier(name_path)
     old_b = old.encode("utf-8")
@@ -310,29 +300,27 @@ def preview_rename(
     # text search; never the broader last-segment match of read.uses).
     use_rows = _rows(repo.graph, _USES_QUERY, {"id": target_id})
     use_files = {r[0] for r in use_rows}
-    use_sites: list[dict] = []
-    for f, sb, eb, _tn, _enc in use_rows:
-        rng = _ref_identifier_range(_file_source(repo, f, sources), sb, eb, old_b)
-        if rng is not None:
-            use_sites.append({"file": f, "start_byte": rng[0], "end_byte": rng[1], "kind": "use"})
-
     # Resolving import bindings, including one-hop __init__ re-exporters.
     outlines: dict[str, list[dict]] = {path: syms}
     candidate_files = {path} | use_files | _reverse_importers(repo.graph, path)
     imports: list[ImportBinding] = []
     for f in sorted(candidate_files):
-        fsyms = syms if f == path else outline(repo, f)
-        outlines[f] = fsyms
-        for b in import_bindings(f, _file_source(repo, f, sources), fsyms):
+        if f != path:
+            stored, fsyms = indexed_outline(repo, f)
+            disk = _read_pre_image(repo.root / f)
+            if disk is None or stored != _sha(disk):
+                return _preview_refusal("stale_revision", candidates=candidates)
+            sources[f], outlines[f] = disk, fsyms
+        for b in import_bindings(f, sources[f], outlines[f]):
             if b.source_name == old and _binding_resolves(repo, b, target_id):
                 imports.append(b)
 
     affected = {path} | use_files | {b.file for b in imports}
-    # Stale gate: EVERY affected file must still match its stored sha256.
-    for f in sorted(affected):
-        stored = _stored_sha(repo.graph, f)
-        if stored is None or stored != _sha(sources[f]):
-            return _preview_refusal("stale_revision", candidates=candidates)
+    use_sites: list[dict] = []
+    for f, sb, eb, _tn, _enc in use_rows:
+        rng = _ref_identifier_range(sources[f], sb, eb, old_b)
+        if rng is not None:
+            use_sites.append({"file": f, "start_byte": rng[0], "end_byte": rng[1], "kind": "use"})
 
     ds, de = definition_range(src, path, sym, old)
     site_map: dict[tuple[str, int, int], str] = {}

@@ -9,11 +9,8 @@ m1.4 write-path changes:
 - EMPTY graph ⇒ bulk cold path (zhao.bulk: extract all, COPY FROM CSV,
   resolve all refs). Non-empty graph ⇒ the per-file transactional path
   below, unchanged semantics (no silent bulk overwrite).
-- mtime/size skip (§2.3): when the stored mtime_ns AND size both match the
-  disk stat, the file is skipped WITHOUT reading/hashing its bytes. When
-  either differs, the content hash is computed and stays the correctness
-  anchor (hash match ⇒ skip; mismatch ⇒ replace). stale_files remains
-  hash-based (I6 unchanged).
+- Incremental indexing and stale_files both compare content hashes. Matching
+  mtime and size can hide a content change, so neither can authorize a skip.
 - walk_repo's non-git branch uses os.scandir (same file set/order as the
   former os.walk implementation, ~40× cheaper at 10k); the extension filter
   replicates pack_for_path's pathlib-suffix decision exactly.
@@ -73,7 +70,7 @@ def _walk_stats(repo: Path) -> list[tuple[str, int, int]]:
     git ls-files when .git is present (respects .gitignore via the tracked
     set); else an os.scandir traversal with default build-artifact excludes
     (same file set/order as the former os.walk implementation). ONE stat per
-    file: the existence check and the mtime/size skip record come from the
+    file: the existence check and stored metadata come from the
     same syscall (DirEntry caches it), and no Path objects are built per
     file — pathlib overhead dominated the 10k incremental profile.
     """
@@ -126,7 +123,7 @@ def index_repo(repo: Path, g: Graph) -> IndexReport:
     """Index a repo into g (m1.md §3.4, m1.4 §2.1).
 
     EMPTY graph ⇒ bulk COPY cold path. Any stored state ⇒ the per-file
-    transactional path with mtime/size + hash skip.
+    transactional path with content hash skip.
     """
     repo = Path(repo)
     g.root = repo
@@ -158,19 +155,8 @@ def _index_per_file(
     written: list[tuple[str, list]] = []  # (rel, imports) for the deferred pass
     written_data: dict[str, tuple] = {}  # rel -> (symbols, refs, targets)
     vanished: set[str] = set()  # walked but gone before read (walk/read race)
-    for rel, mt, sz in walked:
+    for rel, mt, _size in walked:
         rec = stored.get(rel)
-        # m1.4 §2.3: mtime_ns AND size match ⇒ skip without reading/hashing.
-        # size -1/None = unknown (pre-M1.4 record) ⇒ never skip on stat alone.
-        if (
-            rec is not None
-            and rec[1] == mt
-            and isinstance(rec[2], int)
-            and rec[2] >= 0
-            and rec[2] == sz
-        ):
-            skipped += 1
-            continue
         p = repo / rel
         try:
             source = p.read_bytes()
@@ -351,11 +337,7 @@ def _index_per_file(
 
 
 def stale_files(repo: Path, g: Graph) -> list[str]:
-    """I6 freshness signal: stored files missing on disk or hash-mismatched.
-
-    Stays hash-based (m1.4 §2.3): the mtime/size skip never weakens this
-    signal — a same-mtime/size content change is still reported stale.
-    """
+    """I6 freshness signal: stored files missing on disk or hash-mismatched."""
     repo = Path(repo)
     out: list[str] = []
     for path, digest in _rows(g, "MATCH (f:File) RETURN f.path, f.sha256"):
