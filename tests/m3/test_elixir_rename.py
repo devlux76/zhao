@@ -67,6 +67,20 @@ COLLIDE_KEEPER_EX = (
 )
 COLLIDE_SOURCES = {"keeper.ex": COLLIDE_KEEPER_EX, "user.ex": USER_EX}
 
+# --- single-file module at byte 0 (bug 0032af8) -------------------------------
+# The defmodule CALL starts at offset 0, exactly where the source root starts:
+# the pack's definition-name walk returned the root, definition_range fell
+# back to [0, len(name)] — the `def` of `defmodule` — and the splice produced
+# unparsable Elixir, so preview_rename refused syntax_rejected.
+
+SOLO_FOO_EX = b"defmodule Foo do\n  def a(x), do: x\nend\n"
+SOLO_FOO_SOURCES = {"foo.ex": SOLO_FOO_EX}
+
+# same, with a __MODULE__ hop (a resolved USES edge onto the module symbol
+# whose ref text never matches the renamed name — skipped by design, §6)
+SOLO_MODPSEUDO_EX = b"defmodule Foo do\n  def ident(y), do: __MODULE__\nend\n"
+SOLO_MODPSEUDO_SOURCES = {"foo.ex": SOLO_MODPSEUDO_EX}
+
 # attribute rename: definition + attribute-read ref
 ATTR_EX = (
     b"defmodule Attr do\n"
@@ -209,3 +223,53 @@ def test_attribute_rename_covers_definition_and_reads(build_indexed_repo):
     assert {(h["file"], h["in_symbol"]) for h in uses(repo, "Attr/@factor")} == {
         ("attr.ex", "Attr/double/1")
     }
+
+
+def test_single_file_module_at_byte_zero_renames(build_indexed_repo):
+    """Regression (bug 0032af8): `defmodule Foo do ... end` as the FIRST
+    construct in a file renames cleanly — the definition site is the alias,
+    not the `def` keyword prefix of `defmodule`."""
+    repo = build_indexed_repo(SOLO_FOO_SOURCES)
+    pre = _disk(repo, SOLO_FOO_SOURCES)
+
+    p = preview_rename(repo, path="foo.ex", name_path="Foo", new_name="Renamed")
+
+    assert p.ok is True, p.error_code
+    assert p.error_code is None
+    assert_sites_shape(p.sites, pre, "Foo")
+    assert _tuples(p.sites) == _tuples(_ww_sites(pre, "Foo"))
+    assert sum(1 for s in p.sites if s["kind"] == "definition") == 1
+    assert p.uncertainty == []
+    assert p.new_sources == expected_sources(pre, p.sites, "Foo", "Renamed")
+    assert p.new_sources["foo.ex"] == SOLO_FOO_EX.replace(b"Foo", b"Renamed")
+    assert _disk(repo, SOLO_FOO_SOURCES) == pre  # preview: zero mutation
+
+    res = apply_rename(repo, path="foo.ex", name_path="Foo", new_name="Renamed")
+    assert res.applied is True, res.error_code
+    assert _disk(repo, SOLO_FOO_SOURCES) == p.new_sources
+
+
+def test_single_file_module_at_byte_zero_with_module_pseudo(build_indexed_repo):
+    """Same gate with a resolved __MODULE__ USES edge on the module: the
+    hop is skipped (ref text != old name, §6) and never becomes a site."""
+    repo = build_indexed_repo(SOLO_MODPSEUDO_SOURCES)
+    pre = _disk(repo, SOLO_MODPSEUDO_SOURCES)
+    assert {(h["file"], h["in_symbol"]) for h in uses(repo, "Foo")} == {
+        ("foo.ex", "Foo/ident/1")
+    }  # corpus ground truth: the hop exists pre-rename
+
+    p = preview_rename(repo, path="foo.ex", name_path="Foo", new_name="Renamed")
+
+    assert p.ok is True, p.error_code
+    assert_sites_shape(p.sites, pre, "Foo")
+    assert _tuples(p.sites) == _tuples(_ww_sites(pre, "Foo"))  # alias only
+    assert p.new_sources == expected_sources(pre, p.sites, "Foo", "Renamed")
+    assert b"__MODULE__" in p.new_sources["foo.ex"]  # untouched, by design
+
+    res = apply_rename(repo, path="foo.ex", name_path="Foo", new_name="Renamed")
+    assert res.applied is True, res.error_code
+    after = _disk(repo, SOLO_MODPSEUDO_SOURCES)
+    assert after["foo.ex"] == SOLO_MODPSEUDO_EX.replace(b"Foo", b"Renamed")
+    # (post-apply re-resolution of the __MODULE__ hop is broken for ANY
+    # module rename, byte-offset-independent, pre-existing on main — pinned
+    # under #13, not this fix.)
