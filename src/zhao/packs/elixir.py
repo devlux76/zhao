@@ -72,6 +72,7 @@ from zhao.packs.elixir_modrefs import (
     emit_module_ref,
     visit_capture,
 )
+from zhao.packs.elixir_delegate import delegate_target
 
 
 def _walk(tree: Tree) -> _Result:
@@ -291,6 +292,8 @@ def _walk(tree: Tree) -> _Result:
             sites.append((name_node.start_byte, name_node.end_byte,
                           ExtractedImport(module_np, [head_target],
                                           [LOCAL_HOP + np], None)))
+        if kw == "defdelegate":
+            delegate_target(node, np, name_node, arity, name, aliases, ambiguous, refs, sites)
         function_scopes.append(
             FunctionScope(node.start_byte, node.end_byte, param_names(head))
         )
