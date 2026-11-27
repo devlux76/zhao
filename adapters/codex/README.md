@@ -52,3 +52,19 @@ request only uses navigation tools.
 Start a new session to use the updated configuration.
 
 ## Dogfood notes
+
+One `codex exec -s read-only --json` session on Codex CLI 0.172.0 loaded
+Zhao from the standalone config in the main Zhao checkout. The JSON log
+recorded calls to `activate_repo`, `where`, and `uses`. Codex blocked all
+three before execution with `MCP tool call requires approval, but approval
+policy is never`.
+
+Codex used source search to identify six callers of `_bytes_changed` and
+recommended `rename` with `strict=true`, a pinned definition revision, and
+diff review before apply. The checkout stayed clean.
+
+A separate MCP SDK check over stdio listed 18 tools and successfully ran
+`activate_repo`, `where`, and `uses`. Zhao located the definition in
+`src/zhao/write.py`. `uses` reported `preview_replace_body`, `preview_rename`,
+`_finish`, and `preview_batch`. Source search also found two calls in
+`tests/test_bytes_changed.py`.
