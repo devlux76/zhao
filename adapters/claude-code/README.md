@@ -7,8 +7,9 @@ here beyond manifests and a skill**. The server is the `zhao-mcp` console
 script shipped by the `zhao` package.
 
 Zhao is graph, resolution and AST editing together. Every apply, undo and
-reindex refreshes the code graph and cross-file resolution, so `where`, `uses`,
-`impact`, `search` and `diagnostics` stay accurate after each mutation.
+reindex refreshes the index and cross-file resolution. Resolution can still leave
+a new call unresolved, so check `uses` after an edit. The skill's safe-use rules
+(`skills/zhao/SKILL.md`, sections 2, 3a, 5 and 6) cover the current limits.
 
 ## 1. Install the server
 
@@ -68,6 +69,16 @@ Edit (each previews with `apply=false` by default, and `apply=true` writes and
 journals): `replace_body`, `insert_adjacent`, `delete`, `text_edit`,
 `apply_batch`, `rename`. Reverse with `undo`.
 
+**Tool names in Claude Code.** The server key is `zhao` and the plugin is `zhao`,
+so Claude Code exposes each tool as `mcp__plugin_zhao_zhao__<tool>`, for example
+`mcp__plugin_zhao_zhao__activate_repo`. A separately configured Zhao server gets a
+different prefix.
+
+**Side effects.** `activate_repo` and `reindex` write index state, and activation
+also reconciles the undo journal. `undo` with `apply=false` does not touch source
+files, but it can create or migrate the journal directory. A successful preview
+never authorizes a write by itself.
+
 Verify the tool set with the official `mcp` SDK client:
 
 ```python
@@ -88,10 +99,14 @@ asyncio.run(main())
 
 ## 4. Use it
 
-Start with `activate_repo {path}`. Then follow the skill: navigate, inspect
-the target by `name_path`, **preview** with `replace_body` (`apply=false`,
-the default), apply, and validate with `diagnostics` and `uses`. `undo` reverses
-the last applied edit, and previews first.
+Start with `activate_repo {path}` and check the returned `repo`. Then follow the
+skill: navigate, inspect the target by `name_path`, **preview** with
+`replace_body` (`apply=false`, the default), read the diff, apply, and validate
+with `diagnostics` and `uses`.
+
+`undo` reverses an applied edit and previews first. `undo {path}` restores the
+latest journaled edit for that path. `undo {batch_id}` restores the specified batch,
+which is the way to revert a `rename` across every file it touched.
 
 ## Troubleshooting
 
@@ -111,4 +126,7 @@ clear a lock: the journal there is what `undo` relies on.
 before activation is expected to show an empty state.
 
 **Stale results after outside edits.** `status` lists files changed outside
-Zhao as `stale`. Run `reindex`, then retry.
+Zhao as `stale`. Run `reindex`, then retry. Reindex skips a file whose mtime and
+size both match, so a file still listed after reindex is not refreshed. Do not
+edit it by its stored ranges. `reindex` in a git checkout indexes only tracked
+files (`git ls-files`), so a new untracked file stays outside the index.

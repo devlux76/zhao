@@ -5,36 +5,43 @@ description: Use before reading, editing, renaming, deleting or refactoring code
 
 # Zhao: navigate, address, preview, apply, validate
 
-Zhao edits code structurally. You address a symbol by its `name_path`, never
-by line number. Line numbers and byte ranges are outputs (previews and
-listings), not inputs. Every apply, undo and reindex refreshes the code graph
-and cross-file resolution, so the read tools stay accurate after each change.
+Zhao edits code structurally. Address a symbol by `name_path`, never by line
+number. Line numbers and byte ranges are outputs (previews, listings), not inputs.
 
-Tools are exposed by the `zhao` MCP server. Names below are the server's tool
-names.
+Tool names below are the server's short names. In Claude Code call them as
+`mcp__plugin_zhao_zhao__<tool>`, for example `mcp__plugin_zhao_zhao__activate_repo`.
 
 ## 0. Activate
 
-Start every session with `activate_repo {path}`. The server holds one active
-repository per process. Calling `status` before activation returns an honest
-empty state (`repo: null`, zero counts), not an error.
+- `activate_repo {path}`: pass an explicit repo root. Check the returned `repo`
+  is the intended one. Repo-relative paths everywhere after that.
+- One active repo per process. Activating another closes the previous handle.
+- Activation and `reindex` write index state. Activation also reconciles the
+  undo journal before indexing.
+- Before activation `status` returns `repo: null` and zero counts, not an error.
 
 ## 1. Navigate
 
-Find the target and its blast radius before touching anything.
-
 - `where {name}`: where a name is defined across files.
-- `outline {path}`: a file's symbols with byte ranges and the file `revision`.
-- `search {query}`: identifier search when you know only part of a name.
-- `uses {name_path}`: resolved call sites that depend on a symbol.
+- `outline {path}`: symbols with byte ranges, plus the file `revision`.
+- `search {query}`: identifier search when you know part of a name.
+- `uses {name_path}`: resolved call sites. It can also match same-named symbols
+  in other files, so check the file of each hit.
 - `impact {name_path, depth}`: layered users-of-users (default depth 3).
 
 ## 2. Address
 
-- `inspect {path, name_path}`: the full symbol record (`body_start`,
-  `body_end`, `sig_hash`) and the file `revision`. This is the address you edit.
-- Keep the `revision`. Pass it back as `revision` to any write tool. A mismatch
-  is a `stale_revision` refusal, not a silent write to the wrong target.
+- `inspect {path, name_path}`: `body_start`, `body_end`, `sig_hash`, `revision`.
+- `revision` is the sha256 of the file's disk bytes. Pass it back as `revision`
+  to a write tool. A mismatch is `stale_revision`.
+- Symbol ranges come from the index, not from disk. Run `status` before you take
+  an address. If the file is in `stale`, run `reindex`, then `inspect` again. If
+  it is still stale, stop.
+- Reindex skips a file whose mtime and size both match, even if its bytes changed.
+  `status` still reports it, so a file still listed after reindex is not safe to
+  edit by its ranges.
+- A pinned `revision` checks the file's bytes. It does not prove the ranges point
+  at your target. Before apply, confirm the diff hunk shows the intended symbol.
 
 ## 3. Choose the edit tool
 
@@ -43,101 +50,130 @@ Find the target and its blast radius before touching anything.
 | Replace the body of an existing symbol | `replace_body {path, name_path, code}` |
 | Add a new definition before or after a symbol | `insert_adjacent {path, name_path, position, code}` |
 | Remove a whole definition | `delete {path, name_path}` |
-| Rename a definition and all its resolved uses across files | `rename {path, name_path, new_name}` |
+| Rename a definition and its resolved uses | `rename {path, name_path, new_name}` |
 | Several edits to one file, all or nothing | `apply_batch {path, ops}` |
-| Literal text change with no symbol address (escape hatch) | `text_edit {path, find, replace}` |
+| Literal text change, no symbol address | `text_edit {path, find, replace}` |
 
-- Prefer the structural tools. `text_edit` requires `find` to occur exactly
-  once in the file, and it addresses no symbol.
-- Use `rename`, not `text_edit` or a find-and-replace, to change a name that
-  other code uses. `rename` edits the definition and its resolved use and import
-  sites together, and it checks scope uncertainty first.
-- Use `apply_batch` when one change needs several ops in one file. Each op is
-  `{op: replace_body|insert_adjacent|delete|text_edit, ...args}` without
-  `path`, `revision` or `apply`. Ops run in order against the evolving source.
-  Any refusing op refuses the whole batch, with no mutation.
+- Prefer structural tools. `text_edit` needs `find` to occur exactly once and
+  addresses no symbol.
+- `apply_batch` ops are `{op, ...args}` with no `path`, `revision` or `apply`.
+  Ops run in order. Any refusing op refuses the whole batch with no mutation.
 - Fall back to raw Edit only for content no Zhao tool addresses, such as a new
   file. Say so when you do.
 
+### 3a. `rename` limits
+
+- Preview returns `{ok, sites, uncertainty, diff, bytes_changed, candidates}`.
+  It has no `validation`.
+- Apply returns `{applied, batch_id, new_revisions, sites, warnings, uncertainty,
+  diff, bytes_changed, candidates}`. `warnings` repeats `uncertainty`. No
+  `validation` either.
+- "All resolved uses" is narrower than it sounds. Aliased imports keep their
+  alias. A fallback matches the old identifier inside the call span, so a
+  keyword argument with the same name can be selected (`plus(add=1)` when
+  renaming `add`). Read every site range in the diff.
+- `collision` can come from a module-level binding in a caller file, not only
+  the definition file.
+- `revision` pins the definition file only. Affected files must match the index
+  (a stale one refuses with `stale_revision`), but a change followed by a
+  reindex is accepted. Preview again after any such change.
+- `strict=true` (default) refuses `scope_uncertain`. `strict=false` applies the
+  provable sites with warnings. Read `error.uncertainty` first.
+
 ## 4. Preview, then apply
 
-Every write tool defaults to `apply=false`. That is a dry run. It returns
-`{ok, diff, bytes_changed, validation}` (`rename` also returns `sites` and
-`uncertainty`) and changes nothing.
-
-- Read the `diff` and `validation` before you apply.
-- Set `apply=true` only after a clean preview. Apply then returns `applied`,
-  `new_revision`, `batch_id`, `diff`, `bytes_changed` and `validation`.
-- The preview is a promise. For the same inputs, apply's diff, byte count and
-  validation match the preview.
-- Apply writes atomically, journals the pre-image and reindexes. Resolution is
-  preserved, so a call you introduce becomes a resolved `uses` edge.
-
-Every apply is journaled under a `batch_id`. `rename` journals every affected
-file under one `batch_id`.
+- Every write tool defaults to `apply=false`, a dry run. Single-symbol and batch
+  tools return `{ok, diff, bytes_changed, validation}`. `rename` returns per 3a.
+- Read the `diff` and `validation` before any apply.
+- A successful preview never authorizes a write. Apply only after reading it.
+- Apply returns `{applied, new_revision, batch_id, diff, bytes_changed,
+  validation}`. It journals the pre-image and reindexes.
+- "The preview is a promise" holds only if nothing changed. Apply recomputes the
+  edit from current bytes and index, and the single-file write re-checks disk just
+  before journaling. Require a fresh preview after any outside edit, reindex, or
+  apply on the same file.
+- Single-file writes are atomic. `rename` writes each file atomically, but the set
+  is not atomic (see 3a and section 6).
 
 ## 5. Validate
 
 After an apply:
 
-- `diagnostics {path}`: `parse_errors` from a live reparse, and `unresolved`
-  references.
-- `uses {name_path}`: confirm a newly introduced call resolved.
-- `status`: confirm `stale` is empty and the counts look right.
+- `diagnostics {path}`: `parse_errors` from a live reparse, and unresolved refs.
+- `uses {name_path}`: confirm a new call resolved. Reindex reruns resolution, but
+  a new call can stay unresolved.
+- `status`: `stale` is empty and counts look right.
 
-Broken syntax is never applied (`syntax_rejected`), so a successful apply has
-already parsed.
+What validation covers: tree-sitter ERROR and missing nodes only. It is not a
+compiler. It accepts some code CPython rejects (for example a module-level
+`return`). Run the project's tests.
 
-## Refusals are actionable
+Batch ops refresh symbol ranges between steps. `delete` checks callers against the
+graph from before the batch.
 
-Refusals come back as `{error: {code, message, candidates?}}` with
-`isError=true`. Re-read and retry. Do not guess.
+`status.stale` covers files already in the index. Reindex in a git checkout indexes
+only `git ls-files`. A new untracked or unsupported file stays outside the index.
 
-- `unknown_target`: the `name_path` is absent. Re-run `outline`, `where` or
-  `inspect` and use an exact target.
-- `ambiguous_target`: more than one match. `candidates` lists `path`,
-  `name_path` and `range`. Pick one and retry with the disambiguated target.
-- `ambiguous_match`: a `text_edit` `find` string occurs more than once.
-  `error.occurrences` gives the count. Make `find` unique, or use a structural
-  tool.
-- `stale_revision`: the file changed since your pinned `revision`. Re-inspect
-  for the current revision and retry.
-- `syntax_rejected`: the new code does not parse. `validation.errors` gives
-  byte ranges. Fix `code` and preview again.
-- `has_callers` (`delete`): resolved callers exist. `error.callers` lists them.
-  Rename or migrate them first.
-- `collision` (`insert_adjacent`, `rename`): the name already exists at that
-  scope. Choose another name.
-- `scope_uncertain` (`rename`): dynamic dispatch, `getattr`, re-exports or
-  shadowing may hide sites. `error.uncertainty` lists them. `strict=true` is
-  the default and refuses. Review the uncertainty before you consider
-  `strict=false`, which previews and applies with explicit warnings.
-- `batch_conflict` (`apply_batch`): the ops conflict with each other. Split or
-  reorder them.
-- `unindexed_file`: the path is not in the index. Run `reindex` or
-  `activate_repo`, then retry.
-- `no_active_repo`: a read or write ran before activation. Call `activate_repo`.
+## Refusals: recovery
 
-If files changed outside Zhao, `status` reports them as `stale`. Run `reindex`
-before editing. Resolution is preserved.
+Refusals are `{error: {code, message, candidates?, callers?, occurrences?,
+uncertainty?}}` with `isError=true`. `syntax_rejected` also carries top-level
+`validation.errors`. Re-read and retry. Do not guess.
+
+- `unknown_target`: name_path absent; or insert position not `before`/`after`;
+  or insert snippet defines no symbol; or unknown batch op; or `text_edit` find
+  absent; or `undo` with neither `path` nor `batch_id`; or no undo history.
+- `ambiguous_target`: `candidates` give `path`, `name_path`, `range`. Same-file
+  candidates share a `name_path`, and edit tools take no range selector, so
+  retrying cannot pick one. Stop and tell the operator.
+- `ambiguous_match` (`text_edit`): `error.occurrences` is ascending byte offsets.
+  Make `find` unique.
+- `stale_revision`: file changed since the pinned `revision`. Re-inspect and
+  preview again.
+- `syntax_rejected`: fix `code` using `validation.errors` byte ranges. Preview again.
+- `has_callers` (`delete`): `error.callers` lists resolved callers. Surface them
+  and migrate them. Do not widen the change silently.
+- `collision` (`insert_adjacent`, `rename`): name exists at that scope. Choose
+  another name.
+- `batch_conflict`: two same-kind ops target the same symbol range. Reordering
+  does not clear it. Merge them or apply separately.
+- `scope_uncertain` (`rename`): see 3a.
+- `write_failed` (`rename`): an OS error while writing. The code tries to restore
+  the files already written. If that also fails, the tree can be mixed. Check
+  `status` and `diagnostics` before retrying.
+- `unindexed_file`: `reindex` (or `activate_repo`), then retry.
+- `no_active_repo`: `activate_repo` first.
 
 ## 6. Undo
 
-`undo {path?, batch_id?, apply=false}` reverses an applied edit.
+`undo {batch_id?, path?, apply=false}` returns `{ok, revision, error_code}` on
+success. It has no input `revision`, and no `diff` or `validation`.
 
-- `batch_id` undoes one whole batch. That is how you revert a `rename` across
-  every file it touched: `undo {batch_id, apply:true}`.
-- `path` alone undoes the most recent applied edit to that file.
-- `apply=false` is the default. It peeks the journal and reports the
-  `pre_revision` that would be restored, without changing anything. Preview
-  here too.
-- `apply=true` restores the pre-image atomically and reindexes.
-- Undo refuses `unknown_target` when there is no history and `stale_revision`
-  when the file changed after the batch. It does not overwrite newer work.
+- Give `batch_id` or `path`. If both are given, `batch_id` wins. Neither refuses
+  `unknown_target`.
+- Batch form (the one for renames): lead with the preview, then apply with the
+  same `batch_id`. `undo {batch_id}` then `undo {batch_id, apply:true}`. It
+  restores every file of the batch. `revision` is null. A changed file refuses
+  `stale_revision` with no writes.
+- Path form: `undo {path}` restores the latest journaled edit for that path.
+  `revision` is the old hash being restored. If that edit was one file of a rename,
+  only that file is restored and its journal entry is consumed. Other files stay
+  changed. Use the batch form for renames.
+- Batch undo is not atomic across files. The check runs before any write, but the
+  restores are sequential with no rollback. A failure mid-restore leaves a mix.
+- Undo checks the current bytes, then writes. A change between the check and the
+  write is not caught.
+- Undo preview (`apply=false`) does not touch source files. It can create or
+  migrate the journal directory.
+- Undo never overwrites newer work: changed-since-edit refuses `stale_revision`.
 
 ## Rules
 
 - Never guess a `name_path`. Resolve it with `where`, `outline` or `inspect`.
-- Never apply without reading the preview's `diff` and `validation`.
+- Never apply without reading the preview's `diff` and `validation`. For `rename`,
+  read every site range in the diff.
+- Never apply from a preview older than the last outside edit, reindex or apply
+  on that file.
 - Never pass `strict=false` on `rename` without reading the uncertainty first.
-- Never bypass a refusal by switching to raw Edit on the same symbol.
+- Never bypass a refusal with raw Edit on the same symbol.
+- Stop if the target file is still `stale` after `reindex`.

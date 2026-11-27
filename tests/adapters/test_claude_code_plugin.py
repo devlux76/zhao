@@ -106,3 +106,12 @@ def test_adapter_readme_lists_all_tools():
     text = (PLUGIN / "README.md").read_text(encoding="utf-8")
     for name in _server_tool_names():
         assert f"`{name}`" in text, f"adapter README omits tool {name}"
+
+
+def test_docs_state_claude_code_tool_namespace_from_manifests():
+    # Claude Code names plugin MCP tools mcp__plugin_<plugin>_<server>__<tool>.
+    plugin = json.loads((PLUGIN / ".claude-plugin" / "plugin.json").read_text())["name"]
+    server = next(iter(json.loads((PLUGIN / ".mcp.json").read_text())["mcpServers"]))
+    prefix = f"mcp__plugin_{plugin}_{server}__"
+    for doc in (SKILL, PLUGIN / "README.md"):
+        assert prefix in doc.read_text(encoding="utf-8"), f"{doc.name} omits {prefix}"
