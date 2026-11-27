@@ -154,9 +154,9 @@ def bulk_load(store: Path, n: int, seed: int) -> dict:
     timed(f"files ({len(files)})", p, f"COPY File FROM '{p}' (HEADER=true)")
     p = write_csv("symbol",
                   ["id", "file", "name_path", "kind", "start_byte", "end_byte",
-                   "body_start", "body_end", "sig_hash"],
+                   "body_start", "body_end", "sig_hash", "body_status"],
                   ([r["id"], r["file"], r["name_path"], r["kind"], r["sb"], r["eb"],
-                    r["bs"], r["be"], r["sig"]] for r in symbols))
+                    r["bs"], r["be"], r["sig"], "ok"] for r in symbols))
     timed(f"symbols ({len(symbols)})", p, f"COPY Symbol FROM '{p}' (HEADER=true)")
     p = write_csv("ref",
                   ["id", "file", "target_name", "kind", "start_byte", "end_byte", "resolved"],

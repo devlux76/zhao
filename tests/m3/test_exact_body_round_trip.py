@@ -75,3 +75,27 @@ def test_exact_indexed_body_apply_is_a_journal_free_noop(
     assert result.applied is True
     assert result.bytes_changed == 0
     assert (repo.root / path).read_bytes() == source
+
+
+def test_cr_to_lf_edit_inside_a_go_raw_string_is_a_real_change(build_indexed_repo):
+    """Codex r3: the shortcut once compared CR/LF-normalized text, so swapping a
+    CR for an LF inside a raw string (a different string value) was a no-op."""
+    source = b"package m\n\nfunc f() string {\n\treturn `x\ry`\n}\n"
+    repo = build_indexed_repo({"m.go": source})
+    _sym, body = _exact_body(repo, "m.go", "f", source)
+    assert "\r" in body
+    preview = preview_replace_body(repo, "m.go", "f", body.replace("\r", "\n"))
+    assert preview.ok is True, preview.validation.errors
+    assert preview.bytes_changed > 0
+
+
+def test_byte_identical_text_is_the_identity_even_for_a_multiline_string(build_indexed_repo):
+    """Deliberate rule: text byte-identical to the current body is a no-op. The
+    relative re-indent rule would have pushed four spaces INTO the string
+    literal's second line, changing the program."""
+    source = b'def f():\n    return """x\n    y"""\n'
+    repo = build_indexed_repo({"m.py": source})
+    _sym, body = _exact_body(repo, "m.py", "f", source)
+    preview = preview_replace_body(repo, "m.py", "f", body)
+    assert preview.ok is True, preview.validation.errors
+    assert preview.bytes_changed == 0

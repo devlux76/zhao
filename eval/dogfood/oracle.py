@@ -102,8 +102,10 @@ def splice(source: bytes, start: int, end: int, code: str, indent: str = "    ")
     normalized = code.replace("\r\n", "\n").replace("\r", "\n")
     # Exact indexed body text is the identity; other text is dedented relative
     # code. Both rules synced with write.py:_splice (bug 914582b).
-    current = source[start:end].replace(b"\r\n", b"\n").replace(b"\r", b"\n")
-    if normalized.encode("utf-8") == current:
+    # Raw bytes, NOT normalized: a CR->LF edit inside a string literal is a
+    # real change (Codex r3). Byte-identical text is the identity even where
+    # the relative rule would have re-indented a multi-line string literal.
+    if code.encode("utf-8") == source[start:end]:
         return source
     lines = _dedent_keeping_blank(normalized)
 

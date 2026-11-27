@@ -160,8 +160,10 @@ def _splice(source: bytes, start: int, end: int, new_body: str, indent: str) -> 
     # continuation lines already carry their absolute indentation) is the
     # identity. Any other text is bare dedented code, spliced relative to the
     # body column below. Checked before the relative rule so the two never mix.
-    current = source[start:end].replace(b"\r\n", b"\n").replace(b"\r", b"\n")
-    if normalized.encode("utf-8") == current:
+    # Raw bytes, NOT normalized: a CR->LF edit inside a string literal is a
+    # real change (Codex r3). Byte-identical text is the identity even where
+    # the relative rule would have re-indented a multi-line string literal.
+    if new_body.encode("utf-8") == source[start:end]:
         return source
     lines = _dedent_keeping_blank(normalized)
 
