@@ -71,20 +71,25 @@ Never guess a tool name: the 18 names below come from the server itself.
 - Apply returns `{applied, batch_id, new_revisions, sites, warnings, uncertainty,
   diff, bytes_changed, candidates}`. `warnings` repeats `uncertainty`. No
   `validation` either.
-- Sites are candidate edits, not proven ones, in both modes. The fallback matches
-  the old identifier's bytes inside the call span, so it can select the prefix of
-  a longer identifier (`add` inside `add_alias`) or a keyword argument with the
-  same name (`plus(add=1)` when renaming `add`). Read every site range in the diff.
-- Strict (default) refuses `scope_uncertain` when an old-name occurrence in an
-  affected file is not a selected site. The scan covers only the affected files:
+- Sites come from the exact AST identifier node of each resolved reference, plus
+  the definition name and resolved import names. There is no text-match fallback,
+  so `add` inside `add_alias` and the keyword argument in `plus(add=1)` are never
+  selected. Read every site range in the diff anyway.
+- Strict (default) refuses `scope_uncertain` when an old-name whole-word
+  occurrence in an affected file is not a selected site (such as `plus(add=1)`),
+  or when a relative re-export binding (`from .mod import name`) of the old name
+  sits in an affected file, even if its range is selected. Under `strict=false`,
+  unselected occurrences stay unchanged. The scan covers only the affected files:
   the definition file, the resolved users, and the files that import the name.
   Uses outside that set are not scanned. A wrong site that was selected is not in
   the scan, so strict mode does not catch it either.
 - `collision` can come from a module-level binding in a caller file, not only the
   definition file.
-- `revision` pins the definition file only. Every affected file must match its
-  indexed hash, or the preview refuses `stale_revision`. Reindexing an affected
-  file is accepted, so preview again after any such change.
+- `revision` pins the definition file only. Every file the preview reads must
+  match its indexed hash, or it refuses `stale_revision`. That covers the affected
+  files and the reverse importers of the definition file, even one that is not
+  affected. Reindexing that file is accepted, so preview again after any such
+  change.
 - `strict=false` applies the selected sites with warnings. Read `error.uncertainty`
   first.
 
@@ -148,6 +153,9 @@ uncertainty?}}` with `isError=true`. Re-read and retry. Do not guess.
 - `stale_revision` recovery depends on the operation:
   - Write tool, or `rename` definition file: the pinned `revision` no longer
     matches disk. `inspect` for the new revision, read the diff again, preview.
+  - `rename` other file (affected, or a reverse importer): its disk bytes differ
+    from the index. Reindex it if the change is yours, then preview again. Do not
+    apply from a preview made before the reindex.
   - Address read or structural edit: if the indexed hash differs from disk,
     run `reindex`, inspect the target again, and preview with the new revision.
   - `undo`: the file changed after the journaled edit. Re-inspecting cannot clear
@@ -157,12 +165,10 @@ uncertainty?}}` with `isError=true`. Re-read and retry. Do not guess.
   ranges at the top level. Fix `code` in those ranges and preview again. `rename`
   returns no ranges. Check that `new_name` is a valid, non-keyword identifier for
   the language, then preview again.
-- `has_callers` (`delete`): `error.callers` comes from the same name-based lookup
-  as `uses`. Every symbol with that last name in any file counts. A hit can be a
-  caller of a different same-named definition. For each hit, verify that its call
-  targets the definition you are deleting before you migrate it. Migrate only
-  callers inside the authorized scope, and surface the rest. Do not widen the
-  change silently.
+- `has_callers` (`delete`): `error.callers` lists the resolved callers of the exact
+  target identified by `path` and `name_path`. A same-named definition elsewhere is
+  not counted. Migrate only callers inside the authorized scope, and surface the
+  rest. Do not widen the change silently.
 - `collision` (`insert_adjacent`, `rename`): name exists at that scope. Choose
   another name.
 - `batch_conflict`: two `replace_body` ops, or two `delete` ops, target the same
@@ -173,6 +179,8 @@ uncertainty?}}` with `isError=true`. Re-read and retry. Do not guess.
 - `write_failed` (`rename`): an OS error while writing. The code tries to restore
   the files already written. If that also fails, the tree can be mixed. Check
   `status` and `diagnostics` before retrying.
+- `empty_batch` (`apply_batch`): `ops` is an empty list. Preview and apply both
+  refuse before any write. Send at least one op.
 - `unindexed_file`: `reindex {}` (or `activate_repo {path}`), then retry.
 - `no_active_repo`: `activate_repo` first.
 
@@ -195,8 +203,11 @@ error_code}`. It has no input `revision`, and no `diff` or `validation`.
 - Because consumed entries are gone, a later batch undo restores only the entries
   still present. Use the batch form for renames, and avoid path undo on part of a
   rename unless you mean it.
-- Batch undo is not atomic across files. The check runs before any write, but the
-  restores are sequential with no rollback. A failure mid-restore leaves a mix.
+- Batch undo checks every post-image before any write, then rechecks each file
+  just before restoring it. If a restore fails or a file changed mid-restore
+  (`stale_revision`, `write_failed`), the completed restores are rolled back to
+  their post-images. If that rollback fails (`rollback_failed`), the tree can be
+  mixed. The journal is kept on any failure.
 - Undo checks the post-image hash, then writes. A change between the check and the
   write is not caught.
 - The undo preview never writes source files, never reindexes and never consumes
@@ -210,8 +221,8 @@ error_code}`. It has no input `revision`, and no `diff` or `validation`.
   and batch edits, every site range for `rename`, and the `ok`/`revision` for `undo`.
 - Never apply from a preview older than the last change to any file it read, a
   reindex, an apply or an activation (see section 4).
-- Never send an empty `ops` list to `apply_batch`. It previews `ok` without parsing
-  and still journals and rewrites the file.
+- Never send an empty `ops` list to `apply_batch`. It is refused `empty_batch` and
+  writes nothing; send at least one op.
 - Never migrate a `has_callers` hit until you have verified it calls the target.
 - Never pass `strict=false` on `rename` without reading the uncertainty first.
 - Never bypass a refusal with raw Edit on the same symbol.
