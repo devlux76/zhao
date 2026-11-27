@@ -19,6 +19,7 @@ import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from zhao import container_check
 from zhao.graph import _rows
 from zhao.indexer import index_repo  # top-level binding (spy convention, pinned)
 from zhao.journal import Journal, atomic_write, open_repo_journal, record
@@ -37,6 +38,7 @@ from zhao.write import (
     _bytes_changed,
     _candidates,
     _indexed_file,
+    _read_pre_image,
     _sha,
     validate,
 )
@@ -76,6 +78,7 @@ class RenameApply:
     diff: str = ""
     bytes_changed: int = 0
     candidates: list[dict] = field(default_factory=list)
+    check: container_check.CheckResult | None = None
 
 
 def _preview_refusal(
@@ -91,11 +94,13 @@ def _preview_refusal(
     )
 
 
-def _apply_refusal(p: RenamePreview, code: str | None = None) -> RenameApply:
+def _apply_refusal(
+    p: RenamePreview, code: str | None = None, check: container_check.CheckResult | None = None
+) -> RenameApply:
     return RenameApply(
         applied=False, error_code=code or p.error_code, sites=p.sites,
         uncertainty=p.uncertainty, warnings=p.uncertainty, diff=p.diff,
-        bytes_changed=p.bytes_changed, candidates=p.candidates,
+        bytes_changed=p.bytes_changed, candidates=p.candidates, check=check,
     )
 
 
@@ -377,6 +382,8 @@ def apply_rename(
     new_name: str,
     revision: str | None = None,
     strict: bool = True,
+    *,
+    check: bool = False,
 ) -> RenameApply:
     """Preview, re-verify every file, then the all-or-nothing batch commit."""
     p = preview_rename(repo, path, name_path, new_name, revision, strict)
@@ -394,6 +401,14 @@ def apply_rename(
     if recomputed != p.new_sources:
         return _apply_refusal(p, "stale_revision")
 
+    checked = None
+    if check:
+        checked = container_check.check_repo(repo.root, p.new_sources, p.new_sources)
+        if not checked.ok:
+            return _apply_refusal(p, "check_failed", checked)
+        if any(_read_pre_image(repo.root / f) != pre for f, pre in original.items()):
+            return _apply_refusal(p, "stale_revision", checked)
+
     batch_id = uuid.uuid4().hex
     j: Journal = open_repo_journal(Path(repo.graph.db.database_path))
     pre_images: dict[str, bytes] = {}
@@ -402,7 +417,8 @@ def apply_rename(
         for f in sorted(original):
             pre = original[f]
             pre_images[f] = pre
-            record(j, batch_id, f, pre, _sha(pre), _sha(p.new_sources[f]))
+            record(j, batch_id, f, pre, _sha(pre), _sha(p.new_sources[f]),
+                   check_digests=checked.digests if checked else None)
             atomic_write(repo.root / f, p.new_sources[f])
             written.append(f)
     except OSError:
@@ -416,7 +432,7 @@ def apply_rename(
         index_repo(repo.root, repo.graph)
         return RenameApply(applied=False, error_code="write_failed", sites=p.sites,
                            uncertainty=p.uncertainty, diff=p.diff,
-                           bytes_changed=p.bytes_changed, candidates=p.candidates)
+                           bytes_changed=p.bytes_changed, candidates=p.candidates, check=checked)
 
     index_repo(repo.root, repo.graph)  # ONE reindex for the whole batch
     j.conn.close()
@@ -425,5 +441,5 @@ def apply_rename(
         new_revisions={f: _sha(b) for f, b in p.new_sources.items()},
         error_code=None, sites=p.sites, warnings=p.uncertainty,
         uncertainty=p.uncertainty, diff=p.diff, bytes_changed=p.bytes_changed,
-        candidates=p.candidates,
+        candidates=p.candidates, check=checked,
     )

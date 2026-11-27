@@ -44,6 +44,7 @@ from zhao.packs import (
     canonical_target,
     remember_source,
 )
+from zhao.packs.checks import GO_CHECK, CheckSpec
 from zhao.packs.go_resolve import (
     module_candidates as _go_module_candidates,
     package_name,
@@ -82,6 +83,9 @@ def _receiver_type(receiver: Node | None) -> str | None:
 class GoPack:
     language_id = "go"
     extensions = (".go",)
+
+    def check_spec(self) -> CheckSpec:
+        return GO_CHECK
 
     def definition_name_range(self, tree: Tree, byte: int) -> tuple[int, int] | None:
         # Preserve the existing rename range coverage for Go functions.

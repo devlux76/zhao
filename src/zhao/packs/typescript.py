@@ -31,6 +31,7 @@ from zhao.packs import (
     canonical_target,
     remember_source,
 )
+from zhao.packs.checks import TYPESCRIPT_CHECK, CheckSpec
 from zhao.packs.rename import (
     typescript_definition_name_range,
     typescript_module_string as _module_string,
@@ -69,6 +70,9 @@ class TypeScriptPack:
     language_id = "typescript"
     extensions = (".ts", ".tsx")
     rename_import_sites = staticmethod(typescript_rename_import_sites)
+
+    def check_spec(self) -> CheckSpec:
+        return TYPESCRIPT_CHECK
 
     def definition_name_range(self, tree: Tree, byte: int) -> tuple[int, int] | None:
         return typescript_definition_name_range(tree, byte, _LEX_DECLS)

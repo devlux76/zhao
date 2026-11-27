@@ -94,6 +94,20 @@ def test_tools_list_exact_set_and_descriptions(mcp_env):
             rb = next(t for t in res.tools if t.name == "replace_body")
             desc = rb.description.lower()
             assert "preview" in desc and "apply" in desc
+            check = next(t for t in res.tools if t.name == "check")
+            assert check.annotations.read_only_hint is True
+
+    run(body())
+
+
+def test_check_can_be_called_without_an_active_repo(mcp_env, tmp_path):
+    async def body():
+        async with connected(mcp_env.params) as (session, _):
+            result = await ok(session, "check", {
+                "repo_path": str(tmp_path), "files": ["../outside.py"],
+            })
+            assert result["ok"] is False and "invalid check path" in result["error"]
+            assert result["checks"] == []
 
     run(body())
 

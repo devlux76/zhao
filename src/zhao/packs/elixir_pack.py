@@ -9,6 +9,7 @@ from tree_sitter import Tree
 import tree_sitter_elixir
 from tree_sitter import Language, Parser
 from zhao.packs import Analysis, Extraction, remember_source
+from zhao.packs.checks import ELIXIR_CHECK, CheckSpec
 from zhao.packs.elixir import _walk
 from zhao.packs.elixir_resolve import (
     definition_name_range,
@@ -22,6 +23,9 @@ _ELIXIR_PARSER = Parser(Language(tree_sitter_elixir.language()))
 class ElixirPack:
     language_id = "elixir"
     extensions = (".ex", ".exs")
+
+    def check_spec(self) -> CheckSpec:
+        return ELIXIR_CHECK
 
     def definition_name_range(self, tree: Tree, byte: int) -> tuple[int, int] | None:
         return definition_name_range(tree.root_node, byte)

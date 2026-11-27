@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Callable, Iterable, Protocol
 
 from tree_sitter import Node, Tree
+from zhao.packs.checks import CheckSpec
 
 
 @dataclass(frozen=True)
@@ -88,6 +89,8 @@ def canonical_target(text: str) -> str:
 class LanguagePack(Protocol):
     language_id: str
     extensions: tuple[str, ...]
+
+    def check_spec(self) -> CheckSpec | None: ...
 
     def parse(self, source: bytes) -> Tree: ...
 
@@ -205,6 +208,12 @@ def supported_extensions() -> frozenset[str]:
     lets the indexer's walk filter files without constructing a Path per
     candidate (the suffix decision is identical to pack_for_path's)."""
     return frozenset(e for p in _REGISTRY.values() for e in p.extensions)
+
+
+def check_specs() -> Iterable[CheckSpec]:
+    for pack in _REGISTRY.values():
+        if (spec := pack.check_spec()) is not None:
+            yield spec
 
 
 from zhao.packs.elixir_pack import ElixirPack  # noqa: E402  (registry bootstrap)
