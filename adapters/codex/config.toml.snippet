@@ -1,3 +1,13 @@
 [mcp_servers.zhao]
 command = "zhao-mcp"
 startup_timeout_sec = 30
+
+# Read tools carry readOnlyHint and run under `codex exec` (approval never).
+# activate_repo and reindex write Zhao's own index (and may fetch the FTS
+# extension), so they claim no hints; grant them explicitly (Codex >= 0.122).
+# File-writing tools keep prompting.
+[mcp_servers.zhao.tools.activate_repo]
+approval_mode = "approve"
+
+[mcp_servers.zhao.tools.reindex]
+approval_mode = "approve"

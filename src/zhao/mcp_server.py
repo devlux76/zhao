@@ -119,9 +119,6 @@ def _disk_revision(repo: read.Repo, path: str) -> str | None:
 
 @server.tool(
     name="activate_repo",
-    annotations=ToolAnnotations(
-        read_only_hint=False, destructive_hint=False, idempotent_hint=True, open_world_hint=False
-    ),
     description=(
         "Activate a repository (one active repo per process): open its graph and "
         "index it (bulk cold / incremental warm). START HERE — the navigate -> "
@@ -393,9 +390,6 @@ def undo(
 
 @server.tool(
     name="reindex",
-    annotations=ToolAnnotations(
-        read_only_hint=False, destructive_hint=False, idempotent_hint=True, open_world_hint=False
-    ),
     description=(
         "Refresh the index incrementally after external file changes; clears "
         "stale and updates the graph (resolution preserved). Returns {files, "

@@ -59,6 +59,11 @@ recorded calls to `activate_repo`, `where`, and `uses`. Codex blocked all
 three before execution with `MCP tool call requires approval, but approval
 policy is never`.
 
+Fixed (bug:e6ac1f6): read tools now declare `readOnlyHint`, which Codex runs
+without approval, and `config.toml.snippet` grants `activate_repo` and
+`reindex` with per-tool `approval_mode = "approve"`. File-writing tools
+still prompt.
+
 Codex used source search to identify six callers of `_bytes_changed` and
 recommended `rename` with `strict=true`, a pinned definition revision, and
 diff review before apply. The checkout stayed clean.
