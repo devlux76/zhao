@@ -60,10 +60,15 @@ approximation — USES-driven rename covers both clause sets either way).
 Elixir. Each subsequent `defmodule Foo` redefines the module in Elixir.
 Zhao indexes each block and groups its function clauses and attribute
 assignments within that block. Repeated paths such as `Foo` and `Foo/a/1`
-have separate records and byte ranges. Structural edits on a duplicated path
-return `ambiguous_target` with both candidates, and references with duplicate
-eligible targets remain unresolved. This follows the duplicate-definition
-convention of the other packs.
+have separate records and byte ranges. DECISION (bug c749e95): module
+records are NOT merged into a span list — the raw duplicates stay and every
+structural gate refuses downstream: same-file edits on a duplicated path
+return `ambiguous_target` with both candidates, and references with
+duplicate eligible targets remain unresolved. Gates address one file, so a
+module duplicated ACROSS files is a separate record per file: reads show
+both, refs to the duplicated name still refuse to bind (zero-FP), and a
+structural op touches only the named file's record. This follows the
+duplicate-definition convention of the other packs.
 
 ### 2.1 Function body range
 
@@ -303,6 +308,12 @@ Validation symbols (where/uses/impact): `MiraiRedux.HotLoad.load/2`,
 - `tests/m3/test_elixir_reopen.py` covers repeated module definitions,
   block-local function and attribute ranges, ambiguous edits, and unresolved
   `__MODULE__` references when the module path is duplicated (bug 7730be8).
+- `tests/m3/test_elixir_reopen_gates.py` pins the rest of the §2 decision
+  (bug c749e95): delete / insert_adjacent / batch on a reopened module path
+  refuse `ambiguous_target` with all block candidates; an adjacent insert
+  may not create a new duplicate module record (`collision`); the cross-file
+  reopen shows both records, keeps qualified refs unresolved (zero-FP) and
+  edits only the named file.
 - `tests/m1/test_pack_elixir.py`: pack-level contract tests (symbol
   extraction, refs, import sites, tolerant bad syntax) mirroring
   test_pack_python.py, plus the §9 trap cases.
