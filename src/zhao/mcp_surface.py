@@ -185,7 +185,7 @@ def register_surface(
             "no mutation; ANY refusing op refuses the WHOLE batch with zero "
             "mutation. apply=true makes ONE journal entry, ONE atomic write and "
             "ONE reindex; returns {applied, new_revision, batch_id, diff, "
-            "bytes_changed, validation}. Refusals (batch_conflict, "
+            "bytes_changed, validation}. Refusals (empty_batch, batch_conflict, "
             "unknown_target, has_callers, ambiguous_match, stale_revision, "
             "syntax_rejected, unindexed_file) are actionable — re-read and retry."
         ),

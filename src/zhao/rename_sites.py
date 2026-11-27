@@ -11,6 +11,8 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
+from tree_sitter import Tree
+
 from zhao.packs import pack_for_path, parse_source
 
 
@@ -73,6 +75,51 @@ def definition_range(source: bytes, path: str, sym: dict, old_name: str) -> tupl
 
     rng = pack.definition_name_range(tree, target)
     return rng if rng is not None else (target, target + len(old_name.encode("utf-8")))
+
+
+def reference_name_range(tree: Tree, start: int, end: int, old: bytes) -> tuple[int, int] | None:
+    """Select the referenced identifier from the exact AST node of a USES edge."""
+    node = tree.root_node.named_descendant_for_byte_range(start, end)
+    if node is None or (node.start_byte, node.end_byte) != (start, end):
+        return None
+    if node.type == "unary_operator":  # Elixir @attribute or &function/arity
+        operator = node.child_by_field_name("operator")
+        operand = node.child_by_field_name("operand")
+        if operator is None or operand is None:
+            return None
+        if operator.type == "@" and operand.type == "identifier":
+            return (start, end) if node.text == old else None
+        if operator.type != "&" or operand.type != "binary_operator":
+            return None
+        operator = operand.child_by_field_name("operator")
+        if operator is None or operator.type != "/":
+            return None
+        node = operand.child_by_field_name("left")
+        if node is None:
+            return None
+    if node.type == "call":
+        node = node.child_by_field_name("function") or node.child_by_field_name("target")
+    elif node.type == "call_expression":
+        node = node.child_by_field_name("function")
+    elif node.type == "new_expression":
+        node = node.child_by_field_name("constructor")
+    if node is None:
+        return None
+    property_field = {
+        "attribute": "attribute",
+        "member_expression": "property",
+        "selector_expression": "field",
+        "dot": "right",
+    }.get(node.type)
+    if property_field is not None:
+        node = node.child_by_field_name(property_field)
+    if (
+        node is not None
+        and node.type in ("identifier", "field_identifier", "property_identifier")
+        and node.text == old
+    ):
+        return node.start_byte, node.end_byte
+    return None
 
 
 def import_bindings(file: str, source: bytes, symbols: list[dict]) -> list[ImportBinding]:

@@ -23,7 +23,7 @@ from zhao import container_check
 from zhao.graph import _rows
 from zhao.indexer import index_repo  # top-level binding (spy convention, pinned)
 from zhao.journal import Journal, atomic_write, open_repo_journal, record
-from zhao.packs import ExtractedRef
+from zhao.packs import ExtractedRef, pack_for_path, parse_source
 from zhao.read import Repo, indexed_outline, outline
 from zhao.rename_sites import (
     ImportBinding,
@@ -31,6 +31,7 @@ from zhao.rename_sites import (
     enclosing_symbol,
     import_bindings,
     module_bound_names,
+    reference_name_range,
     whole_word_ranges,
 )
 from zhao.resolve import resolve_ref
@@ -61,6 +62,7 @@ class RenamePreview:
     diff: str = ""
     bytes_changed: int = 0
     candidates: list[dict] = field(default_factory=list)
+    source_revisions: dict[str, str] = field(default_factory=dict, repr=False)
 
 
 @dataclass(frozen=True)
@@ -122,22 +124,6 @@ def _reverse_importers(g, start: str) -> set[str]:
                 seen.add(f)
                 frontier.append(f)
     return seen
-
-
-def _ref_identifier_range(
-    source: bytes, start: int, end: int, old: bytes
-) -> tuple[int, int] | None:
-    """Identifier bytes of a resolved call ref inside the call expression.
-
-    For a plain identifier call tree-sitter starts the call node at the
-    function identifier, so ``[start, start + len(old)]`` is the site. The
-    bounded search within the ref range handles wrapped/dotted call shapes
-    without ever escaping the ref's own span.
-    """
-    if source[start : start + len(old)] == old:
-        return start, start + len(old)
-    idx = source.find(old, start, end)
-    return (idx, idx + len(old)) if idx != -1 else None
 
 
 def _binding_resolves(repo: Repo, b: ImportBinding, target_id: int) -> bool:
@@ -291,6 +277,7 @@ def preview_rename(
         return _preview_refusal("stale_revision", candidates=candidates)
 
     sources = {path: src}
+    source_revisions = {path: indexed_revision}
     sym = matches[0]
     old = _rename_identifier(name_path)
     old_b = old.encode("utf-8")
@@ -311,14 +298,16 @@ def preview_rename(
             if disk is None or stored != _sha(disk):
                 return _preview_refusal("stale_revision", candidates=candidates)
             sources[f], outlines[f] = disk, fsyms
+            source_revisions[f] = stored
         for b in import_bindings(f, sources[f], outlines[f]):
             if b.source_name == old and _binding_resolves(repo, b, target_id):
                 imports.append(b)
 
     affected = {path} | use_files | {b.file for b in imports}
+    trees = {f: parse_source(pack_for_path(f), f, sources[f]) for f in use_files}
     use_sites: list[dict] = []
     for f, sb, eb, _tn, _enc in use_rows:
-        rng = _ref_identifier_range(sources[f], sb, eb, old_b)
+        rng = reference_name_range(trees[f], sb, eb, old_b)
         if rng is not None:
             use_sites.append({"file": f, "start_byte": rng[0], "end_byte": rng[1], "kind": "use"})
 
@@ -360,6 +349,7 @@ def preview_rename(
         new_sources=new_sources, diff=_diff_all(sources, new_sources),
         bytes_changed=sum(_bytes_changed(sources[f], b) for f, b in new_sources.items()),
         candidates=[],
+        source_revisions={f: source_revisions[f] for f in new_sources},
     )
 
 
@@ -378,16 +368,12 @@ def apply_rename(
     if not p.ok:
         return _apply_refusal(p)
 
-    # Hardened re-check (m3.md §3.6): recompute the promisED new bytes from
-    # the CURRENT disk. Any change in the preview→commit window (including an
-    # affected file edited by someone else) refuses with ZERO mutation.
-    original = {f: (repo.root / f).read_bytes() for f in p.new_sources}
-    recomputed = {
-        f: _splice_sites(original[f], [s for s in p.sites if s["file"] == f], new_name)
-        for f in original
-    }
-    if recomputed != p.new_sources:
-        return _apply_refusal(p, "stale_revision")
+    original: dict[str, bytes] = {}
+    for f, digest in p.source_revisions.items():
+        disk = _read_pre_image(repo.root / f)
+        if disk is None or _sha(disk) != digest:
+            return _apply_refusal(p, "stale_revision")
+        original[f] = disk
 
     checked = None
     if check:

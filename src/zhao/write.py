@@ -38,6 +38,7 @@ from zhao import container_check
 from zhao.graph import _rows
 from zhao.indexer import index_repo
 from zhao.journal import Journal, atomic_write, open_repo_journal, record
+from zhao.journal import _read_image as _read_pre_image
 from zhao.packs import pack_for_path, parse_source
 from zhao.read import Repo, indexed_outline
 
@@ -316,13 +317,6 @@ def _preview_stale(preview: SpliceResult, disk: bytes) -> bool:
     is left to its own upstream revision gate.
     """
     return preview.source_revision is not None and _sha(disk) != preview.source_revision
-
-
-def _read_pre_image(target: Path) -> bytes | None:
-    try:
-        return target.read_bytes()
-    except (FileNotFoundError, IsADirectoryError, NotADirectoryError):
-        return None
 
 
 def apply_replace_body(

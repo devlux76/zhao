@@ -175,9 +175,18 @@ def where(repo: Repo, name: str) -> list[dict]:
     return [_symbol_dict(r) for r in _matching_symbols(repo, name)]
 
 
-def uses(repo: Repo, name_path: str) -> list[dict]:
-    """Resolved refs targeting the symbol: {file, in_symbol, start_byte, end_byte}."""
-    ids = [r[0] for r in _matching_symbols(repo, name_path)]
+def uses(repo: Repo, name_path: str, *, file: str | None = None) -> list[dict]:
+    """Resolved refs. With a file, require a unique exact name_path in it."""
+    if file is None:
+        ids = [r[0] for r in _matching_symbols(repo, name_path)]
+    else:
+        ids = [r[0] for r in _rows(
+            repo.graph,
+            "MATCH (s:Symbol {file: $f, name_path: $n}) RETURN s.id",
+            {"f": file, "n": name_path},
+        )]
+        if len(ids) != 1:
+            return []
     if not ids:
         return []
     rows = _rows(

@@ -13,7 +13,7 @@ is only reindexed once, after the whole batch lands). Single-op previews
 feed the cores the on-disk bytes + the stored outline.
 
 New error codes: collision, has_callers (callers attached), ambiguous_match
-(occurrence offsets attached), batch_conflict. This module is re-exported
+(occurrence offsets attached), batch_conflict, empty_batch. This module is re-exported
 through zhao.write (the public import surface).
 
 m3.md §3.6: every preview binds the source bytes it read (source_revision),
@@ -37,7 +37,6 @@ from zhao.read import Repo, indexed_outline, uses
 from zhao.write import (
     ApplyResult,
     SpliceResult,
-    Validation,
     _apply_failure,
     _bytes_changed,
     _candidates,
@@ -227,7 +226,7 @@ def _delete_on(
     sym, refusal = _structural_gate(path, source, symbols, name_path, revision, indexed_revision)
     if refusal is not None:
         return refusal
-    callers = uses(repo, name_path)
+    callers = uses(repo, name_path, file=path)
     if callers:
         return _refusal(source, "has_callers", callers=callers)
 
@@ -415,6 +414,8 @@ def preview_batch(
     the pre-batch bytes (zero mutation). Success carries the cumulative
     diff/byte count from the ORIGINAL bytes to the final intermediate.
     """
+    if not ops:
+        return _refusal(b"", "empty_batch")
     indexed_revision, symbols = indexed_outline(repo, path)
     if indexed_revision is None:
         return _refusal(b"", "unindexed_file")
@@ -437,7 +438,6 @@ def preview_batch(
         return conflict
 
     source = original
-    last: SpliceResult | None = None
     for op in ops:
         result = _run_op(repo, path, source, symbols, op)
         if not result.ok:
@@ -454,16 +454,10 @@ def preview_batch(
             )
         source = result.new_source
         symbols = _live_symbols(path, source)  # re-resolve at shifted ranges
-        last = result
-    if last is None:  # empty batch: identity, nothing to validate
-        return SpliceResult(
-            True, original, Validation(True, []), None, [], "", 0,
-            source_revision=source_revision,
-        )
     return SpliceResult(
         ok=True,
         new_source=source,
-        validation=last.validation,
+        validation=result.validation,
         error_code=None,
         candidates=[],
         diff=_unified_diff(path, original, source),

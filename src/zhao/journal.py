@@ -191,6 +191,13 @@ def _sha(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
+def _read_image(target: Path) -> bytes | None:
+    try:
+        return target.read_bytes()
+    except (FileNotFoundError, IsADirectoryError, NotADirectoryError):
+        return None
+
+
 def atomic_write(path: Path, data: bytes) -> None:
     """Replace ``path`` with ``data`` via tmp file + fsync + os.replace.
 
@@ -261,29 +268,48 @@ def undo_last(j: Journal, repo, path: str) -> UndoResult:
 def undo_batch(j: Journal, repo, batch_id: str) -> UndoResult:
     """Restore every file of a rename batch, all-or-nothing (m3.md §3.3).
 
-    ALL entries must still be at their recorded post_revision — the gate runs
-    before ANY write, so a single external edit refuses the whole undo with
-    ``stale_revision`` and zero restoration. On success entries are restored
-    in reverse-id order, reindexed ONCE, and popped. ``revision`` is None for
-    a multi-file undo (there is no single revision to report).
+    Check every post-image before writing and again immediately before each
+    restore. On failure, roll back completed restores and keep the journal.
+    On success, reindex once and remove the entries.
     """
     rows = j.conn.execute(
-        "SELECT id, path, pre_image, pre_revision, post_revision "
+        "SELECT id, path, pre_image, post_revision "
         "FROM undo_entries WHERE batch_id = ? ORDER BY id",
         (batch_id,),
     ).fetchall()
     if not rows:
         return UndoResult(ok=False, revision=None, error_code="unknown_target")
 
-    for _id, path, _pre, _pre_rev, post_rev in rows:
-        target = repo.root / path
-        if not target.is_file() or _sha(target.read_bytes()) != post_rev:
-            return UndoResult(ok=False, revision=None, error_code="stale_revision")
+    restores: list[tuple[Path, bytes, bytes]] = []
+    written: list[tuple[Path, bytes, bytes]] = []
+    error_code = None
+    try:
+        for _id, path, pre_image, post_rev in rows:
+            target = repo.root / path
+            post_image = _read_image(target)
+            if post_image is None or _sha(post_image) != post_rev:
+                return UndoResult(ok=False, error_code="stale_revision")
+            if isinstance(pre_image, str):
+                pre_image = pre_image.encode("utf-8")
+            restores.append((target, pre_image, post_image))
 
-    for _id, path, pre_image, _pre_rev, _post_rev in reversed(rows):
-        if isinstance(pre_image, str):
-            pre_image = pre_image.encode("utf-8")
-        atomic_write(repo.root / path, pre_image)
+        for target, pre_image, post_image in reversed(restores):
+            if _read_image(target) != post_image:
+                error_code = "stale_revision"
+                break
+            atomic_write(target, pre_image)
+            written.append((target, pre_image, post_image))
+    except OSError:
+        error_code = "write_failed"
+
+    if error_code is not None:
+        for target, restored, post_image in reversed(written):
+            try:
+                if _read_image(target) == restored:
+                    atomic_write(target, post_image)
+            except OSError:
+                error_code = "rollback_failed"
+        return UndoResult(ok=False, error_code=error_code)
 
     # Local import: write.py imports this module for journal writes; the cycle
     # is only closed at call time. ONE reindex for the whole restored batch.
