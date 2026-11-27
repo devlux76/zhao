@@ -74,8 +74,8 @@ def _dotfree(np: str) -> str:
 
 def _walk(tree: Tree) -> _Result:
     """The single structural walk shared by extract() and analyze()."""
-    funcs: dict[tuple[str, str, int], _Sym] = {}
-    attrs: dict[tuple[str, str], _Sym] = {}
+    funcs: dict[tuple[int, str, int], _Sym] = {}
+    attrs: dict[tuple[int, str], _Sym] = {}
     modules: list[_Sym] = []
     refs: list[ExtractedRef] = []
     imports: list[ExtractedImport] = []
@@ -88,6 +88,7 @@ def _walk(tree: Tree) -> _Result:
     module_other: Counter = Counter()
 
     module_np: str | None = None
+    module_start = 0  # each concrete defmodule owns its clause and attribute groups
     aliases: dict[str, str] = {}
     ambiguous: set[str] = set()
     stack: list[str] = []
@@ -201,7 +202,7 @@ def _walk(tree: Tree) -> _Result:
     # --- definitions ---------------------------------------------------------
 
     def visit_module(node: Node) -> None:
-        nonlocal module_np, aliases, ambiguous, scope_names
+        nonlocal module_np, module_start, aliases, ambiguous, scope_names
         name = module_name_of(node)
         if name is None:
             for ch in node.children:
@@ -220,8 +221,9 @@ def _walk(tree: Tree) -> _Result:
         else:
             module_other[first_seg] += 1
         stack.append(full)
-        old_np, old_map, old_amb, old_names = module_np, aliases, ambiguous, scope_names
-        module_np = full
+        old_np, old_start = module_np, module_start
+        old_map, old_amb, old_names = aliases, ambiguous, scope_names
+        module_np, module_start = full, node.start_byte
         aliases, ambiguous, scope_names = dict(old_map), set(old_amb), set(old_names)
         if db is not None:
             for ch in db.children:
@@ -230,7 +232,8 @@ def _walk(tree: Tree) -> _Result:
         class_scopes.append(ClassScope(scope_start, scope_end, full,
                                        frozenset(scope_names)))
         function_scopes.append(FunctionScope(scope_start, scope_end, frozenset()))
-        module_np, aliases, ambiguous, scope_names = old_np, old_map, old_amb, old_names
+        module_np, module_start = old_np, old_start
+        aliases, ambiguous, scope_names = old_map, old_amb, old_names
         stack.pop()
 
     def visit_def(node: Node, kw: str) -> None:
@@ -241,7 +244,7 @@ def _walk(tree: Tree) -> _Result:
             return
         name = text(name_node)
         np = f"{module_np}/{name}/{arity}"
-        key = (module_np, name, arity)
+        key = (module_start, name, arity)
         dbs, dbe = clause_body_range(node)
         rec = funcs.get(key)
         if rec is None:
@@ -348,7 +351,7 @@ def _walk(tree: Tree) -> _Result:
         if name in _METADATA_ATTRS:
             return  # doc/spec/type metadata: no symbol, no refs from the value
         if module_np is not None:
-            key = (module_np, name)
+            key = (module_start, name)
             body = (args.start_byte, args.end_byte) if args is not None else (
                 node.start_byte, node.end_byte
             )

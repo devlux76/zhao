@@ -85,14 +85,7 @@ _SCHEMA = (
 
 
 def init_schema(g: Graph) -> None:
-    """Create schema v1 + the Symbol.name_path FTS index; idempotent.
-
-    Also migrates pre-M1.4 stores: File gains ``size INT64`` (m1.4 §2.3).
-    CREATE TABLE IF NOT EXISTS does not add columns to an existing table, so
-    an ALTER TABLE ADD is attempted and the "already has property" error is
-    swallowed (probed on ladybug 0.22.3). Existing rows read size=None, which
-    the indexer treats as unknown (hash path) — never a false skip.
-    """
+    """Create schema v1 and the Symbol.name_path FTS index. Migrate old stores."""
     for stmt in _SCHEMA:
         g.conn.execute(stmt)
     try:
@@ -100,8 +93,15 @@ def init_schema(g: Graph) -> None:
     except Exception as exc:
         if "already has property" not in str(exc):
             raise
-    # FTS extension: LOAD first (no network when already installed); INSTALL
-    # only as a fallback. Required per database open (probed on 0.22.3).
+    # Invalidate pre-7730be8 Elixir ranges that escaped their defining block.
+    g.conn.execute(
+        "MATCH (f:File)-[:DEFINES]->(m:Symbol), (f)-[:DEFINES]->(s:Symbol) "
+        "WHERE f.lang = 'elixir' AND f.sha256 <> '' AND m.kind = 'module' "
+        "AND s.name_path STARTS WITH (m.name_path + '/') AND m.start_byte < s.start_byte "
+        "AND s.start_byte < m.end_byte AND m.end_byte < s.end_byte SET f.sha256 = ''"
+    )
+    g._file_cache = None
+    # Load FTS per database open. Install only when it is missing.
     try:
         g.conn.execute("LOAD EXTENSION FTS")
     except Exception:

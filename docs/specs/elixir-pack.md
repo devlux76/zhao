@@ -21,8 +21,8 @@ Symbols (per file, `name_path` conventions in §2):
   and multiple top-level modules per file (1:N file→module). Erlang-atom
   module names (`defmodule :m`) use the atom text as the name.
 - **Functions** — `def` / `defp` / `defmacro` / `defmacrop` with arity:
-  multi-clause definitions merge into ONE symbol (first clause start → last
-  clause end; Elixir interleaved clauses are legal and merge the same way).
+  clauses of the same name and arity within a `defmodule` block merge into one
+  symbol (first clause start → last clause end, including interleaved clauses).
   Clause heads with `when` guards, multi-line guard continuation
   (`defp f(x)\n when is_integer(x) do`) and one-liner `do:` bodies are one
   clause each — never split by the extractor.
@@ -56,11 +56,14 @@ keeps `f/1` and `f/2` distinct symbols.
 `def` and `defmacro` clauses of the same name/arity merge to one symbol
 (Elixir separates macro/function namespaces; the merge is a documented
 approximation — USES-driven rename covers both clause sets either way).
-`defp` + `def` of the same name/arity is a compile error in Elixir; merging
-is harmless. A module REOPENED in the same file accumulates clauses in
-Elixir; the walk merges them by module+name+arity into the SAME symbol
-(span = first clause start → last clause end), so a reopen is not an
-ambiguity.
+`defp` + `def` of the same name/arity within a block is a compile error in
+Elixir. Each subsequent `defmodule Foo` redefines the module in Elixir.
+Zhao indexes each block and groups its function clauses and attribute
+assignments within that block. Repeated paths such as `Foo` and `Foo/a/1`
+have separate records and byte ranges. Structural edits on a duplicated path
+return `ambiguous_target` with both candidates, and references with duplicate
+eligible targets remain unresolved. This follows the duplicate-definition
+convention of the other packs.
 
 ### 2.1 Function body range
 
@@ -297,9 +300,9 @@ Validation symbols (where/uses/impact): `MiraiRedux.HotLoad.load/2`,
   attribute_call), unsupported_import (external module, no present
   candidate) — asserting zero-FP, resolved⇔USES, and bulk==incremental (the
   bulk case runs on import_binding and ambiguous_refusal).
-- A module reopened in-file is NOT an ambiguity: the reopened clauses merge
-  into the same function symbol (§2), so only a short name bound to two
-  DIFFERENT modules refuses (§4).
+- `tests/m3/test_elixir_reopen.py` covers repeated module definitions,
+  block-local function and attribute ranges, ambiguous edits, and unresolved
+  `__MODULE__` references when the module path is duplicated (bug 7730be8).
 - `tests/m1/test_pack_elixir.py`: pack-level contract tests (symbol
   extraction, refs, import sites, tolerant bad syntax) mirroring
   test_pack_python.py, plus the §9 trap cases.
