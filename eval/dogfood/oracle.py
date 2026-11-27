@@ -299,12 +299,14 @@ def delete_definition(source: bytes, name_path: str) -> bytes:
     stop = nl + 1 if nl != -1 else len(source)
     line_start = source.rfind(b"\n", 0, start) + 1
     n = len(eol)
+    # Whole lines only (bug c61c8fc): line start, not the token column.
+    start = line_start
     if (
         line_start >= 2 * n
         and source[line_start - n : line_start] == eol
         and source[line_start - 2 * n : line_start - n] == eol
     ):
-        start -= n
+        start = line_start - n
     return source[:start] + source[stop:]
 
 
