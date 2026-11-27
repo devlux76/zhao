@@ -81,6 +81,36 @@ SOLO_FOO_SOURCES = {"foo.ex": SOLO_FOO_EX}
 SOLO_MODPSEUDO_EX = b"defmodule Foo do\n  def ident(y), do: __MODULE__\nend\n"
 SOLO_MODPSEUDO_SOURCES = {"foo.ex": SOLO_MODPSEUDO_EX}
 
+# --- remote capture inside an anon-call receiver (bug 1549fc6, issue #15) ----
+# Mirrors the Mirai repro: grouped alias, zero-arity def, and the capture
+# passed through `(cfg[:redispatch] || (&Incident.redispatch_open/0)).()`.
+# While the walk dropped refs under an anonymous-call receiver (bug 557e08d),
+# the capture was invisible: strict preview returned ONLY the definition site
+# with empty uncertainty — follow_through.ex never entered the affected set,
+# so the uncertainty scan could not report it either. Compiling the
+# definition-only preview leaves the capture raising UndefinedFunctionError.
+
+REDISPATCH_INCIDENT_EX = (
+    b"defmodule MiraiRedux.Incident do\n"
+    b"  def redispatch_open do\n"
+    b"    :ok\n"
+    b"  end\n"
+    b"end\n"
+)
+REDISPATCH_SWEEP_EX = (
+    b"defmodule MiraiRedux.FollowThrough do\n"
+    b"  alias MiraiRedux.{Hippocampus, Incident, Store}\n"
+    b"\n"
+    b"  def sweep(cfg) do\n"
+    b"    (cfg[:redispatch] || (&Incident.redispatch_open/0)).()\n"
+    b"  end\n"
+    b"end\n"
+)
+REDISPATCH_SOURCES = {
+    "lib/mirai_redux/incident.ex": REDISPATCH_INCIDENT_EX,
+    "lib/mirai_redux/follow_through.ex": REDISPATCH_SWEEP_EX,
+}
+
 # attribute rename: definition + attribute-read ref
 ATTR_EX = (
     b"defmodule Attr do\n"
@@ -273,3 +303,72 @@ def test_single_file_module_at_byte_zero_with_module_pseudo(build_indexed_repo):
     # (post-apply re-resolution of the __MODULE__ hop is broken for ANY
     # module rename, byte-offset-independent, pre-existing on main — pinned
     # under #13, not this fix.)
+
+
+def test_remote_capture_in_anon_call_receiver_renames(build_indexed_repo):
+    """Regression (bug 1549fc6, issue #15): strict rename covers the remote
+    capture &Incident.redispatch_open/0 nested in an anon-call receiver."""
+    repo = build_indexed_repo(REDISPATCH_SOURCES)
+    pre = _disk(repo, REDISPATCH_SOURCES)
+    # corpus ground truth: the capture resolves as a caller pre-rename
+    assert {(h["file"], h["in_symbol"]) for h in
+            uses(repo, "MiraiRedux.Incident/redispatch_open/0")} == {
+        ("lib/mirai_redux/incident.ex",
+         "MiraiRedux.Incident/redispatch_open/0"),      # clause head
+        ("lib/mirai_redux/follow_through.ex",
+         "MiraiRedux.FollowThrough/sweep/1"),           # remote capture
+    }
+
+    p = preview_rename(repo, path="lib/mirai_redux/incident.ex",
+                       name_path="MiraiRedux.Incident/redispatch_open/0",
+                       new_name="redispatch_pending")
+
+    assert isinstance(p, RenamePreview)
+    assert p.ok is True, p.error_code
+    assert p.error_code is None
+    assert_sites_shape(p.sites, pre, "redispatch_open")
+    # 0 missed / 0 extra: definition name + the capture identifier, and the
+    # cfg[:redispatch] keyword is NOT a site (boundary rule holds)
+    assert _tuples(p.sites) == _tuples(_ww_sites(pre, "redispatch_open"))
+    assert sum(1 for s in p.sites if s["kind"] == "definition") == 1
+    assert any(s["file"] == "lib/mirai_redux/follow_through.ex"
+               and s["kind"] == "use" for s in p.sites)
+    assert p.uncertainty == []
+    assert p.new_sources == expected_sources(
+        pre, p.sites, "redispatch_open", "redispatch_pending")
+    assert b"&Incident.redispatch_pending/0" in \
+        p.new_sources["lib/mirai_redux/follow_through.ex"]
+    assert _disk(repo, REDISPATCH_SOURCES) == pre  # preview: zero mutation
+
+
+def test_remote_capture_apply_reindexes_capture_under_new_name(build_indexed_repo):
+    """Apply side of bug 1549fc6: both files rewritten, one reindex, and the
+    capture re-resolves under the new name_path (old name_path is gone)."""
+    repo = build_indexed_repo(REDISPATCH_SOURCES)
+    pre = _disk(repo, REDISPATCH_SOURCES)
+    p = preview_rename(repo, path="lib/mirai_redux/incident.ex",
+                       name_path="MiraiRedux.Incident/redispatch_open/0",
+                       new_name="redispatch_pending")
+    assert p.ok is True
+
+    res = apply_rename(repo, path="lib/mirai_redux/incident.ex",
+                       name_path="MiraiRedux.Incident/redispatch_open/0",
+                       new_name="redispatch_pending")
+
+    assert isinstance(res, RenameApply)
+    assert res.applied is True, res.error_code
+    after = _disk(repo, REDISPATCH_SOURCES)
+    assert b"def redispatch_pending do" in after["lib/mirai_redux/incident.ex"]
+    assert b"(&Incident.redispatch_pending/0)" in after["lib/mirai_redux/follow_through.ex"]
+    assert b"redispatch_open" not in after["lib/mirai_redux/incident.ex"]
+    assert b"redispatch_open" not in after["lib/mirai_redux/follow_through.ex"]
+    assert after == expected_sources(pre, p.sites, "redispatch_open",
+                                     "redispatch_pending")
+    assert {(h["file"], h["in_symbol"]) for h in
+            uses(repo, "MiraiRedux.Incident/redispatch_pending/0")} == {
+        ("lib/mirai_redux/incident.ex",
+         "MiraiRedux.Incident/redispatch_pending/0"),
+        ("lib/mirai_redux/follow_through.ex",
+         "MiraiRedux.FollowThrough/sweep/1"),
+    }
+    assert uses(repo, "MiraiRedux.Incident/redispatch_open/0") == []

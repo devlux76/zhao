@@ -83,6 +83,20 @@ class ElixirPack:
         # Rename sites for qualified calls come from resolved graph edges.
         return ()
 
+    def sibling_scope(self, name_path: str) -> str:
+        """Bug 0386dbb: function name_paths are ``Mod/fun/arity`` (the module
+        is ONE dotted segment), so a sibling shares the MODULE scope: drop the
+        arity AND the function segment. Attributes (``Mod/@name``) and plain
+        module name_paths keep the generic drop-one rule. ``name/arity`` (a
+        module-less def, invalid Elixir or a bare snippet) scopes to the file
+        root."""
+        parent, _, tail = name_path.rpartition("/")
+        if not parent:
+            return ""
+        if tail.isdigit():
+            return parent.rpartition("/")[0]
+        return parent
+
     def parse(self, source: bytes) -> Tree:
         remember_source(source)
         return _ELIXIR_PARSER.parse(source)

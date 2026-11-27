@@ -147,15 +147,11 @@ def _walk(tree: Tree) -> _Result:
                 elif kw in _DIRECTIVES:
                     visit_directive(node, kw)
                 else:
-                    # bare call: target is the module-qualified name_path with
-                    # module dots encoded as ``__`` — the frozen core refuses
-                    # ANY dotted target (resolve.py "." pre-check), and the
-                    # encoding is the identity for single-segment modules.
-                    # Rule 1 cannot match it (an arity-suffixed np's last
-                    # /-segment is the arity, and cand_scope only prefixes
-                    # refs inside the same function), so every bare-family
-                    # ref resolves through its per-call local: virtual site
-                    # (rule 2, module -> own conventional file).
+                    # bare call: dot-free module-qualified np (the core
+                    # refuses dotted targets — resolve.py "." pre-check;
+                    # identity for single-segment modules). Rule 1 cannot
+                    # match an arity-suffixed np, so bare-family refs resolve
+                    # through the per-call local: site (rule 2, own file).
                     arity = call_arity(node) + (1 if piped else 0)
                     np_ = f"{module_np}/{kw}/{arity}" if module_np else f"{kw}/{arity}"
                     refs.append(
@@ -254,12 +250,14 @@ def _walk(tree: Tree) -> _Result:
 
     def visit_def(node: Node, kw: str) -> None:
         name_node, head, arity = head_of(node)
-        if name_node is None or module_np is None:
+        if name_node is None:
             for ch in node.children:
                 visit(ch)
             return
         name = text(name_node)
-        np = f"{module_np}/{name}/{arity}"
+        # Module-less defs (bare insert_adjacent snippets, invalid top-level)
+        # emit ``name/arity`` — the module-less shape above (bug 0386dbb).
+        np = f"{module_np}/{name}/{arity}" if module_np else f"{name}/{arity}"
         key = (module_start, name, arity)
         dbs, dbe, dbstatus = clause_body_range(node)
         rec = funcs.get(key)
@@ -269,7 +267,8 @@ def _walk(tree: Tree) -> _Result:
             module_defs[name] += 1
             if kw in ("defp", "defmacrop"):
                 private.add(np)
-            funcs_table.setdefault(f"{module_np}/{name}", {})[arity] = set(
+            base = f"{module_np}/{name}" if module_np else name
+            funcs_table.setdefault(base, {})[arity] = set(
                 default_positions(head)
             )
         else:
