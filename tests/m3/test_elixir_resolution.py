@@ -29,11 +29,16 @@ RESOLVED = {
     ("app.ex", "__MODULE__", "app.ex", "App"),
 }
 UNRESOLVED = {
-    ("app.ex", ":gen_statem__call/1"),    # erlang atom module: never mapped
-    ("app.ex", "GenServer__start_link/1"),  # external, no present candidate
     ("app.ex", "App/double/1"),                # bare call to an unimported function
     ("app.ex", "stat"),                    # dynamic dispatch: attribute_call
-    ("helper.ex", "Helper/is_integer/1"),  # Kernel guard call: no such function
+}
+# bug 5f38e6d: stdlib/dep remote calls are marked external_call, and the
+# Kernel guard call ``is_integer(v)`` in helper.ex is no longer emitted at
+# all (auto-imported name the module does not define) — it used to sit in
+# UNRESOLVED as permanent noise.
+EXTERNAL = {
+    ("app.ex", ":gen_statem__call/1"),      # erlang atom module
+    ("app.ex", "GenServer__start_link/1"),  # stdlib, no present candidate
 }
 
 
@@ -53,10 +58,21 @@ def test_corpus_refusals_are_exact(build_indexed):
     unresolved = {
         (r[0], r[1])
         for r in _rows(
-            ns.g, "MATCH (r:Ref) WHERE r.resolved = false RETURN r.file, r.target_name"
+            ns.g,
+            "MATCH (r:Ref) WHERE r.resolved = false AND r.kind <> 'external_call' "
+            "RETURN r.file, r.target_name",
         )
     }
     assert unresolved == UNRESOLVED  # zero-FP: refusals are exactly these
+    external = {
+        (r[0], r[1])
+        for r in _rows(
+            ns.g,
+            "MATCH (r:Ref) WHERE r.kind = 'external_call' "
+            "RETURN r.file, r.target_name",
+        )
+    }
+    assert external == EXTERNAL  # bug 5f38e6d: marked external, not unresolved
 
 
 def test_imports_edges(build_indexed):

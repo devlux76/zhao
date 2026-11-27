@@ -126,6 +126,29 @@ refuses dotted targets):
    extracted (bug 557e08d); `X.f(a).g(b)` is dispatch and stays
    `attribute_call`. Bare 0-arity no-paren calls are plain identifiers in the
    grammar: not refs (documented recall gap).
+6. **Auto-import suppression (bug 5f38e6d, issue #22)** — a bare call or bare
+   capture of a name Elixir auto-imports into every module (`Kernel` +
+   `Kernel.SpecialForms` + the def-macros: `if`, `unless`, `case`, `cond`,
+   `with`, `try`, `receive`, `quote`, `super`, `to_string`, `is_nil`,
+   `is_binary`, `is_integer`, `elem`, `inspect`, `self`, `raise`, `struct`,
+   `defstruct`, …) is NOT emitted as a call ref — it can only dispatch to the
+   runtime, never to a repo symbol. Guard (zero-FP): if the enclosing module
+   DEFINES that plain name (local defs shadow auto-imports) the ref stays and
+   resolves exactly as before. The decision runs after the whole walk, so a
+   def below the call still counts.
+7. **External remote calls (bug 5f38e6d, issue #22)** — a qualified call or
+   remote capture whose RESOLVED module is a known Elixir stdlib / common-dep
+   top-level module (`Enum`, `String`, `DateTime`, `GenServer`, `Logger`,
+   `Jason`, …) or an Erlang atom (`:gen_statem`) is emitted with kind
+   `external_call`. The import site stays, so a repo that genuinely defines
+   that module still resolves — resolved wins over the external label. An
+   unresolved `external_call` is EXTERNAL, not a broken call: `status` counts
+   it in `external` (excluded from `unresolved`), `diagnostics` returns it in
+   a separate `external` list, and the index report's `unresolved` skips it.
+   Diagnostics print stored ref targets in name_path format
+   (`Ledger__FollowThrough/sheelf/1` → `Ledger.FollowThrough/sheelf/1`) via
+   the pack's `display_target_name`; storage stays dot-free (the frozen core
+   refuses dotted targets).
 
 Import SITES (real, for IMPORTS edges — `names` stay empty so they are
 inert for resolution): `alias <target>` (+ grouped expansion, one site per
@@ -294,7 +317,7 @@ mirrors these shapes hermetically; validation indexes the corpus itself.
 | dynamic dispatch | mirai_redux/identity.ex:73-84 | `reader.stat` stays attribute_call, unresolved |
 | heredoc traps | mirai_redux/store.ex:30-32 | no refs from doc prose |
 | module atoms as values | mirai_redux/hot_load.ex:39 | `@stable_core [MiraiRedux.HotLoad, …]` emits no call refs |
-| Erlang + Kernel | mirai_redux/life.ex:62, executive/context.ex:49-54 | `:gen_statem.start_link`, `Kernel.++` unresolved, no crash |
+| Erlang + Kernel | mirai_redux/life.ex:62, executive/context.ex:49-54 | `:gen_statem.start_link`, `Kernel.++` marked `external_call`, no crash (§3.7) |
 
 Validation symbols (where/uses/impact): `MiraiRedux.HotLoad.load/2`,
 `MiraiRedux.Relay.Unsent.note/2`, `MiraiRedux.Executive.Turn`,
@@ -311,6 +334,12 @@ Validation symbols (where/uses/impact): `MiraiRedux.HotLoad.load/2`,
   attribute_call), unsupported_import (external module, no present
   candidate) — asserting zero-FP, resolved⇔USES, and bulk==incremental (the
   bulk case runs on import_binding and ambiguous_refusal).
+- `tests/m3/test_elixir_diagnostics_noise.py` (bug 5f38e6d, issue #22) pins the
+  noise budget: auto-import bare calls are not emitted, stdlib/dep remote
+  calls are `external_call` and excluded from the unresolved counts
+  (status/diagnostics/index report), diagnostics print name_path target
+  names, a locally-shadowed Kernel name still resolves, and a misspelled
+  plain-local call stays unresolved.
 - `tests/m3/test_elixir_reopen.py` covers repeated module definitions,
   block-local function and attribute ranges, ambiguous edits, and unresolved
   `__MODULE__` references when the module path is duplicated (bug 7730be8).

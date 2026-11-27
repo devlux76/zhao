@@ -118,7 +118,7 @@ Never guess a tool name: the 18 names below come from the server itself.
 
 After an apply:
 
-- `diagnostics {path}`: `parse_errors` from a live reparse, and unresolved refs.
+- `diagnostics {path}`: `parse_errors` from a live reparse, unresolved refs, and external refs (stdlib/dep calls, never broken-call noise).
 - `check {repo_path, files}`: run checks in local Docker images. If `files` is
   omitted, check tracked files supported by the language packs.
 - `uses {name_path}`: confirm a new call resolved. Reindex reruns resolution, but
