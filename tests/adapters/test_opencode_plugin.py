@@ -214,4 +214,3 @@ def test_documented_rename_strict_default_matches_the_tool():
     for doc in (SKILL, GUIDANCE, CLAUDE_SKILL):
         text = doc.read_text(encoding="utf-8")
         assert "Strict (default)" in text, f"{doc.name} does not state the strict default"
-

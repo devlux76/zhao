@@ -43,10 +43,11 @@ class _FailingConn:
     def __init__(self, inner):
         self._inner = inner
         self.needle = None
+        self.exc = _Injected  # KeyboardInterrupt probes the BaseException path
 
     def execute(self, query, params=None):
         if self.needle is not None and self.needle in query:
-            raise _Injected("injected failure")
+            raise self.exc("injected failure")
         return self._inner.execute(query, params)
 
     def __getattr__(self, name):
@@ -187,8 +188,10 @@ def test_ts_and_tsx_identical_bytes_keep_warm_import_edge(build_indexed):
     assert _resolve.resolve_ref(g, "main.ts", ref_g) is not None
 
 
-def test_failed_begin_replace_keeps_warm_maps_consistent(failing):
+@pytest.mark.parametrize("exc", [_Injected, KeyboardInterrupt])
+def test_failed_begin_replace_keeps_warm_maps_consistent(failing, exc):
     built, proxy = failing
+    proxy.exc = exc
     g = built.g
     ref_f = _f_ref(MAIN)
     assert _resolve.resolve_ref(g, "main.py", ref_f) is not None
@@ -196,7 +199,7 @@ def test_failed_begin_replace_keeps_warm_maps_consistent(failing):
     dep = (built.repo / "dep.py").read_bytes()
     symbols, refs, imports = extract_cached(get_pack("python"), "dep.py", dep)
     proxy.needle = "BEGIN TRANSACTION"
-    with pytest.raises(_Injected):
+    with pytest.raises(exc):
         replace_file(
             g, "dep.py", "python", hashlib.sha256(dep).hexdigest(), 0,
             symbols, refs, imports, lambda f, r: None,
@@ -207,14 +210,16 @@ def test_failed_begin_replace_keeps_warm_maps_consistent(failing):
     assert _resolve.resolve_ref(g, "main.py", ref_f) is not None
 
 
-def test_failed_begin_remove_keeps_warm_maps_consistent(failing):
+@pytest.mark.parametrize("exc", [_Injected, KeyboardInterrupt])
+def test_failed_begin_remove_keeps_warm_maps_consistent(failing, exc):
     built, proxy = failing
+    proxy.exc = exc
     g = built.g
     ref_f = _f_ref(MAIN)
     assert _resolve.resolve_ref(g, "main.py", ref_f) is not None
 
     proxy.needle = "BEGIN TRANSACTION"
-    with pytest.raises(_Injected):
+    with pytest.raises(exc):
         remove_file(g, "dep.py")
     proxy.needle = None
 

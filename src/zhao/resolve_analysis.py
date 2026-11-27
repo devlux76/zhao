@@ -15,7 +15,8 @@ from zhao.packs import Analysis, get_pack, grammar_suffix, parse_source
 # Digest-keyed (bindings, imports) analysis cache (m1.3.md §2; M1.1 review
 # minor #11): resolve_ref used to reparse + reanalyze the file for EVERY ref.
 # The analysis is a pure function of the source bytes, whose sha256 the File
-# node already stores — so it is cached under (lang, digest). A cache hit is
+# node already stores — so it is cached under (lang, suffix, digest); the suffix
+# keeps .ts and .tsx apart (same lang, different grammar). A cache hit is
 # behavior-identical to reparsing the same bytes with the same grammar; a
 # miss falls back to the exact former path (source recovery -> parse ->
 # analyze). Bounded LRU, in-memory only, never written to disk. The cached

@@ -354,7 +354,7 @@ def replace_file(
                     if (enc := enclosing_for(symbols, r)) is not None
                 },
             )
-    except Exception:
+    except BaseException:  # incl. KeyboardInterrupt at BEGIN: warm maps must not outlive it
         # Ladybug auto-aborts on statement failure; a bare ROLLBACK then
         # raises "No active transaction" and would mask the root error.
         try:
@@ -402,7 +402,7 @@ def remove_file(g: Graph, path: str) -> None:
         conn.execute("MATCH (f:File {path: $p})-[e:IMPORTS]->() DELETE e", {"p": path})
         conn.execute("MATCH (f:File {path: $p}) DETACH DELETE f", {"p": path})
         conn.execute("COMMIT")
-    except Exception:
+    except BaseException:  # incl. KeyboardInterrupt at BEGIN, see replace_file
         try:
             conn.execute("ROLLBACK")
         except Exception:

@@ -200,7 +200,7 @@ _EXTRACTION_CACHE: OrderedDict[tuple, Extraction] = OrderedDict()
 
 
 def extract_cached(pack: LanguagePack, path: str, source: bytes) -> Extraction:
-    """``pack.extract`` memoized by (language, sha256(source)) (db6a7da).
+    """``pack.extract`` memoized by (language, suffix, sha256(source)) (db6a7da).
 
     Extraction is a pure function of the bytes plus the grammar; the
     incremental refresh re-extracts files it did not change (it only needs

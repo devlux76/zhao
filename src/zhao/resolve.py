@@ -134,7 +134,7 @@ def resolve_ref(g: graph.Graph, file: str, ref: ExtractedRef) -> int | None:
     recovered via the parse cache keyed by the stored File.sha256 (disk
     fallback, hash-verified). Without source the answer is conservatively
     None — precision first, zero false positives. The binding/import
-    analysis itself is cached per (lang, digest) so a file with N refs is
+    analysis itself is cached per (lang, suffix, digest) so a file with N refs is
     parsed once, not N times (m1.3.md §2).
 
     Symbol lookups traverse File-[:DEFINES]->Symbol instead of scanning
