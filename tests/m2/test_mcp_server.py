@@ -100,6 +100,36 @@ def test_tools_list_exact_set_and_descriptions(mcp_env):
     run(body())
 
 
+READ_TOOLS = {
+    "check", "status", "outline", "inspect", "where", "uses",
+    "impact", "search", "diagnostics",
+}
+INDEX_TOOLS = {"activate_repo", "reindex"}  # write only Zhao's own index
+
+
+def test_tool_annotations_let_clients_skip_approval_for_non_file_writes(mcp_env):
+    """bug:e6ac1f6 — Codex exec (approval_policy=never) runs a tool only if it
+    is readOnlyHint, or destructiveHint=false AND openWorldHint=false. File
+    writers keep the defaults so clients still prompt for them."""
+
+    async def body():
+        async with connected(mcp_env.params) as (session, _):
+            tools = {t.name: t for t in (await session.list_tools()).tools}
+            for name in READ_TOOLS:
+                assert tools[name].annotations.read_only_hint is True, name
+            for name in INDEX_TOOLS:
+                a = tools[name].annotations
+                assert a.read_only_hint is not True, name
+                assert a.destructive_hint is False and a.open_world_hint is False, name
+            for name in EXPECTED_TOOLS - READ_TOOLS - INDEX_TOOLS:
+                a = tools[name].annotations
+                assert a is None or (
+                    a.read_only_hint is not True and a.destructive_hint is not False
+                ), name
+
+    run(body())
+
+
 def test_check_can_be_called_without_an_active_repo(mcp_env, tmp_path):
     async def body():
         async with connected(mcp_env.params) as (session, _):
