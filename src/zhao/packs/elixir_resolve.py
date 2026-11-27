@@ -30,9 +30,10 @@ from tree_sitter import Node
 
 from zhao.packs import ExtractedSymbol
 
-_DEF_KEYWORDS = ("def", "defp", "defmacro", "defmacrop")
+_DEF_KEYWORDS = ("def", "defp", "defmacro", "defmacrop", "defdelegate")
 _KINDS = {
     "def": "function",
+    "defdelegate": "function",
     "defp": "functionp",
     "defmacro": "macro",
     "defmacrop": "macrop",
