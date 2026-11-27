@@ -26,7 +26,7 @@ EXPECTED_TOOLS = {
 }
 SYMBOL_KEYS = {
     "id", "file", "name_path", "kind", "start_byte", "end_byte",
-    "body_start", "body_end", "sig_hash",
+    "body_start", "body_end", "sig_hash", "body_status",
 }
 
 

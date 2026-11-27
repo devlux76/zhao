@@ -79,6 +79,7 @@ def _live_symbols(path: str, source: bytes) -> list[dict]:
             "end_byte": s.end_byte,
             "body_start": s.body_start,
             "body_end": s.body_end,
+            "body_status": s.body_status,
         }
         for s in syms
     ]

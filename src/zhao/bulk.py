@@ -106,7 +106,7 @@ def _stage(files, resolver: resolve.MapResolver):
         for s, sid, sig in zip(f["symbols"], f["sids"], f["sigs"]):
             sym_rows.append(
                 [sid, rel, s.name_path, s.kind, s.start_byte, s.end_byte,
-                 s.body_start, s.body_end, sig]
+                 s.body_start, s.body_end, sig, s.body_status]
             )
             defines.add((rel, sid))
         for r in f["refs"]:
@@ -166,7 +166,7 @@ def _copy_load(g: graph.Graph, rows: dict) -> None:
         p = write_csv(
             "symbol",
             ["id", "file", "name_path", "kind", "start_byte", "end_byte",
-             "body_start", "body_end", "sig_hash"],
+             "body_start", "body_end", "sig_hash", "body_status"],
             rows["symbol"],
         )
         conn.execute(f"COPY Symbol FROM '{p}' ({_COPY_CSV_OPTIONS})")

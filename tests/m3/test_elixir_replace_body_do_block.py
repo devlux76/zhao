@@ -10,6 +10,7 @@ Shape mirrors mirai-agent-redux lib/mirai_redux/follow_through.ex
 import pytest
 
 from m2.conftest import build_indexed_repo  # noqa: F401 (imported fixture)
+from zhao.read import inspect_symbol, outline
 from zhao.write import apply_replace_body, preview_replace_body
 
 NAME_PATH = "FollowThrough/rows/3"
@@ -134,3 +135,64 @@ def test_same_body_round_trip_is_byte_identical(build_indexed_repo, source):
     assert preview.ok is True, preview.validation.errors
     assert preview.new_source == source
     assert preview.bytes_changed == 0
+
+
+# --- Codex re-review of bffca3d (bug 914582b) --------------------------------
+# Sentinels must never leak into offsets: body status is its own field, every
+# offset is a real byte offset, and a LATER edit leaves the sig_hash of an
+# empty or multi-clause def unchanged (negative offsets sliced from EOF did).
+
+STATUS_SOURCE = (
+    b"defmodule M do\n"
+    b"  def empty(x) do\n"
+    b"  end\n"
+    b"  def multi(1) do\n"
+    b"    :one\n"
+    b"  end\n"
+    b"  def multi(x), do: x\n"
+    b"  def later do\n"
+    b"    :later\n"
+    b"  end\n"
+    b"end\n"
+)
+
+
+def test_outline_and_inspect_report_body_status_with_real_offsets(build_indexed_repo):
+    repo = build_indexed_repo({"m.ex": STATUS_SOURCE})
+    statuses = {s["name_path"]: s["body_status"] for s in outline(repo, "m.ex")}
+
+    assert statuses["M/empty/1"] == "empty"
+    assert statuses["M/multi/1"] == "ambiguous"
+    assert statuses["M/later/0"] == "ok"
+    for sym in outline(repo, "m.ex"):
+        assert 0 <= sym["start_byte"] <= sym["body_start"] <= sym["body_end"]
+        assert sym["body_end"] <= len(STATUS_SOURCE)
+    for name_path in ("M/empty/1", "M/multi/1", "M/later/0"):
+        sym = inspect_symbol(repo, name_path, "m.ex")
+        assert sym["body_status"] == statuses[name_path]
+        assert 0 <= sym["body_start"] <= sym["body_end"] <= len(STATUS_SOURCE)
+
+
+def test_sig_hash_of_empty_and_ambiguous_defs_ignores_later_edits(build_indexed_repo):
+    repo = build_indexed_repo({"m.ex": STATUS_SOURCE})
+    edited = build_indexed_repo(
+        {"m.ex": STATUS_SOURCE.replace(b":later", b":changed_and_longer")},
+        name="edited",
+    )
+    # sig_hash covers each def's head only, so a body edit to the later def
+    # leaves every sig unchanged; the old sentinel slices made two of them move.
+    for name_path in ("M/empty/1", "M/multi/1", "M/later/0"):
+        before = inspect_symbol(repo, name_path, "m.ex")["sig_hash"]
+        after = inspect_symbol(edited, name_path, "m.ex")["sig_hash"]
+        assert before == after, name_path
+
+
+def test_empty_and_ambiguous_still_refuse_after_status_split(build_indexed_repo):
+    repo = build_indexed_repo({"m.ex": STATUS_SOURCE})
+    empty = preview_replace_body(repo, "m.ex", "M/empty/1", ":new")
+    multi = preview_replace_body(repo, "m.ex", "M/multi/1", ":new")
+
+    assert (empty.ok, empty.error_code) == (False, "empty_body")
+    assert (multi.ok, multi.error_code) == (False, "ambiguous_target")
+    assert empty.new_source == STATUS_SOURCE
+    assert multi.new_source == STATUS_SOURCE

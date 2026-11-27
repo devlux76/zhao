@@ -20,21 +20,23 @@ from tree_sitter import Node, Tree
 from zhao.packs.checks import CheckSpec
 
 
+# body_status (bug 914582b): body_start/body_end are ALWAYS real byte offsets.
+# A symbol with no single splice-able body says so here instead; writers refuse
+# on this status, never on the offsets.
+BODY_OK = "ok"
+BODY_EMPTY = "empty"  # empty or missing do-block: nothing to splice into
+BODY_AMBIGUOUS = "ambiguous"  # several clauses/definitions share this name_path
+
+
 @dataclass(frozen=True)
 class ExtractedSymbol:
     name_path: str  # "Class/method", slash-delimited enclosing scopes
     kind: str  # "function" | "class" | "method"
     start_byte: int  # whole definition (incl. decorators)
     end_byte: int
-    body_start: int  # body block only
+    body_start: int  # body block only (real offset, see body_status)
     body_end: int
-
-
-# Body-range sentinels (bug 914582b review): a symbol with no single
-# splice-able body carries these in body_start/body_end instead of a span that
-# could cover other definitions. Writers refuse such targets.
-BODY_EMPTY = -1  # empty or missing do-block: nothing to splice into
-BODY_AMBIGUOUS = -2  # several clauses/definitions share this name_path
+    body_status: str = BODY_OK  # "ok" | "empty" | "ambiguous"
 
 CALL_REF_KIND = "call"  # ExtractedRef.kind for plain call references
 

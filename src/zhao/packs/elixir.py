@@ -246,10 +246,11 @@ def _walk(tree: Tree) -> _Result:
         name = text(name_node)
         np = f"{module_np}/{name}/{arity}"
         key = (module_start, name, arity)
-        dbs, dbe = clause_body_range(node)
+        dbs, dbe, dbstatus = clause_body_range(node)
         rec = funcs.get(key)
         if rec is None:
-            funcs[key] = _Sym(np, _KINDS[kw], node.start_byte, node.end_byte, dbs, dbe)
+            funcs[key] = _Sym(np, _KINDS[kw], node.start_byte, node.end_byte,
+                              dbs, dbe, dbstatus)
             module_defs[name] += 1
             if kw in ("defp", "defmacrop"):
                 private.add(np)
@@ -259,8 +260,9 @@ def _walk(tree: Tree) -> _Result:
         else:
             rec.end = node.end_byte  # multi-clause merge: span to the last clause
             # one body range would cover the clauses between (other defs too):
-            # no single splice-able body; writers refuse (BODY_AMBIGUOUS)
-            rec.body_start = rec.body_end = BODY_AMBIGUOUS
+            # the first clause's offsets stay (real bytes); writers refuse
+            # on the status (BODY_AMBIGUOUS), never on the offsets
+            rec.body_status = BODY_AMBIGUOUS
         # every clause head is a USES site of its symbol (rename coverage).
         # Single-segment modules: target == np and NO site — rule 1 resolves
         # it (np == t, the head sits in its own scope path). Dotted modules:

@@ -10,7 +10,7 @@ Elixir pack's extracted offsets change.
 
 from __future__ import annotations
 
-ELIXIR_EXTRACT_STAMP = "2"  # 2: do-block body = first..last statement; sentinels
+ELIXIR_EXTRACT_STAMP = "3"  # 3: real offsets always + body_status column
 
 
 def _values(g, query: str, params: dict | None = None) -> list[list]:
@@ -21,11 +21,29 @@ def _values(g, query: str, params: dict | None = None) -> list[list]:
     return out
 
 
+def _ensure_body_status(g) -> None:
+    """Add Symbol.body_status to stores made before the column existed (the
+    ALTER pattern of File.size). Pre-column non-Elixir offsets were always
+    valid, so they read 'ok'; Elixir rows stay NULL (unknown) until the stamp
+    below re-extracts them, and writers refuse NULL."""
+    try:
+        g.conn.execute("ALTER TABLE Symbol ADD body_status STRING")
+    except Exception as exc:
+        if "already has property" not in str(exc):
+            raise
+        return
+    g.conn.execute(
+        "MATCH (f:File)-[:DEFINES]->(s:Symbol) WHERE f.lang <> 'elixir' "
+        "AND s.body_status IS NULL SET s.body_status = 'ok'"
+    )
+
+
 def invalidate_stale_elixir(g) -> None:
     """Clear Elixir content hashes that cannot be trusted (idempotent)."""
     g.conn.execute(
         "CREATE NODE TABLE IF NOT EXISTS Meta(k STRING, v STRING, PRIMARY KEY(k))"
     )
+    _ensure_body_status(g)
     # Invalidate pre-7730be8 Elixir ranges that escaped their defining block.
     g.conn.execute(
         "MATCH (f:File)-[:DEFINES]->(m:Symbol), (f)-[:DEFINES]->(s:Symbol) "

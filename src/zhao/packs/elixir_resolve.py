@@ -28,7 +28,7 @@ from dataclasses import dataclass
 
 from tree_sitter import Node
 
-from zhao.packs import BODY_EMPTY, ExtractedSymbol
+from zhao.packs import BODY_EMPTY, BODY_OK, ExtractedSymbol
 
 # do-block children that are not statements: keywords, comments and ``;``.
 _NON_STATEMENT = ("do", "end", "comment", ";")
@@ -113,25 +113,29 @@ def head_of(def_call: Node):
     return None, None, 0
 
 
-def clause_body_range(def_call: Node) -> tuple[int, int]:
-    """One clause's body: the first..last statement of a do-block, or the
-    ``do:`` pair VALUE expression of a one-liner clause. Comments and ``;``
-    separators outside the statements stay outside the range, and an empty
-    do-block has no splice-able body (``BODY_EMPTY``), never the whole def."""
+def clause_body_range(def_call: Node) -> tuple[int, int, str]:
+    """One clause's body as (start, end, body_status). Offsets are always real:
+    the first..last statement of a do-block, or the ``do:`` pair VALUE of a
+    one-liner clause. Comments and ``;`` separators outside the statements stay
+    outside the range. An empty do-block gets a zero-width range right after
+    its ``do`` keyword, status BODY_EMPTY; so does a clause with no body."""
     db = do_block(def_call)
     if db is not None:
         stmts = [c for c in db.children if c.type not in _NON_STATEMENT]
         if stmts:
-            return stmts[0].start_byte, stmts[-1].end_byte
-        return BODY_EMPTY, BODY_EMPTY
+            return stmts[0].start_byte, stmts[-1].end_byte, BODY_OK
+        do_kw = next((c for c in db.children if c.type == "do"), None)
+        at = do_kw.end_byte if do_kw is not None else db.start_byte
+        return at, at, BODY_EMPTY
     args = arguments(def_call)
     if args is not None:
         for ch in args.children:
             if ch.type == "keywords":
                 for pair in ch.children:
                     if pair.type == "pair" and pair.children:
-                        return pair.children[-1].start_byte, pair.children[-1].end_byte
-    return BODY_EMPTY, BODY_EMPTY
+                        return (pair.children[-1].start_byte,
+                                pair.children[-1].end_byte, BODY_OK)
+    return def_call.end_byte, def_call.end_byte, BODY_EMPTY
 
 
 def module_body_range(defmodule_call: Node) -> tuple[int, int]:
@@ -424,15 +428,18 @@ def empty_counters() -> tuple[Counter, Counter]:
 
 
 class _Sym:
-    __slots__ = ("name_path", "kind", "start", "end", "body_start", "body_end")
+    __slots__ = ("name_path", "kind", "start", "end", "body_start", "body_end",
+                 "body_status")
 
-    def __init__(self, name_path, kind, start, end, body_start, body_end):
+    def __init__(self, name_path, kind, start, end, body_start, body_end,
+                 body_status=BODY_OK):
         self.name_path = name_path
         self.kind = kind
         self.start = start
         self.end = end
         self.body_start = body_start
         self.body_end = body_end
+        self.body_status = body_status
 
     def frozen(self) -> ExtractedSymbol:
         return ExtractedSymbol(
@@ -442,6 +449,7 @@ class _Sym:
             end_byte=self.end,
             body_start=self.body_start,
             body_end=self.body_end,
+            body_status=self.body_status,
         )
 
 

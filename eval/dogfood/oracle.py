@@ -12,6 +12,7 @@ Only Python files are scored (all dogfood tasks target .py files).
 
 from __future__ import annotations
 
+import os
 import textwrap
 
 import tree_sitter
@@ -80,6 +81,16 @@ def body_bytes(source: bytes, name_path: str) -> bytes:
     return source[node.start_byte : node.end_byte]
 
 
+def _dedent_keeping_blank(normalized: str) -> list[str]:
+    """Port of write.py:_dedent_keeping_blank: common margin over non-blank
+    lines; a whitespace-only line keeps its characters past the margin."""
+    lines = normalized.split("\n")
+    margin = os.path.commonprefix(
+        [line[: len(line) - len(line.lstrip(" \t"))] for line in lines if line.strip()]
+    )
+    return [line[len(margin):] if line.startswith(margin) else "" for line in lines]
+
+
 def splice(source: bytes, start: int, end: int, code: str, indent: str = "    ") -> bytes:
     """Byte-exact port of the production splice (write.py:_splice / spike
     edit.replace_body): dominant line ending, dedent + re-indent, first line
@@ -89,7 +100,12 @@ def splice(source: bytes, start: int, end: int, code: str, indent: str = "    ")
     ending = "\r\n" if crlf > lf_only else "\n"
 
     normalized = code.replace("\r\n", "\n").replace("\r", "\n")
-    lines = textwrap.dedent(normalized).split("\n")
+    # Exact indexed body text is the identity; other text is dedented relative
+    # code. Both rules synced with write.py:_splice (bug 914582b).
+    current = source[start:end].replace(b"\r\n", b"\n").replace(b"\r", b"\n")
+    if normalized.encode("utf-8") == current:
+        return source
+    lines = _dedent_keeping_blank(normalized)
 
     line_start = source.rfind(b"\n", 0, start) + 1
     prefix_ws = source[line_start:start]

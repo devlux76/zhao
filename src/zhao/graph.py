@@ -74,7 +74,7 @@ _SCHEMA = (
     "CREATE NODE TABLE IF NOT EXISTS Symbol("
     "id INT64, file STRING, name_path STRING, kind STRING, "
     "start_byte INT64, end_byte INT64, body_start INT64, body_end INT64, "
-    "sig_hash STRING, PRIMARY KEY(id))",
+    "sig_hash STRING, body_status STRING, PRIMARY KEY(id))",
     "CREATE NODE TABLE IF NOT EXISTS Ref("
     "id INT64, file STRING, target_name STRING, kind STRING, "
     "start_byte INT64, end_byte INT64, resolved BOOL, PRIMARY KEY(id))",
@@ -252,7 +252,7 @@ def replace_file(
                 "UNWIND range(1, size($ids)) AS i CREATE (s:Symbol {"
                 "id: $ids[i], file: $files[i], name_path: $nps[i], kind: $kinds[i], "
                 "start_byte: $sbs[i], end_byte: $ebs[i], body_start: $bss[i], "
-                "body_end: $bes[i], sig_hash: $sigs[i]})",
+                "body_end: $bes[i], sig_hash: $sigs[i], body_status: $bsts[i]})",
                 {
                     "ids": sids,
                     "files": [path] * len(symbols),
@@ -262,6 +262,7 @@ def replace_file(
                     "ebs": [s.end_byte for s in symbols],
                     "bss": [s.body_start for s in symbols],
                     "bes": [s.body_end for s in symbols],
+                    "bsts": [s.body_status for s in symbols],
                     "sigs": [
                         hashlib.sha256(source[s.start_byte : s.body_start]).hexdigest()
                         if source is not None

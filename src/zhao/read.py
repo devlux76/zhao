@@ -80,7 +80,7 @@ def activate_repo(repo: Path, state_dir: Path | None = None) -> Repo:
 
 _SYMBOL_COLS = (
     "s.id, s.file, s.name_path, s.kind, s.start_byte, s.end_byte, "
-    "s.body_start, s.body_end, s.sig_hash"
+    "s.body_start, s.body_end, s.sig_hash, s.body_status"
 )
 
 
@@ -95,6 +95,7 @@ def _symbol_dict(row: list) -> dict:
         "body_start": row[6],
         "body_end": row[7],
         "sig_hash": row[8],
+        "body_status": row[9],
     }
 
 

@@ -39,7 +39,7 @@ from zhao.graph import _rows
 from zhao.indexer import index_repo
 from zhao.journal import Journal, atomic_write, open_repo_journal, record
 from zhao.journal import _read_image as _read_pre_image
-from zhao.packs import BODY_AMBIGUOUS, BODY_EMPTY, pack_for_path, parse_source
+from zhao.packs import BODY_AMBIGUOUS, BODY_EMPTY, BODY_OK, pack_for_path, parse_source
 from zhao.read import Repo, indexed_outline
 
 
@@ -122,15 +122,19 @@ def _candidates(path: str, symbols: list[dict]) -> list[dict]:
     ]
 
 
+_BODY_REFUSALS = {BODY_EMPTY: "empty_body", BODY_AMBIGUOUS: "ambiguous_target"}
+
+
 def _body_refusal(path: str, source: bytes, sym: dict) -> SpliceResult | None:
-    """replace_body's body-range gate (bug 914582b review). An empty do-block
-    has nothing to splice into and a multi-clause function has no single body
-    range; both refuse rather than splice over the def or a sibling."""
-    code = {BODY_EMPTY: "empty_body", BODY_AMBIGUOUS: "ambiguous_target"}.get(
-        sym["body_start"]
-    )
-    if code is None:
+    """replace_body's body gate, on ``body_status`` only (bug 914582b review).
+    An empty do-block has nothing to splice into and a multi-clause function
+    has no single body; both refuse rather than splice over the def or a
+    sibling. A NULL status (Elixir row from before the column) is unknown and
+    refuses as stale until the file is re-extracted."""
+    status = sym.get("body_status")
+    if status == BODY_OK:
         return None
+    code = _BODY_REFUSALS.get(status, "stale_revision")
     return _refusal(source, code, candidates=_candidates(path, [sym]))
 
 
@@ -152,6 +156,13 @@ def _splice(source: bytes, start: int, end: int, new_body: str, indent: str) -> 
     ending = "\r\n" if crlf > lf_only else "\n"
 
     normalized = new_body.replace("\r\n", "\n").replace("\r", "\n")
+    # Exact round trip: the body text as inspect returns it (the indexed slice,
+    # continuation lines already carry their absolute indentation) is the
+    # identity. Any other text is bare dedented code, spliced relative to the
+    # body column below. Checked before the relative rule so the two never mix.
+    current = source[start:end].replace(b"\r\n", b"\n").replace(b"\r", b"\n")
+    if normalized.encode("utf-8") == current:
+        return source
     lines = _dedent_keeping_blank(normalized)
 
     # The body starts after its line's indentation; that indentation is

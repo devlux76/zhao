@@ -50,11 +50,10 @@ def test_symbols_multiclause_merges_to_one_symbol():
         b"defp normalize(v) when is_integer(v), do: {:ok, v}\n"
         b"  defp normalize(_), do: {:error, :bad}"
     )
-    # body: first clause body start to last clause body end (the intermediate
-    # clause head is inside the span — replace_body rewrites the implementation)
-    assert HELPER_EX[norm.body_start : norm.body_end] == (
-        b"{:ok, v}\n  defp normalize(_), do: {:error, :bad}"
-    )
+    # body offsets stay real bytes (the first clause's body); the merged symbol
+    # has no single splice-able body, so its status is ambiguous (bug 914582b)
+    assert HELPER_EX[norm.body_start : norm.body_end] == b"{:ok, v}"
+    assert norm.body_status == "ambiguous"
 
 
 def test_symbols_body_ranges():
