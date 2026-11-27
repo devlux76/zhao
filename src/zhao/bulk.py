@@ -12,9 +12,9 @@ engine as resolve_ref (resolve._resolve_core via resolve.MapResolver), so
 the bulk graph is shape-identical to the per-file graph (gated by
 eval/b5/shape_gate.py reusing query_scaling.verify).
 
-COPY statements are the ones proven against ladybug 0.22.3 by
-eval/b5/query_scaling.py (HEADER=true; rel tables with FROM/TO). COPY
-maintains the existing FTS index (probed), so search() works afterwards.
+COPY follows the bulk loader in eval/b5/query_scaling.py, with the CSV
+dialect pinned to match the writer. COPY maintains the existing FTS index
+(probed), so search() works afterwards.
 
 Files that vanish between the walk snapshot and open/stat are skipped so a
 concurrent deletion cannot crash a cold index run.
@@ -29,6 +29,11 @@ from pathlib import Path
 
 from zhao import graph, resolve
 from zhao.packs import ExtractedRef, pack_for_path, parse_source
+
+
+# Match csv.excel: a comma delimiter and doubled double quotes. Ladybug's
+# dialect sample can miss quoted fields later in the file (bug 41a8f6f).
+_COPY_CSV_OPTIONS = """HEADER=true, AUTO_DETECT=false, DELIM=',', QUOTE='"', ESCAPE='"'"""
 
 
 def _extract_all(repo: Path, rels: list[str]):
@@ -140,7 +145,7 @@ def _stage(files, resolver: resolve.MapResolver):
 
 
 def _copy_load(g: graph.Graph, rows: dict) -> None:
-    """COPY FROM CSV — the proven ladybug 0.22.3 bulk statements."""
+    """Load the staged CSV rows using a fixed dialect."""
     conn = g.conn
     with tempfile.TemporaryDirectory(prefix="zhao-bulk-") as td:
         csv_dir = Path(td)
@@ -148,7 +153,7 @@ def _copy_load(g: graph.Graph, rows: dict) -> None:
         def write_csv(name, header, data):
             p = csv_dir / f"{name}.csv"
             with open(p, "w", newline="", encoding="utf-8") as fh:
-                w = csv.writer(fh)
+                w = csv.writer(fh, dialect=csv.excel)
                 w.writerow(header)
                 w.writerows(data)
             return p
@@ -157,28 +162,28 @@ def _copy_load(g: graph.Graph, rows: dict) -> None:
             "file", ["path", "lang", "sha256", "mtime_ns", "size", "indexed_at"],
             rows["file"],
         )
-        conn.execute(f"COPY File FROM '{p}' (HEADER=true)")
+        conn.execute(f"COPY File FROM '{p}' ({_COPY_CSV_OPTIONS})")
         p = write_csv(
             "symbol",
             ["id", "file", "name_path", "kind", "start_byte", "end_byte",
              "body_start", "body_end", "sig_hash"],
             rows["symbol"],
         )
-        conn.execute(f"COPY Symbol FROM '{p}' (HEADER=true)")
+        conn.execute(f"COPY Symbol FROM '{p}' ({_COPY_CSV_OPTIONS})")
         p = write_csv(
             "ref",
             ["id", "file", "target_name", "kind", "start_byte", "end_byte", "resolved"],
             ([r[:6] + ["true" if r[6] else "false"] for r in rows["ref"]]),
         )
-        conn.execute(f"COPY Ref FROM '{p}' (HEADER=true)")
+        conn.execute(f"COPY Ref FROM '{p}' ({_COPY_CSV_OPTIONS})")
         p = write_csv("defines", ["from", "to"], rows["defines"])
-        conn.execute(f"COPY DEFINES FROM '{p}' (HEADER=true, FROM='File', TO='Symbol')")
+        conn.execute(f"COPY DEFINES FROM '{p}' ({_COPY_CSV_OPTIONS}, FROM='File', TO='Symbol')")
         p = write_csv("in_symbol", ["from", "to"], rows["in_symbol"])
-        conn.execute(f"COPY IN_SYMBOL FROM '{p}' (HEADER=true, FROM='Ref', TO='Symbol')")
+        conn.execute(f"COPY IN_SYMBOL FROM '{p}' ({_COPY_CSV_OPTIONS}, FROM='Ref', TO='Symbol')")
         p = write_csv("uses", ["from", "to"], rows["uses"])
-        conn.execute(f"COPY USES FROM '{p}' (HEADER=true, FROM='Ref', TO='Symbol')")
+        conn.execute(f"COPY USES FROM '{p}' ({_COPY_CSV_OPTIONS}, FROM='Ref', TO='Symbol')")
         p = write_csv("imports", ["from", "to"], rows["imports"])
-        conn.execute(f"COPY IMPORTS FROM '{p}' (HEADER=true, FROM='File', TO='File')")
+        conn.execute(f"COPY IMPORTS FROM '{p}' ({_COPY_CSV_OPTIONS}, FROM='File', TO='File')")
 
 
 def _bulk_refresh(g: graph.Graph, resolver: resolve.MapResolver, expected_imports) -> int:

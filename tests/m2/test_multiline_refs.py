@@ -20,6 +20,8 @@ never mutated). Frozen suites are untouched; this file only ADDS cases.
 import subprocess
 from pathlib import Path
 
+import pytest
+
 from zhao.graph import init_schema, open_graph
 from zhao.indexer import _index_per_file, _walk_stats, index_repo
 
@@ -133,6 +135,34 @@ def _dump(g):
             rows(g, "MATCH (a:File)-[:IMPORTS]->(b:File) RETURN a.path, b.path")
         ),
     }
+
+
+@pytest.mark.parametrize(
+    ("call", "target"),
+    [
+        (
+            b'c.execute("SELECT id FROM memory WHERE text = ?", (mem,)).fetchone()',
+            'c.execute("SELECT id FROM memory WHERE text = ?", (mem,)).fetchone',
+        ),
+        (b"c.execute(a,b).fetchone()", "c.execute(a,b).fetchone"),
+        (b"c.execute(\n        a\n    ).fetchone()", "c.execute( a ).fetchone"),
+    ],
+    ids=["double-quote", "comma", "newline"],
+)
+def test_bulk_csv_preserves_ref_target(tmp_path, call, target):
+    # Put the edge case beyond Ladybug's default 256-line CSV dialect sample.
+    source = b"plain()\n" * 300 + b"def fetch(c, a, b, mem):\n    return " + call + b"\n"
+    repo = _write_repo(tmp_path / "repo", {"app.py": source})
+    per_file = _open(tmp_path / "per-file")
+    _index_per_file(repo, per_file, _walk_stats(repo), {})
+    assert rows(
+        per_file, "MATCH (r:Ref) WHERE r.target_name = $target RETURN r.resolved",
+        {"target": target},
+    ) == [[False]]
+
+    cold = _open(tmp_path / "cold")
+    index_repo(repo, cold)
+    assert _dump(cold) == _dump(per_file)
 
 
 # --- 1. cold bulk index must SUCCEED (red: the CSV RuntimeError) -------------
