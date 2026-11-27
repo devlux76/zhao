@@ -64,10 +64,10 @@ Restart Claude Code or run `/reload-plugins` after changing plugin files.
 | MCP server | [`.mcp.json`](.mcp.json) | Starts `zhao-mcp` over stdio as server `zhao` |
 | Skill | [`skills/zhao/SKILL.md`](skills/zhao/SKILL.md) | Workflow: when to use Zhao and how to edit with it |
 
-The server exposes 17 tools.
+The server exposes 18 tools.
 
 Read and navigate: `activate_repo`, `status`, `outline`, `inspect`, `where`,
-`uses`, `impact`, `search`, `diagnostics`, `reindex`.
+`uses`, `impact`, `search`, `diagnostics`, `reindex`, `check`.
 
 Edit (each previews with `apply=false` by default, and `apply=true` writes and
 journals): `replace_body`, `insert_adjacent`, `delete`, `text_edit`,
@@ -135,7 +135,6 @@ clear a lock: the journal there is what `undo` relies on.
 before activation is expected to show an empty state.
 
 **Stale results after outside edits.** `status` lists files changed outside
-Zhao as `stale`. Run `reindex`, then retry. Reindex skips a file whose mtime and
-size both match, so a file still listed after reindex is not refreshed. Do not
-edit it by its stored ranges. `reindex` in a git checkout indexes only tracked
-files (`git ls-files`), so a new untracked file stays outside the index.
+Zhao as `stale`. Run `reindex`, which compares content hashes, then inspect the
+target again. Structural previews refuse when indexed ranges and disk bytes
+differ. In a git checkout, `reindex` covers files listed by `git ls-files`.

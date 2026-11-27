@@ -33,16 +33,11 @@ Tool names below are the server's short names. In Claude Code call them as
 ## 2. Address
 
 - `inspect {path, name_path}`: `body_start`, `body_end`, `sig_hash`, `revision`.
-- `revision` is the sha256 of the file's disk bytes. Pass it back as `revision`
-  to a write tool. A mismatch is `stale_revision`.
-- Symbol ranges come from the index, not from disk. Run `status` before you take
-  an address. If the file is in `stale`, run `reindex`, then `inspect` again. If
-  it is still stale, stop.
-- Reindex skips a file whose mtime and size both match, even if its bytes changed.
-  `status` still reports it, so a file still listed after reindex is not safe to
-  edit by its ranges.
-- A pinned `revision` checks the file's bytes. It does not prove the ranges point
-  at your target. Before apply, confirm the diff hunk shows the intended symbol.
+- `revision` is the SHA-256 of the source used to compute the listed ranges.
+  Pass it back to the write tool. Address reads and structural previews return
+  `stale_revision` if the indexed hash differs from disk.
+- When `status` lists a target as stale, run `reindex` to compare content hashes,
+  then `inspect` again. Before apply, confirm the diff shows the intended symbol.
 
 ## 3. Choose the edit tool
 
@@ -114,6 +109,8 @@ Tool names below are the server's short names. In Claude Code call them as
 After an apply:
 
 - `diagnostics {path}`: `parse_errors` from a live reparse, and unresolved refs.
+- `check {repo_path, files}`: run checks in local Docker images. If `files` is
+  omitted, check tracked files supported by the language packs.
 - `uses {name_path}`: confirm a new call resolved. Reindex reruns resolution, but
   a new call can stay unresolved.
 - `status`: `stale` is empty and counts look right.
@@ -141,12 +138,11 @@ uncertainty?}}` with `isError=true`. Re-read and retry. Do not guess.
   retrying cannot pick one. Stop and tell the operator.
 - `ambiguous_match` (`text_edit`): `error.occurrences` is ascending byte offsets.
   Make `find` unique.
-- `stale_revision` has four causes, and each has its own recovery:
+- `stale_revision` recovery depends on the operation:
   - Write tool, or `rename` definition file: the pinned `revision` no longer
     matches disk. `inspect` for the new revision, read the diff again, preview.
-  - `rename`, affected file: its indexed hash no longer matches disk. `reindex`,
-    then preview again. If the file is still in `status.stale` (reindex skips
-    files whose mtime and size match), stop. Do not edit it by its ranges.
+  - Address read or structural edit: if the indexed hash differs from disk,
+    run `reindex`, inspect the target again, and preview with the new revision.
   - `undo`: the file changed after the journaled edit. Re-inspecting cannot clear
     this, and undo will not restore over that change. Read the current file, keep
     the newer work, and tell the operator. Do not force it with raw Edit.
