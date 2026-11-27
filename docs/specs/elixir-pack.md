@@ -253,6 +253,21 @@ and qualified dotted callers, but NOT `__MODULE__` occurrences (they are
 name-independent — their USES sites carry no matching identifier text and
 are skipped, by design).
 
+Module rename (bug 2504510): the walk emits ONE module ref per alias token
+in reference position — `alias Foo` (directive arg, absolute; `as: X` binds
+a name, never a ref), `use`/`import`/`require`/`@behaviour`/`@impl` args,
+`Foo.a(1)` and `&Foo.a/1` qualifiers, `%Foo{}` structs (incl. clause-head
+patterns), bare module values — targeting `mod:<dotfree name_path>` with a
+per-token virtual import site (`zhao/packs/elixir_modrefs`). Rule 0c is a
+no-op for the prefixed target; grouped `alias P.{A, B}` refs the prefix
+only. Dotted tokens rewrite only the segment the module's own `defmodule`
+writes, so a nested `Outer.Inner` rename keeps the `Outer.` prefix in
+cross-file `alias Outer.Inner`. For module renames the strict scan also
+covers EVERY indexed `.ex`/`.exs` file (`zhao/elixir_modrename`):
+whole-word occurrences of the name_path or its last segment that no site
+covers — unmappable module paths, rebound short uses, strings, comments —
+refuse as `unresolved_module_occurrence`, never a silent partial rename.
+
 ## 7. default_check
 
 `mix compile --warnings-as-errors`, run with `MIX_ENV=test` against a TEMP
@@ -275,6 +290,14 @@ validation is the engine's grammar reparse (`validate` / `diagnostics`).
    the Elixir node shapes (def-call name extraction, `@attr` unary
    operator, defmodule) and dispatch Elixir binding analysis; the
    `_DEF_TYPES` union gains the Elixir call forms.
+3. Module refs (bug 2504510): `reference_name_range` gains an optional pack
+   hook `reference_segment_range(node, old, own)` (getattr-dispatched like
+   `parse_path`; Python/TS/Go unchanged) selecting the rewritten segment of
+   a dotted alias token from the definition's own written name;
+   `_uncertainty` coverage becomes overlap-based (other packs' sites hold
+   `old`'s exact bytes, so overlap == equality there); `preview_rename`
+   merges the repo-wide Elixir module scan before the strict gate, and the
+   extraction stamp bumps to 4.
 
 ## 9. Acceptance cases (real corpus, path:line from the verified inventory)
 
@@ -293,7 +316,7 @@ mirrors these shapes hermetically; validation indexes the corpus itself.
 | `__MODULE__` | mirai_redux/store.ex:14-15, immune.ex:22 | `__MODULE__` refs resolve to the module symbol |
 | dynamic dispatch | mirai_redux/identity.ex:73-84 | `reader.stat` stays attribute_call, unresolved |
 | heredoc traps | mirai_redux/store.ex:30-32 | no refs from doc prose |
-| module atoms as values | mirai_redux/hot_load.ex:39 | `@stable_core [MiraiRedux.HotLoad, …]` emits no call refs |
+| module atoms as values | mirai_redux/hot_load.ex:39 | `@stable_core [MiraiRedux.HotLoad, …]` emits module refs, no call/arity refs (#2504510) |
 | Erlang + Kernel | mirai_redux/life.ex:62, executive/context.ex:49-54 | `:gen_statem.start_link`, `Kernel.++` unresolved, no crash |
 
 Validation symbols (where/uses/impact): `MiraiRedux.HotLoad.load/2`,
