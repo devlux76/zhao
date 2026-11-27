@@ -184,7 +184,15 @@ def _insert_adjacent_on(
     new_syms, _refs, _imports = pack.extract(parse_source(pack, path, code_bytes), code_bytes)
     if not new_syms:
         return _refusal(source, "unknown_target")  # no definition found in code
-    scope = name_path.rsplit("/", 1)[0] if "/" in name_path else ""
+    # Target scope for the collision gate. Generic name_paths nest one
+    # ``/``-segment deep (Calc/double); Elixir appends the ARITY, so its
+    # pack answers the scope directly (bug 0386dbb): a sibling of
+    # Mod/fun/arity shares the MODULE scope, not ``Mod/fun``.
+    scope_of = getattr(pack, "sibling_scope", None)
+    if scope_of is not None:
+        scope = scope_of(name_path)
+    else:
+        scope = name_path.rsplit("/", 1)[0] if "/" in name_path else ""
     existing = {s["name_path"] for s in symbols}
     for ns in new_syms:
         full = f"{scope}/{ns.name_path}" if scope else ns.name_path

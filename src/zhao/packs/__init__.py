@@ -132,6 +132,16 @@ class LanguagePack(Protocol):
         USES edge, or None (not renameable here). Core checks its text."""
         ...
 
+    def sibling_scope(self, name_path: str) -> str:
+        """OPTIONAL (bug 0386dbb): the scope a SIBLING definition of
+        ``name_path`` shares — insert_adjacent's collision gate prefixes the
+        snippet's name_paths with it. Callers must use
+        ``getattr(pack, "sibling_scope", None)`` and fall back to dropping
+        the last ``/``-segment (the generic nesting rule); packs whose
+        name_paths carry a non-scope tail (Elixir's ``/arity``) override it.
+        """
+        ...
+
     # --- resolution capabilities (language-abstraction.md §2) --------------
     # The core rule engine (resolve._resolve_core) is language-neutral; these
     # capabilities move the REMAINING language-specific resolution behavior
