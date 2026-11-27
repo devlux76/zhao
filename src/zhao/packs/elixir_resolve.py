@@ -89,6 +89,19 @@ def call_arity(call: Node) -> int:
     return n
 
 
+def is_field_read(dot_call: Node) -> bool:
+    """A dot-target call with NO argument list and no do block on a receiver
+    that is not an alias/atom is a map/struct READ, not dispatch: `var.field`,
+    `&N.field`, `@attr.field`, `f(x).field` (bugs 557e08d, 6b773e7). A bare
+    `Mod.fun` / `:mod.fun` on the left stays a zero-arity remote call.
+    """
+    if arguments(dot_call) is not None or do_block(dot_call) is not None:
+        return False
+    tgt = dot_call.child_by_field_name("target")
+    left = tgt.child_by_field_name("left") if tgt is not None else None
+    return left is not None and left.type not in ("alias", "atom")
+
+
 def head_of(def_call: Node):
     """(name node, head call | None, arity) of a def-family call.
 
