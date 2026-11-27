@@ -10,7 +10,7 @@ Shape mirrors mirai-agent-redux lib/mirai_redux/follow_through.ex
 import pytest
 
 from m2.conftest import build_indexed_repo  # noqa: F401 (imported fixture)
-from zhao.write import preview_replace_body
+from zhao.write import apply_replace_body, preview_replace_body
 
 NAME_PATH = "FollowThrough/rows/3"
 
@@ -61,3 +61,76 @@ def test_different_valid_do_block_body_is_accepted(ft_repo):
     assert preview.ok is True, preview.validation.errors
     expected = SOURCE.replace(b'      _ -> []\n', b'      {:error, _} -> []\n')
     assert preview.new_source == expected
+
+
+# --- Codex review of c81b53a (bug 914582b) -----------------------------------
+# An empty do-block, multi-clause functions and comment/separator trimming must
+# never make replace_body splice over the def, a sibling def or a comment.
+
+EMPTY_SOURCE = b"defmodule M do\n  def f(x) do\n  end\nend\n"
+COMMENT_ONLY_SOURCE = b"defmodule M do\n  def f(x) do\n    # todo\n  end\nend\n"
+
+
+@pytest.mark.parametrize("source", [EMPTY_SOURCE, COMMENT_ONLY_SOURCE])
+def test_empty_do_block_refuses_and_never_replaces_the_def(build_indexed_repo, source):
+    repo = build_indexed_repo({"m.ex": source})
+    preview = preview_replace_body(repo, "m.ex", "M/f/1", ":new")
+
+    assert preview.ok is False
+    assert preview.error_code == "empty_body"
+    assert preview.new_source == source
+    result = apply_replace_body(repo, "m.ex", "M/f/1", ":new")
+    assert result.applied is False
+    assert (repo.root / "m.ex").read_bytes() == source
+
+
+MULTI_BLOCK_THEN_DO_SOURCE = (
+    b"defmodule M do\n  def f(1) do\n    :one\n  end\n  def f(x), do: x\nend\n"
+)
+BLOCK_UNRELATED_BLOCK_SOURCE = (
+    b"defmodule M do\n  def f(1) do\n    :one\n  end\n"
+    b"  def g, do: :g\n  def f(2) do\n    :two\n  end\nend\n"
+)
+
+
+@pytest.mark.parametrize("source", [MULTI_BLOCK_THEN_DO_SOURCE, BLOCK_UNRELATED_BLOCK_SOURCE])
+def test_multi_clause_function_refuses_as_ambiguous(build_indexed_repo, source):
+    repo = build_indexed_repo({"m.ex": source})
+    preview = preview_replace_body(repo, "m.ex", "M/f/1", ":new")
+
+    assert preview.ok is False
+    assert preview.error_code == "ambiguous_target"
+    assert (repo.root / "m.ex").read_bytes() == source
+
+
+COMMENTED_SOURCE = (
+    b"defmodule M do\n  def f do\n    # lead\n    :ok # trail\n    # tail\n  end\nend\n"
+)
+SEMICOLON_SOURCE = b"defmodule M do\n  def f do :ok; end\nend\n"
+
+
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        (COMMENTED_SOURCE, COMMENTED_SOURCE.replace(b":ok", b":new")),
+        (SEMICOLON_SOURCE, SEMICOLON_SOURCE.replace(b":ok", b":new")),
+    ],
+)
+def test_comments_and_separators_outside_statements_are_preserved(
+    build_indexed_repo, source, expected
+):
+    repo = build_indexed_repo({"m.ex": source})
+    preview = preview_replace_body(repo, "m.ex", "M/f/0", ":new")
+
+    assert preview.ok is True, preview.validation.errors
+    assert preview.new_source == expected
+
+
+@pytest.mark.parametrize("source", [COMMENTED_SOURCE, SEMICOLON_SOURCE])
+def test_same_body_round_trip_is_byte_identical(build_indexed_repo, source):
+    repo = build_indexed_repo({"m.ex": source})
+    preview = preview_replace_body(repo, "m.ex", "M/f/0", ":ok")
+
+    assert preview.ok is True, preview.validation.errors
+    assert preview.new_source == source
+    assert preview.bytes_changed == 0

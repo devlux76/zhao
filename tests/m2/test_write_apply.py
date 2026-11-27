@@ -211,3 +211,21 @@ def test_journal_open_record_undo_manual(tmp_path, build_indexed_repo):
     assert undo.revision == _sha(v1)
     assert (r.root / "m.py").read_bytes() == v1
     assert _outline_ranges(r, "m.py") == _oracle_ranges(v1)  # reindexed
+
+
+def test_apply_identical_bytes_neither_journals_nor_rewrites(build_indexed_repo, tmp_path):
+    """Bug 914582b review: an apply whose preview is byte-identical is a true
+    no-op: no journal entry and no tmp+rename (the inode stays)."""
+    src = b"def add(a, b):\n    x = a\n      \n    return x + b\n"
+    r = build_indexed_repo({"calc.py": src}, name="noop-apply")
+    before_ino = os.stat(r.root / "calc.py").st_ino
+    before_journal = journal_entries(tmp_path)
+
+    res = apply_replace_body(r, "calc.py", "add", "x = a\n  \nreturn x + b")
+
+    assert res.applied is True
+    assert res.batch_id is None
+    assert res.bytes_changed == 0
+    assert (r.root / "calc.py").read_bytes() == src
+    assert os.stat(r.root / "calc.py").st_ino == before_ino
+    assert journal_entries(tmp_path) == before_journal

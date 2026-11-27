@@ -26,6 +26,7 @@ from zhao.packs import (
     ExtractedSymbol,
     cached_source,
 )
+from zhao.stamp import invalidate_stale_elixir
 
 _ID_MASK = 0x7FFF_FFFF_FFFF_FFFF
 
@@ -93,13 +94,7 @@ def init_schema(g: Graph) -> None:
     except Exception as exc:
         if "already has property" not in str(exc):
             raise
-    # Invalidate pre-7730be8 Elixir ranges that escaped their defining block.
-    g.conn.execute(
-        "MATCH (f:File)-[:DEFINES]->(m:Symbol), (f)-[:DEFINES]->(s:Symbol) "
-        "WHERE f.lang = 'elixir' AND f.sha256 <> '' AND m.kind = 'module' "
-        "AND s.name_path STARTS WITH (m.name_path + '/') AND m.start_byte < s.start_byte "
-        "AND s.start_byte < m.end_byte AND m.end_byte < s.end_byte SET f.sha256 = ''"
-    )
+    invalidate_stale_elixir(g)  # stale Elixir ranges + extraction stamp
     g._file_cache = None
     # Load FTS per database open. Install only when it is missing.
     try:

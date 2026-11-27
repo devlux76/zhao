@@ -30,6 +30,12 @@ class ExtractedSymbol:
     body_end: int
 
 
+# Body-range sentinels (bug 914582b review): a symbol with no single
+# splice-able body carries these in body_start/body_end instead of a span that
+# could cover other definitions. Writers refuse such targets.
+BODY_EMPTY = -1  # empty or missing do-block: nothing to splice into
+BODY_AMBIGUOUS = -2  # several clauses/definitions share this name_path
+
 CALL_REF_KIND = "call"  # ExtractedRef.kind for plain call references
 
 

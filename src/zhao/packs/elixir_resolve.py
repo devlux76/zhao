@@ -28,8 +28,10 @@ from dataclasses import dataclass
 
 from tree_sitter import Node
 
-from zhao.packs import ExtractedSymbol
+from zhao.packs import BODY_EMPTY, ExtractedSymbol
 
+# do-block children that are not statements: keywords, comments and ``;``.
+_NON_STATEMENT = ("do", "end", "comment", ";")
 _DEF_KEYWORDS = ("def", "defp", "defmacro", "defmacrop")
 _KINDS = {
     "def": "function",
@@ -112,16 +114,16 @@ def head_of(def_call: Node):
 
 
 def clause_body_range(def_call: Node) -> tuple[int, int]:
-    """One clause's body: do-block contents between ``do``/``end``, or the
-    ``do:`` pair VALUE expression of a one-liner clause."""
+    """One clause's body: the first..last statement of a do-block, or the
+    ``do:`` pair VALUE expression of a one-liner clause. Comments and ``;``
+    separators outside the statements stay outside the range, and an empty
+    do-block has no splice-able body (``BODY_EMPTY``), never the whole def."""
     db = do_block(def_call)
     if db is not None:
-        # Trim to the statements themselves: the raw span between ``do`` and
-        # ``end`` carries the newline after ``do`` and the closing ``end``'s
-        # indent, which a plain-code splice would run into ``do``/``end``.
-        inner = [c for c in db.children if c.type not in ("do", "end")]
-        if inner:
-            return inner[0].start_byte, inner[-1].end_byte
+        stmts = [c for c in db.children if c.type not in _NON_STATEMENT]
+        if stmts:
+            return stmts[0].start_byte, stmts[-1].end_byte
+        return BODY_EMPTY, BODY_EMPTY
     args = arguments(def_call)
     if args is not None:
         for ch in args.children:
@@ -129,7 +131,7 @@ def clause_body_range(def_call: Node) -> tuple[int, int]:
                 for pair in ch.children:
                     if pair.type == "pair" and pair.children:
                         return pair.children[-1].start_byte, pair.children[-1].end_byte
-    return def_call.start_byte, def_call.end_byte
+    return BODY_EMPTY, BODY_EMPTY
 
 
 def module_body_range(defmodule_call: Node) -> tuple[int, int]:

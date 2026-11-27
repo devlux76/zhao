@@ -206,3 +206,19 @@ def test_unindexed_file(repo):
         res = preview_replace_body(repo, path, name, "return 1")
         assert res.ok is False
         assert res.error_code == "unindexed_file"
+
+
+# Bug 914582b review: a body that round-trips unchanged must be a zero diff,
+# even when it holds a whitespace-only line (the splice used to blank it).
+WS_LINE_SOURCE = b"def add(a, b):\n    x = a\n      \n    return x + b\n"
+WS_LINE_BODY = "x = a\n  \nreturn x + b"  # continuation relative to the body column
+
+
+def test_unchanged_body_with_whitespace_only_line_is_zero_diff(build_indexed_repo):
+    repo = build_indexed_repo({"calc.py": WS_LINE_SOURCE})
+    res = preview_replace_body(repo, "calc.py", "add", WS_LINE_BODY)
+
+    assert res.ok is True, res.validation.errors
+    assert res.new_source == WS_LINE_SOURCE
+    assert res.bytes_changed == 0
+    assert res.diff == ""

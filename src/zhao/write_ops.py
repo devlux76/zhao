@@ -38,6 +38,7 @@ from zhao.write import (
     ApplyResult,
     SpliceResult,
     _apply_failure,
+    _body_refusal,
     _bytes_changed,
     _candidates,
     _indexed_file,
@@ -108,6 +109,9 @@ def _commit(repo: Repo, path: str, preview: SpliceResult, check: bool) -> ApplyR
     pre_image = _read_pre_image(target)
     if pre_image is None or _preview_stale(preview, pre_image):
         return _apply_failure(preview, "stale_revision", checked)
+    if preview.new_source == pre_image:  # byte-identical: nothing to journal
+        return ApplyResult(applied=True, new_revision=_sha(pre_image),
+                           validation=preview.validation, check=checked)
     batch_id = uuid.uuid4().hex
     j: Journal = open_repo_journal(_store_file(repo))
     try:
@@ -142,6 +146,9 @@ def _replace_body_on(
 ) -> SpliceResult:
     """Batch-side replace_body: identical gates/splice to the frozen M2 op."""
     sym, refusal = _structural_gate(path, source, symbols, name_path, revision)
+    if refusal is not None:
+        return refusal
+    refusal = _body_refusal(path, source, sym)
     if refusal is not None:
         return refusal
     new_source = _splice(source, sym["body_start"], sym["body_end"], code, indent)

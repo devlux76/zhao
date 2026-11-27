@@ -30,6 +30,7 @@ from collections import Counter
 from tree_sitter import Node, Tree
 
 from zhao.packs import (
+    BODY_AMBIGUOUS,
     Analysis,
     ExtractedImport,
     ExtractedRef,
@@ -257,7 +258,9 @@ def _walk(tree: Tree) -> _Result:
             )
         else:
             rec.end = node.end_byte  # multi-clause merge: span to the last clause
-            rec.body_end = dbe
+            # one body range would cover the clauses between (other defs too):
+            # no single splice-able body; writers refuse (BODY_AMBIGUOUS)
+            rec.body_start = rec.body_end = BODY_AMBIGUOUS
         # every clause head is a USES site of its symbol (rename coverage).
         # Single-segment modules: target == np and NO site — rule 1 resolves
         # it (np == t, the head sits in its own scope path). Dotted modules:
