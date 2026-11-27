@@ -1,0 +1,16 @@
+{
+  "name": "zhao",
+  "owner": {
+    "name": "devlux76"
+  },
+  "metadata": {
+    "description": "Zhao: get a grip on your code. Structural code understanding and controlled, previewed edits for Claude Code."
+  },
+  "plugins": [
+    {
+      "name": "zhao",
+      "source": "./adapters/claude-code",
+      "description": "Get a grip on your code. Zhao gives Claude Code a structural map of your repository (definitions, call sites, impact) and controlled, previewed, journaled edits by symbol name instead of line numbers."
+    }
+  ]
+}

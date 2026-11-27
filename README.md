@@ -55,7 +55,8 @@ uv run zhao-mcp        # serve the tool surface over MCP (stdio)
 
 State lives in `ZHAO_STATE_DIR` when set; `GLYPHON_STATE_DIR` is still honoured
 for pre-rebrand installations. See the
-[OpenCode adapter](adapters/opencode/README.md) for registration.
+[OpenCode adapter](adapters/opencode/README.md) and the
+[Claude Code plugin](adapters/claude-code/README.md) for registration.
 
 ## License
 
