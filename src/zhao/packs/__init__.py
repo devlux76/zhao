@@ -171,17 +171,74 @@ def parse_source(pack: LanguagePack, path: str, source: bytes) -> Tree:
     Centralizes the optional ``parse_path`` dispatch so the indexer and the
     resolver pick the right grammar (TS .tsx) without widening pack signatures.
     Implementations are expected to remember_source() for the source cache.
+
+    db6a7da: results are memoized by (language, path, sha256(source)) — a
+    Tree is a pure function of those, and one incremental refresh otherwise
+    re-parses every touched file (TS grammar dispatch depends on PATH, so
+    the path is part of the key; the same bytes parsed as two paths may
+    differ). Trees are immutable and every consumer only walks them.
     """
+    # Registration runs on hits too: the source cache is smaller than this one,
+    # so a cached tree's bytes may have been evicted (b30e826 follow-up).
+    digest = remember_source(source)
+    key = (pack.language_id, path, digest)
+    tree = _TREE_CACHE.get(key)
+    if tree is not None:
+        _TREE_CACHE.move_to_end(key)
+        return tree
     parse_path = getattr(pack, "parse_path", None)
     if parse_path is not None:
-        return parse_path(path, source)
-    return pack.parse(source)
+        tree = parse_path(path, source)
+    else:
+        tree = pack.parse(source)
+    _TREE_CACHE[key] = tree
+    _TREE_CACHE.move_to_end(key)
+    while len(_TREE_CACHE) > _TREE_CACHE_MAX:
+        _TREE_CACHE.popitem(last=False)
+    return tree
 
 
 # --- content-addressed parse cache ----------------------------------------
 
 _CACHE_MAX = 128
 _SOURCE_CACHE: OrderedDict[str, bytes] = OrderedDict()
+_TREE_CACHE_MAX = 256
+_TREE_CACHE: OrderedDict[tuple, Tree] = OrderedDict()
+_EXTRACTION_CACHE: OrderedDict[tuple, Extraction] = OrderedDict()
+
+
+def extract_cached(pack: LanguagePack, path: str, source: bytes) -> Extraction:
+    """``pack.extract`` memoized by (language, suffix, sha256(source)) (db6a7da).
+
+    Extraction is a pure function of the bytes plus the grammar; the
+    incremental refresh re-extracts files it did not change (it only needs
+    their imports for the IMPORTS-edge diff), so without this every
+    apply/undo re-walked every touched tree (~10 ms/file on Elixir).
+    Returned tuples are shared: treat them, and the Extracted* items inside,
+    as read-only — the same convention as _ANALYSIS_CACHE's values."""
+    # The suffix is part of the key: it selects the grammar (TypeScript .tsx
+    # vs .ts), so identical bytes can extract differently (b30e826 follow-up).
+    # Registration runs on hits too (round 2): a cached extraction must not
+    # leave its bytes unregistered after the source cache evicted them.
+    key = (pack.language_id, grammar_suffix(path), remember_source(source))
+    hit = _EXTRACTION_CACHE.get(key)
+    if hit is not None:
+        _EXTRACTION_CACHE.move_to_end(key)
+        return hit
+    out = pack.extract(parse_source(pack, path, source), source)
+    _EXTRACTION_CACHE[key] = out
+    _EXTRACTION_CACHE.move_to_end(key)
+    while len(_EXTRACTION_CACHE) > _TREE_CACHE_MAX:
+        _EXTRACTION_CACHE.popitem(last=False)
+    return out
+
+
+def grammar_suffix(path: str) -> str:
+    """Lower-cased file suffix, which selects the grammar (.ts vs .tsx).
+
+    Every analysis/extraction cache key includes it: identical bytes under
+    two suffixes can parse, extract and analyze differently (round 2)."""
+    return Path(path).suffix.lower()
 
 
 def remember_source(source: bytes) -> str:

@@ -29,6 +29,7 @@ from pathlib import Path
 
 from zhao import graph, resolve
 from zhao.packs import ExtractedRef, pack_for_path, parse_source
+from zhao.resolve_analysis import analysis_key
 
 
 # Match csv.excel: a comma delimiter and doubled double quotes. Ladybug's
@@ -48,7 +49,7 @@ def _extract_all(repo: Path, rels: list[str]):
     files = []
     file_meta: dict[str, tuple[str, str]] = {}
     file_symbols: dict[str, list[tuple[int, str]]] = {}
-    analyses: dict[tuple[str, str], tuple] = {}
+    analyses: dict[tuple[str, str, str], tuple] = {}
     n_symbols = n_refs = 0
     repo_s = str(repo)
     for rel in rels:
@@ -64,7 +65,7 @@ def _extract_all(repo: Path, rels: list[str]):
         symbols, refs, imports = pack.extract(tree, source)
         # Uniform binding/import/export analysis behind the pack contract
         # (language-abstraction.md §2) — no ``lang`` branch on the cold path.
-        analyses[(pack.language_id, digest)] = pack.analyze(tree)
+        analyses[analysis_key(pack.language_id, rel, digest)] = pack.analyze(tree)
         try:
             st = os.stat(path_s)
         except OSError:
@@ -263,4 +264,11 @@ def bulk_index(g: graph.Graph, repo: Path, rels: list[str]):
     g._file_cache = {
         f["rel"]: (f["digest"], f["mtime_ns"], f["size"]) for f in files
     }
+    # Seed the resolution probe caches too (db6a7da): same rows, no scans.
+    g._meta_cache = {f["rel"]: (f["lang"], f["digest"]) for f in files}
+    g._defs_cache = {
+        f["rel"]: list(zip(f["sids"], [s.name_path for s in f["symbols"]]))
+        for f in files
+    }
+    g._files_gen += 1
     return len(files), n_symbols, n_refs, unresolved

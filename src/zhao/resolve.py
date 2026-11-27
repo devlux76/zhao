@@ -26,11 +26,13 @@ from zhao.resolve_analysis import (
     _ANALYSIS_CACHE,
     _ANALYSIS_CACHE_MAX,
     _analysis_for,
+    analysis_key,
 )
 from zhao.resolve_modules import (
     _exactly_one,
     _graph_exists,
     _imports_edges,
+    _imports_mapped_fn,
     _map_python_module,
     _map_ts_module,
     _module_candidates,
@@ -45,7 +47,9 @@ from zhao.resolve_modules import (
 from zhao.resolve_ts import ts_target_ids
 
 
-def _resolve_core(ref: ExtractedRef, analysis, syms, mapper, target_ids) -> int | None:
+def _resolve_core(
+    ref: ExtractedRef, analysis, syms, mapper, target_ids, vcache: dict | None = None
+) -> int | None:
     """Pure resolution rule engine (m1.md §3.5, m1.2.md §5b) — ONE implementation
     shared by the graph-backed resolve_ref and the bulk path's MapResolver
     (m1.4 §2.1), so the two paths cannot drift apart. Language-neutral: the
@@ -57,12 +61,14 @@ def _resolve_core(ref: ExtractedRef, analysis, syms, mapper, target_ids) -> int 
     mapper: module -> repo file path | None (the pack's selected present candidate).
     target_ids: (file, name_path) -> iterable of symbol ids (the pack's
         import/re-export hop; may follow ONE hop, see the pack impl).
+    vcache: optional dict enabling the per-bindings visible-import grouping
+        (db6a7da); identical results, see _visible_imports.
     """
     t = ref.target_name
     bindings, import_sites = analysis.bindings, analysis.import_sites
     # m1.2.md §5b.3: rule-1 conflict and rule-2 lookup see only imports
     # VISIBLE in the ref's scope chain (module-level + enclosing functions).
-    imports = _visible_imports(bindings, import_sites, ref)
+    imports = _visible_imports(bindings, import_sites, ref, vcache)
     # Rule 0a: any enclosing function scope binds t -> scope-uncertain. A
     # function-local wildcard import binds unknown names (m1.2.md §5b.1).
     for scope in bindings.functions:
@@ -128,7 +134,7 @@ def resolve_ref(g: graph.Graph, file: str, ref: ExtractedRef) -> int | None:
     recovered via the parse cache keyed by the stored File.sha256 (disk
     fallback, hash-verified). Without source the answer is conservatively
     None — precision first, zero false positives. The binding/import
-    analysis itself is cached per (lang, digest) so a file with N refs is
+    analysis itself is cached per (lang, suffix, digest) so a file with N refs is
     parsed once, not N times (m1.3.md §2).
 
     Symbol lookups traverse File-[:DEFINES]->Symbol instead of scanning
@@ -148,52 +154,65 @@ def resolve_ref(g: graph.Graph, file: str, ref: ExtractedRef) -> int | None:
     t = ref.target_name
     if not t or "." in t:
         return None
-    frows = graph._rows(
-        g, "MATCH (f:File {path: $p}) RETURN f.lang, f.sha256", {"p": file}
-    )
-    if not frows:
+    # db6a7da: the File-meta and own-symbol lookups come from the cached
+    # single-scan maps (maintained by replace_file/remove_file/bulk, seeded
+    # inside the txn by replace_file) — the same rows the former per-ref
+    # probes read, at dict cost. A missing File row means no metadata.
+    meta = graph.file_meta_map(g).get(file)
+    if meta is None:
         return None
-    lang, digest = frows[0]
+    lang, digest = meta
     pack = _pack_for_lang(lang)
     if pack is None:
         return None  # unsupported language: unresolved (unchanged)
     analysis = _analysis_for(g, file, lang, digest)
     if analysis is None:
         return None
-    syms = graph._rows(
-        g,
-        "MATCH (f:File {path: $p})-[:DEFINES]->(s:Symbol) RETURN s.id, s.name_path",
-        {"p": file},
-    )
+    syms = graph.defs_map(g).get(file, [])
     exists = _graph_exists(g)
+    # db6a7da: every pack's map_module is pure over (file, module, the File
+    # set), and the File set only changes through replace_file/remove_file/
+    # bulk/init_schema, which bump g._files_gen. The per-generation memo
+    # therefore returns exactly what the uncached probe would, while the
+    # Elixir candidate scans (module_candidates x ~9 exists probes per ref)
+    # collapse to one evaluation per (file, module).
+    if g._files_gen != g._map_memo_gen:
+        g._map_memo_gen = g._files_gen
+        g._map_memo = {}
+    memo = g._map_memo
+
+    def mapped_for(f: str, module: str) -> str | None:
+        key = (f, pack.language_id)
+        sub = memo.get(key)
+        if sub is None:
+            sub = {}
+            memo[key] = sub
+        if module in sub:
+            return sub[module]
+        val = pack.map_module(f, module, exists)
+        sub[module] = val
+        return val
 
     def plain_ids(f: str, n: str) -> list[int]:
-        return [
-            sid
-            for sid, np in graph._rows(
-                g,
-                "MATCH (f:File {path: $p})-[:DEFINES]->(s:Symbol) RETURN s.id, s.name_path",
-                {"p": f},
-            )
-            if np == n
-        ]
+        return [sid for sid, np in graph.defs_map(g).get(f, []) if np == n]
 
     def analysis_for(f: str):
-        rows = graph._rows(
-            g, "MATCH (f:File {path: $p}) RETURN f.lang, f.sha256", {"p": f}
-        )
+        m = graph.file_meta_map(g).get(f)
         # The hop stays within the ref's language: only same-pack files feed it.
-        if not rows or rows[0][0] != pack.language_id:
+        if m is None or m[0] != pack.language_id:
             return None
-        return _analysis_for(g, f, rows[0][0], rows[0][1])
+        return _analysis_for(g, f, m[0], m[1])
 
     def target_ids(f: str, n: str) -> list[int]:
         return pack.target_ids(
-            f, n, plain_ids, analysis_for, lambda m: pack.map_module(f, m, exists)
+            f, n, plain_ids, analysis_for, lambda m: mapped_for(f, m)
         )
 
+    if g._vcache is None:
+        g._vcache = {}
     return _resolve_core(
-        ref, analysis, syms, lambda m: pack.map_module(file, m, exists), target_ids
+        ref, analysis, syms, lambda m: mapped_for(file, m), target_ids,
+        g._vcache,
     )
 
 
@@ -205,7 +224,7 @@ class MapResolver:
     (exactly-one for Python, first-present for TS) — but answers from maps built
     once from the staged extraction instead of per-ref graph queries.
     file_meta: rel -> (lang, sha256); file_symbols: rel -> [(symbol_id,
-    name_path)]; analyses: (lang, sha256) -> Analysis (the pack's uniform
+    name_path)]; analyses: (lang, suffix, sha256) -> Analysis (the pack's uniform
     binding/import/export analysis; m3.md §3.5, language-abstraction.md §2).
     """
 
@@ -218,6 +237,7 @@ class MapResolver:
         for f, syms in file_symbols.items():
             for sid, np in syms:
                 self._by_name.setdefault((f, np), []).append(sid)
+        self._vcache: dict = {}  # per-bindings visible-import grouping (db6a7da)
 
     def map_module(self, file: str, module: str) -> str | None:
         """module -> the pack-selected present file for ``file``'s language
@@ -246,7 +266,7 @@ class MapResolver:
         pack = _pack_for_lang(lang)
         if pack is None:
             return None
-        analysis = self.analyses.get((lang, digest))
+        analysis = self.analyses.get(analysis_key(lang, file, digest))
         if analysis is None:
             return None
         syms = self.file_symbols.get(file, [])
@@ -259,7 +279,7 @@ class MapResolver:
             # The hop stays within the ref's language (same-pack guard).
             if m is None or m[0] != pack.language_id:
                 return None
-            return self.analyses.get(m)
+            return self.analyses.get(analysis_key(m[0], f, m[1]))
 
         def target_ids(f: str, n: str) -> list[int]:
             return pack.target_ids(
@@ -267,25 +287,182 @@ class MapResolver:
             )
 
         return _resolve_core(
-            ref, analysis, syms, lambda m: self.map_module(file, m), target_ids
+            ref, analysis, syms, lambda m: self.map_module(file, m), target_ids,
+            self._vcache,
         )
 
 
-def _visible_imports(bindings, import_sites, ref: ExtractedRef) -> list[ExtractedImport]:
+def _visible_imports(
+    bindings, import_sites, ref: ExtractedRef, vcache: dict | None = None
+) -> list[ExtractedImport]:
     """Imports visible in the ref's scope chain (m1.2.md §5b.3).
 
     A module-level import (no enclosing function scope) is visible everywhere.
     A function-local import is visible only to refs inside that same function
     scope (or nested within it) — a local import in sibling function g must
     not block or feed resolution of a call in f.
-    """
-    visible: list[ExtractedImport] = []
-    for sb, _eb, imp in import_sites:
-        enc = None
-        for sc in bindings.functions:
-            if sc.start_byte <= sb < sc.end_byte:
-                if enc is None or sc.start_byte > enc.start_byte:
-                    enc = sc  # innermost enclosing function scope
-        if enc is None or (enc.start_byte <= ref.start_byte < enc.end_byte):
-            visible.append(imp)
+
+    The per-ref scan costs |sites| x |functions| and dominated the apply/undo
+    refresh once the graph probes were removed (db6a7da). With ``vcache``, each
+    bindings object is grouped ONCE — module-level sites plus sites bucketed
+    by their innermost enclosing function, exactly the classification the
+    uncached loop computes — and a ref only scans the buckets. Membership is
+    identical; the returned ORDER may differ (module sites first), which is
+    inert: both consumers only test ``t in imp.names`` (rule 1) or union into
+    a ``found`` SET (rule 2)."""
+    if vcache is None:
+        visible: list[ExtractedImport] = []
+        for sb, _eb, imp in import_sites:
+            enc = None
+            for sc in bindings.functions:
+                if sc.start_byte <= sb < sc.end_byte:
+                    if enc is None or sc.start_byte > enc.start_byte:
+                        enc = sc  # innermost enclosing function scope
+            if enc is None or (enc.start_byte <= ref.start_byte < enc.end_byte):
+                visible.append(imp)
+        return visible
+    key = id(bindings)
+    hit = vcache.get(key)
+    if hit is None or hit[0] is not bindings:
+        module_sites: list[ExtractedImport] = []
+        by_scope: dict[object, list] = {}
+        for sb, _eb, imp in import_sites:
+            enc = None
+            for sc in bindings.functions:
+                if sc.start_byte <= sb < sc.end_byte:
+                    if enc is None or sc.start_byte > enc.start_byte:
+                        enc = sc
+            if enc is None:
+                module_sites.append(imp)
+            else:
+                by_scope.setdefault(enc, []).append(imp)
+        hit = (bindings, module_sites, by_scope)
+        if len(vcache) > 512:  # strong refs bound the cache's memory
+            vcache.clear()
+        vcache[key] = hit
+    visible = list(hit[1])
+    for sc, sites in hit[2].items():
+        if sc.start_byte <= ref.start_byte < sc.end_byte:
+            visible.extend(sites)
     return visible
+
+
+# --- write-pass machinery moved out of zhao.graph (500-line hook, db6a7da) --
+# graph.py re-exports both names through _RESOLVE_EXPORTS, so
+# ``from zhao.graph import refresh_resolution`` keeps working.
+
+def set_resolved(g, ref_id: int, symbol_id: int | None) -> None:
+    """Toggle a ref's resolved flag and USES edge (no silent no-ops)."""
+    if symbol_id is None:
+        g.conn.execute("MATCH (r:Ref {id: $rid}) SET r.resolved = false", {"rid": ref_id})
+        g.conn.execute("MATCH (r:Ref {id: $rid})-[e:USES]->() DELETE e", {"rid": ref_id})
+        return
+    if not graph._rows(g, "MATCH (s:Symbol {id: $sid}) RETURN s.id", {"sid": symbol_id}):
+        raise ValueError(f"set_resolved: unknown symbol id {symbol_id}")
+    g.conn.execute("MATCH (r:Ref {id: $rid}) SET r.resolved = true", {"rid": ref_id})
+    g.conn.execute(
+        "MATCH (r:Ref {id: $rid}), (s:Symbol {id: $sid}) MERGE (r)-[:USES]->(s)",
+        {"rid": ref_id, "sid": symbol_id},
+    )
+
+
+def refresh_resolution(
+    g,
+    path: str,
+    imports: list[ExtractedImport],
+    resolve,
+    *,
+    ref_rows: list | None = None,
+    enclosing: dict | None = None,
+    current: dict | None = None,
+) -> int:
+    """Deferred cross-file pass (storage.md §5) over a file's STORED refs.
+
+    The indexer walks files in sorted order, so a from-import target may not
+    be indexed yet when replace_file first runs resolution. After all files
+    are stored, this re-runs resolution and refreshes IMPORTS edges for each
+    written file. Idempotent. Returns the unresolved count.
+
+    m1.4 §2.3: callers that already hold the file's exact stored ref rows
+    (the indexer just wrote them, or batch-read them for several affected
+    files in one scan) may pass ref_rows=[(id, target_name, kind, sb, eb)]
+    and enclosing={ref_id: name_path} to skip the per-file Ref/IN_SYMBOL
+    scans. When omitted, the rows are read from the graph as before.
+    ``current`` maps ref_id -> the USES target the file's last write left
+    (None = unresolved); refs whose re-resolved answer already matches are
+    not rewritten (diff-only writes — the final state is identical).
+
+    db6a7da: the per-file transaction costs ~20 ms even when NOTHING
+    changed (ladybug BEGIN/COMMIT), and the importer refresh touches ~all
+    files of a repo per edit — 112 no-op transactions were half the undo
+    time. Reads and resolution now happen outside any transaction; a BEGIN
+    is opened only when a write actually differs (a flipped ref or a
+    changed IMPORTS edge), restoring the same final state as the former
+    unconditional DELETE-all + MERGE.
+    """
+    conn = g.conn
+    if ref_rows is None:
+        ref_rows = graph._rows(
+            g,
+            "MATCH (r:Ref) WHERE r.file = $f "
+            "RETURN r.id, r.target_name, r.kind, r.start_byte, r.end_byte",
+            {"f": path},
+        )
+    if enclosing is None:
+        enclosing = {}
+        for rid, np in graph._rows(
+            g,
+            "MATCH (r:Ref)-[:IN_SYMBOL]->(s:Symbol) WHERE r.file = $f "
+            "RETURN r.id, s.name_path",
+            {"f": path},
+        ):
+            enclosing[rid] = np
+    unresolved = 0
+    flips: list[tuple[int, int | None]] = []
+    for rid, tn, kind, sb, eb in ref_rows:
+        ref = ExtractedRef(tn, kind, sb, eb, enclosing.get(rid))
+        target = resolve(path, ref)
+        if target is None:
+            unresolved += 1
+        if current is not None and current.get(rid) == target:
+            continue
+        flips.append((rid, target))
+
+    # IMPORTS diff: mapper output (in-memory exists) vs stored edges.
+    mapped = _imports_mapped_fn(g, path)
+    want = {t for t in (mapped(imp.module) for imp in imports) if t is not None}
+    have = {
+        r[0]
+        for r in graph._rows(
+            g,
+            "MATCH (f:File {path: $p})-[:IMPORTS]->(b:File) RETURN b.path",
+            {"p": path},
+        )
+    }
+    add, drop = want - have, have - want
+    if not flips and not add and not drop:
+        return unresolved
+
+    conn.execute("BEGIN TRANSACTION")
+    try:
+        for rid, target in flips:
+            set_resolved(g, rid, target)
+        for t in sorted(drop):
+            conn.execute(
+                "MATCH (a:File {path: $p})-[e:IMPORTS]->(b:File {path: $t}) DELETE e",
+                {"p": path, "t": t},
+            )
+        for t in sorted(add):
+            conn.execute(
+                "MATCH (a:File {path: $p}), (b:File {path: $t}) "
+                "MERGE (a)-[:IMPORTS]->(b)",
+                {"p": path, "t": t},
+            )
+        conn.execute("COMMIT")
+        return unresolved
+    except Exception:
+        try:
+            conn.execute("ROLLBACK")
+        except Exception:
+            pass
+        raise
