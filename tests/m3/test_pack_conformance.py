@@ -155,7 +155,8 @@ def _scenarios(lang: str) -> dict:
                 },
                 {("app.ex", "Helper__double/1", "helper.ex", "Helper/double/1"),
                  ("app.ex", "App/caller/1", "app.ex", "App/caller/1"),
-                 ("helper.ex", "Helper/double/1", "helper.ex", "Helper/double/1")},
+                 ("helper.ex", "Helper/double/1", "helper.ex", "Helper/double/1"),
+                 ("app.ex", "mod:Helper", "helper.ex", "Helper")},  # module ref
             ),
             "default_arity": (
                 {
@@ -174,7 +175,8 @@ def _scenarios(lang: str) -> dict:
                 },
                 {("app.ex", "Helper__triple/1", "helper.ex", "Helper/triple/2"),
                  ("app.ex", "App/caller/1", "app.ex", "App/caller/1"),
-                 ("helper.ex", "Helper/triple/2", "helper.ex", "Helper/triple/2")},
+                 ("helper.ex", "Helper/triple/2", "helper.ex", "Helper/triple/2"),
+                 ("app.ex", "mod:Helper", "helper.ex", "Helper")},  # module ref
             ),
             "arity_refusal": (
                 {
@@ -193,7 +195,8 @@ def _scenarios(lang: str) -> dict:
                 },
                 # call arity 1 != declared arity 2 and no default: refuse.
                 {("app.ex", "App/caller/1", "app.ex", "App/caller/1"),
-                 ("helper.ex", "Helper/triple/2", "helper.ex", "Helper/triple/2")},
+                 ("helper.ex", "Helper/triple/2", "helper.ex", "Helper/triple/2"),
+                 ("app.ex", "mod:Helper", "helper.ex", "Helper")},  # module ref
             ),
             "ambiguous_refusal": (
                 {
@@ -213,9 +216,13 @@ def _scenarios(lang: str) -> dict:
                     ),
                 },
                 # the short name Helper binds TWO different modules: every
-                # Helper-qualified call refuses (zero-FP); heads resolve.
+                # Helper-qualified call refuses (zero-FP); heads resolve. The
+                # directive ARGUMENTS name absolute modules (bug 2504510):
+                # alias Helper refs Helper; Other.Helper has no conventional
+                # candidate (other/helper.ex absent), so that ref refuses.
                 {("app.ex", "App/caller/1", "app.ex", "App/caller/1"),
-                 ("helper.ex", "Helper/double/1", "helper.ex", "Helper/double/1")},
+                 ("helper.ex", "Helper/double/1", "helper.ex", "Helper/double/1"),
+                 ("app.ex", "mod:Helper", "helper.ex", "Helper")},
             ),
             "unsupported_import": (
                 {

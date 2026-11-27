@@ -78,20 +78,26 @@ def definition_range(source: bytes, path: str, sym: dict, old_name: str) -> tupl
 
 
 def reference_name_range(
-    pack: LanguagePack, tree: Tree, start: int, end: int, old: bytes
+    pack: LanguagePack, tree: Tree, start: int, end: int, old: bytes,
+    own: bytes | None = None,
 ) -> tuple[int, int] | None:
     """Select the referenced identifier from the exact AST node of a USES edge.
 
     The language-specific node walk lives in the pack's ``reference_name_node``
     hook; core only finds the exact node by byte range and checks the name.
+    When that hook declines (None), an OPTIONAL ``reference_segment_range``
+    hook may still return a byte range: Elixir module refs select which part
+    of a dotted alias token the rename rewrites, given the definition's own
+    written name ``own`` (bug 2504510). Packs without the hook are unchanged.
     """
     node = tree.root_node.named_descendant_for_byte_range(start, end)
     if node is None or (node.start_byte, node.end_byte) != (start, end):
         return None
     ident = pack.reference_name_node(node)
-    if ident is None or ident.text != old:
-        return None
-    return ident.start_byte, ident.end_byte
+    if ident is not None:
+        return (ident.start_byte, ident.end_byte) if ident.text == old else None
+    segment = getattr(pack, "reference_segment_range", None)
+    return segment(node, old, own) if segment is not None else None
 
 
 def import_bindings(file: str, source: bytes, symbols: list[dict]) -> list[ImportBinding]:
