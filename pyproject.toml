@@ -20,6 +20,7 @@ dependencies = [
 ]
 
 [project.scripts]
+zhao = "zhao.cli:main"
 zhao-mcp = "zhao.mcp_server:main"
 
 [project.optional-dependencies]
@@ -30,6 +31,7 @@ packages = ["src/zhao"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+markers = ["container: runs a real Docker container with a local check image"]
 # Repo root importable under ANY pytest invocation (console script included):
 # tests/m3/test_splice_whitespace.py imports eval.dogfood.oracle (namespace
 # package) for the engine/oracle agreement check.

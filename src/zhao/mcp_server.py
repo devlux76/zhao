@@ -106,6 +106,7 @@ _MESSAGES = {
     "ambiguous_target": "name_path matches more than one symbol. Disambiguate using the attached candidates.",
     "stale_revision": "The file changed since the pinned revision. Re-read for the current revision and retry.",
     "syntax_rejected": "The replacement body does not parse. Fix the code (see validation.errors) and retry.",
+    "check_failed": "The container check blocked the write. See check for diagnostics.",
     "unindexed_file": "The path is not in the index. Run activate_repo or reindex, then retry.",
     "store_locked": "Another process holds this repo's store lock. Wait for it to finish (serialize calls), then retry activate_repo.",
 }
@@ -126,6 +127,7 @@ def _err(
     callers=None,
     occurrences=None,
     uncertainty=None,
+    check=None,
 ) -> CallToolResult:
     """Structured refusal; actionable attachments live INSIDE ``error``.
 
@@ -144,6 +146,7 @@ def _err(
         envelope["error"]["uncertainty"] = uncertainty
     if validation is not None:  # syntax_rejected: top-level sibling of error
         envelope["validation"] = _val(validation)
+    envelope.update(check_block(check))
     return CallToolResult(
         content=[TextContent(type="text", text=json.dumps(envelope))], is_error=True
     )
@@ -158,6 +161,7 @@ def _write_refusal(res) -> CallToolResult:
     return _err(
         res.error_code, candidates=res.candidates or None, validation=validation,
         callers=res.callers or None, occurrences=res.occurrences or None,
+        check=getattr(res, "check", None),
     )
 
 
@@ -358,17 +362,18 @@ def replace_body(
     revision: str | None = None,
     indent: str = "    ",
     apply: bool = False,
+    check: bool = False,
 ) -> CallToolResult:
     if _active is None:
         return _no_active()
     if apply:
-        res = write.apply_replace_body(_active, path, name_path, code, revision, indent)
+        res = write.apply_replace_body(_active, path, name_path, code, revision, indent, check=check)
         if not res.applied:
             return _write_refusal(res)
         return _ok(
             {"applied": True, "new_revision": res.new_revision, "batch_id": res.batch_id,
              "diff": res.diff, "bytes_changed": res.bytes_changed,
-             "validation": _val(res.validation)}
+             "validation": _val(res.validation), **check_block(res.check)}
         )
     res = write.preview_replace_body(_active, path, name_path, code, revision, indent)
     if not res.ok:
@@ -448,9 +453,7 @@ def reindex() -> CallToolResult:
     return _ok(read.status(_active))
 
 
-# M3.4: the five additive tools register on this SAME server instance, so the
-# stdio and streamable-HTTP transports expose identical tool sets/schemas.
-from zhao.mcp_surface import register_surface  # noqa: E402
+from zhao.mcp_surface import check_block, register_surface  # noqa: E402
 
 register_surface(
     server,

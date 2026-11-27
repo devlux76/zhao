@@ -34,6 +34,7 @@ import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from zhao import container_check
 from zhao.graph import _rows
 from zhao.indexer import index_repo
 from zhao.journal import Journal, atomic_write, open_repo_journal, record
@@ -87,6 +88,7 @@ class ApplyResult:
     candidates: list[dict] = field(default_factory=list)
     callers: list[dict] = field(default_factory=list)
     occurrences: list[int] = field(default_factory=list)
+    check: container_check.CheckResult | None = None
 
 
 def _sha(data: bytes) -> str:
@@ -270,12 +272,13 @@ def _store_file(repo: Repo) -> Path:
 
 
 def _apply_failure(
-    result: SpliceResult, error_code: str | None = None
+    result: SpliceResult, error_code: str | None = None,
+    check: container_check.CheckResult | None = None,
 ) -> ApplyResult:
     """Structured refusal carrying the preview's attachments unchanged.
 
     ``error_code`` overrides the preview's own code for a gate that fails at
-    apply time (currently only the m3.md §3.6 stale-revision re-check).
+    apply time.
     """
     return ApplyResult(
         applied=False,
@@ -286,6 +289,7 @@ def _apply_failure(
         candidates=result.candidates,
         callers=result.callers,
         occurrences=result.occurrences,
+        check=check,
     )
 
 
@@ -299,6 +303,13 @@ def _preview_stale(preview: SpliceResult, disk: bytes) -> bool:
     return preview.source_revision is not None and _sha(disk) != preview.source_revision
 
 
+def _read_pre_image(target: Path) -> bytes | None:
+    try:
+        return target.read_bytes()
+    except (FileNotFoundError, IsADirectoryError, NotADirectoryError):
+        return None
+
+
 def apply_replace_body(
     repo: Repo,
     path: str,
@@ -306,6 +317,8 @@ def apply_replace_body(
     code: str,
     revision: str | None = None,
     indent: str = "    ",
+    *,
+    check: bool = False,
 ) -> ApplyResult:
     """Preview first; on success: journal, atomic write, reindex.
 
@@ -319,16 +332,22 @@ def apply_replace_body(
     if not preview.ok:
         return _apply_failure(preview)
 
+    contents = {path: preview.new_source}
+    checked = container_check.check_repo(repo.root, contents, contents) if check else None
+    if checked is not None and not checked.ok:
+        return _apply_failure(preview, "check_failed", checked)
+
     target = repo.root / path
-    pre_image = target.read_bytes()
-    if _preview_stale(preview, pre_image):
-        return _apply_failure(preview, "stale_revision")
+    pre_image = _read_pre_image(target)
+    if pre_image is None or _preview_stale(preview, pre_image):
+        return _apply_failure(preview, "stale_revision", checked)
     pre_revision = _sha(pre_image)
     post_revision = _sha(preview.new_source)
     batch_id = uuid.uuid4().hex
     j: Journal = open_repo_journal(_store_file(repo))
     try:
-        record(j, batch_id, path, pre_image, pre_revision, post_revision)
+        record(j, batch_id, path, pre_image, pre_revision, post_revision,
+               check_digests=checked.digests if checked else None)
         atomic_write(target, preview.new_source)
         # Incremental indexer: the graph is non-empty, so it takes its per-file
         # transactional path (only the written file + affected importers change).
@@ -343,6 +362,7 @@ def apply_replace_body(
         validation=preview.validation,
         diff=preview.diff,
         bytes_changed=preview.bytes_changed,
+        check=checked,
     )
 
 

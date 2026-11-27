@@ -29,6 +29,7 @@ from __future__ import annotations
 import textwrap
 import uuid
 
+from zhao import container_check
 from zhao.indexer import index_repo
 from zhao.journal import Journal, atomic_write, open_repo_journal, record
 from zhao.packs import pack_for_path, parse_source
@@ -42,6 +43,7 @@ from zhao.write import (
     _candidates,
     _indexed_file,
     _preview_stale,
+    _read_pre_image,
     _refusal,
     _sha,
     _splice,
@@ -119,21 +121,21 @@ def _finish(path: str, source: bytes, new_source: bytes) -> SpliceResult:
     )
 
 
-def _commit(repo: Repo, path: str, preview: SpliceResult) -> ApplyResult:
-    """Journal-first apply: ONE entry, ONE atomic write, ONE reindex.
-
-    Re-verifies disk against the preview's exact source immediately before
-    journaling (m3.md §3.6): a race refusal mutates neither file nor journal
-    and carries the preview's attachments unchanged.
-    """
+def _commit(repo: Repo, path: str, preview: SpliceResult, check: bool) -> ApplyResult:
+    """Check the proposal, re-verify disk, then journal, write, and reindex."""
+    contents = {path: preview.new_source}
+    checked = container_check.check_repo(repo.root, contents, contents) if check else None
+    if checked is not None and not checked.ok:
+        return _apply_failure(preview, "check_failed", checked)
     target = repo.root / path
-    pre_image = target.read_bytes()
-    if _preview_stale(preview, pre_image):
-        return _apply_failure(preview, "stale_revision")
+    pre_image = _read_pre_image(target)
+    if pre_image is None or _preview_stale(preview, pre_image):
+        return _apply_failure(preview, "stale_revision", checked)
     batch_id = uuid.uuid4().hex
     j: Journal = open_repo_journal(_store_file(repo))
     try:
-        record(j, batch_id, path, pre_image, _sha(pre_image), _sha(preview.new_source))
+        record(j, batch_id, path, pre_image, _sha(pre_image), _sha(preview.new_source),
+               check_digests=checked.digests if checked else None)
         atomic_write(target, preview.new_source)
         index_repo(repo.root, repo.graph)
     finally:
@@ -145,6 +147,7 @@ def _commit(repo: Repo, path: str, preview: SpliceResult) -> ApplyResult:
         validation=preview.validation,
         diff=preview.diff,
         bytes_changed=preview.bytes_changed,
+        check=checked,
     )
 
 
@@ -319,13 +322,12 @@ def apply_insert_adjacent(
     name_path: str,
     position: str,
     code: str,
-    revision: str | None = None,
+    revision: str | None = None, *, check: bool = False,
 ) -> ApplyResult:
-    """Preview first; on success journal, atomic write, reindex."""
     preview = preview_insert_adjacent(repo, path, name_path, position, code, revision)
     if not preview.ok:
         return _apply_failure(preview)
-    return _commit(repo, path, preview)
+    return _commit(repo, path, preview, check)
 
 
 def preview_delete(
@@ -339,13 +341,12 @@ def preview_delete(
 
 
 def apply_delete(
-    repo: Repo, path: str, name_path: str, revision: str | None = None
+    repo: Repo, path: str, name_path: str, revision: str | None = None, *, check: bool = False
 ) -> ApplyResult:
-    """Preview first; on success journal, atomic write, reindex."""
     preview = preview_delete(repo, path, name_path, revision)
     if not preview.ok:
         return _apply_failure(preview)
-    return _commit(repo, path, preview)
+    return _commit(repo, path, preview, check)
 
 
 def preview_text_edit(
@@ -359,13 +360,12 @@ def preview_text_edit(
 
 
 def apply_text_edit(
-    repo: Repo, path: str, find: str, replace: str, revision: str | None = None
+    repo: Repo, path: str, find: str, replace: str, revision: str | None = None, *, check: bool = False
 ) -> ApplyResult:
-    """Preview first; on success journal, atomic write, reindex."""
     preview = preview_text_edit(repo, path, find, replace, revision)
     if not preview.ok:
         return _apply_failure(preview)
-    return _commit(repo, path, preview)
+    return _commit(repo, path, preview, check)
 
 
 # --- batch transaction (m3.md §3.2: all-or-nothing, ONE journal entry) -------
@@ -490,11 +490,11 @@ def preview_batch(
 
 
 def apply_batch(
-    repo: Repo, path: str, ops: list[dict], revision: str | None = None
+    repo: Repo, path: str, ops: list[dict], revision: str | None = None, *, check: bool = False
 ) -> ApplyResult:
     """All-or-nothing: ONE journal entry (pre-batch image), ONE atomic write,
     ONE reindex. Existing per-file undo_last restores the whole pre-batch."""
     preview = preview_batch(repo, path, ops, revision)
     if not preview.ok:
         return _apply_failure(preview)
-    return _commit(repo, path, preview)
+    return _commit(repo, path, preview, check)

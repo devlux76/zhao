@@ -6,8 +6,8 @@ Red-first: the current ``main()`` ignores argv and runs stdio only, so
 binds the HTTP port (probed: connection refused). Every HTTP leg here therefore
 fails at connect — a clean, timeout-bounded CONNECTION red, never a hang. The
 stdio legs for the frozen read/replace_body requests still succeed, so those
-parity cases fail specifically on the HTTP side. The 17-tool surface assertion
-over stdio is a BEHAVIORAL red (12 tools today). Shared helpers: m3.http_util.
+parity cases fail specifically on the HTTP side. Exact-set assertions lock
+down the public tool names on both transports. Shared helpers: m3.http_util.
 
 Parity strategy (flagged): two equivalent fresh fixtures per case (identical
 bytes, distinct roots + state dirs), one per transport; payloads compared
@@ -20,8 +20,8 @@ subprocess always reaped.
 import json
 
 from m2.conftest import WRITE_SOURCES
+from m2.mcp_util import EXPECTED_TOOLS
 from m3.http_util import (
-    EXPECTED_TOOLS_17,
     activate,
     connected,
     connected_http,
@@ -43,15 +43,14 @@ STALE = "0" * 64
 # --- initialize / tools/list (m3-tests §4 row 1) -----------------------------
 
 
-def test_stdio_surface_tool_set_is_17(tmp_path):
-    """Behavioral red: the surface extension must add 5 tools to the frozen 12."""
+def test_stdio_surface_tool_set(tmp_path):
     root = mk_repo(tmp_path / "proj", WRITE_SOURCES)
     params = stdio_params(root, tmp_path / "state", tmp_path)
 
     async def body():
         async with connected(params) as (session, _):
             res = await session.list_tools()
-            assert {t.name for t in res.tools} == EXPECTED_TOOLS_17
+            assert {t.name for t in res.tools} == EXPECTED_TOOLS
 
     run(body())
 
@@ -69,13 +68,13 @@ def test_http_initialize_server_info_and_tools_capability(tmp_path):
     run(body())
 
 
-def test_http_tools_list_17_and_descriptions(tmp_path):
+def test_http_tools_list_and_descriptions(tmp_path):
     root = mk_repo(tmp_path / "proj", WRITE_SOURCES)
 
     async def body():
         async with http_session(root, tmp_path / "state", tmp_path) as session:
             res = await session.list_tools()
-            assert {t.name for t in res.tools} == EXPECTED_TOOLS_17
+            assert {t.name for t in res.tools} == EXPECTED_TOOLS
             for tool in res.tools:
                 assert isinstance(tool.description, str) and tool.description.strip()
 
@@ -94,7 +93,7 @@ def test_tools_list_parity_stdio_http(tmp_path):
         with http_server(root_h, tmp_path / "hs", tmp_path) as hs:
             async with connected_http(hs.url) as (h_sess, _):
                 h_tools = {t.name: t.model_dump(mode="json") for t in (await h_sess.list_tools()).tools}
-        assert set(s_tools) == EXPECTED_TOOLS_17
+        assert set(s_tools) == EXPECTED_TOOLS
         assert json.dumps(s_tools, sort_keys=True) == json.dumps(h_tools, sort_keys=True)
 
     run(body())

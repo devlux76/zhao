@@ -1,4 +1,4 @@
-"""M3.4 MCP surface extension — the five additive tools (m3.md §3.4).
+"""Additional read and write tools for the shared MCP server.
 
 Registered onto the SAME ``MCPServer`` instance that serves stdio, so stdio and
 streamable-HTTP are byte-identical by construction. Kept in this module so
@@ -15,10 +15,17 @@ uncertainty), and ``syntax_rejected`` keeps its top-level validation sibling.
 
 from __future__ import annotations
 
-from mcp_types import CallToolResult
+from dataclasses import asdict
 
+from mcp_types import CallToolResult, ToolAnnotations
+
+from zhao import container_check
 from zhao import rename as rename_lib
 from zhao import write
+
+
+def check_block(result: container_check.CheckResult | None) -> dict:
+    return {"check": asdict(result)} if result is not None else {}
 
 
 def _write_envelope(res, applied: bool, ok, val, refusal) -> CallToolResult:
@@ -30,6 +37,7 @@ def _write_envelope(res, applied: bool, ok, val, refusal) -> CallToolResult:
             "applied": True, "new_revision": res.new_revision,
             "batch_id": res.batch_id, "diff": res.diff,
             "bytes_changed": res.bytes_changed, "validation": val(res.validation),
+            **check_block(res.check),
         })
     if not res.ok:
         return refusal(res)
@@ -49,7 +57,20 @@ def register_surface(
     val,
     write_refusal,
 ) -> None:
-    """Attach the five additive tools to ``server`` (called once at import)."""
+    """Attach tools to the same server used by both MCP transports."""
+
+    @server.tool(
+        name="check",
+        annotations=ToolAnnotations(read_only_hint=True),
+        description=(
+            "Check repository-relative files (or all tracked supported files if omitted) "
+            "using local Docker images. Read-only. Returns pass/fail, image digests, "
+            "exit codes, output and mapped diagnostics. No active repo required."
+        ),
+        structured_output=False,
+    )
+    def check(repo_path: str, files: list[str] | None = None) -> CallToolResult:
+        return ok(asdict(container_check.check_repo(repo_path, files)))
 
     @server.tool(
         name="insert_adjacent",
@@ -74,13 +95,14 @@ def register_surface(
         code: str,
         revision: str | None = None,
         apply: bool = False,
+        check: bool = False,
     ) -> CallToolResult:
         repo = get_active()
         if repo is None:
             return no_active()
         if apply:
             res = write.apply_insert_adjacent(
-                repo, path, name_path, position, code, revision
+                repo, path, name_path, position, code, revision, check=check
             )
         else:
             res = write.preview_insert_adjacent(
@@ -108,12 +130,13 @@ def register_surface(
         name_path: str,
         revision: str | None = None,
         apply: bool = False,
+        check: bool = False,
     ) -> CallToolResult:
         repo = get_active()
         if repo is None:
             return no_active()
         if apply:
-            res = write.apply_delete(repo, path, name_path, revision)
+            res = write.apply_delete(repo, path, name_path, revision, check=check)
         else:
             res = write.preview_delete(repo, path, name_path, revision)
         return _write_envelope(res, apply, ok, val, write_refusal)
@@ -140,12 +163,13 @@ def register_surface(
         replace: str,
         revision: str | None = None,
         apply: bool = False,
+        check: bool = False,
     ) -> CallToolResult:
         repo = get_active()
         if repo is None:
             return no_active()
         if apply:
-            res = write.apply_text_edit(repo, path, find, replace, revision)
+            res = write.apply_text_edit(repo, path, find, replace, revision, check=check)
         else:
             res = write.preview_text_edit(repo, path, find, replace, revision)
         return _write_envelope(res, apply, ok, val, write_refusal)
@@ -172,12 +196,13 @@ def register_surface(
         ops: list[dict],
         revision: str | None = None,
         apply: bool = False,
+        check: bool = False,
     ) -> CallToolResult:
         repo = get_active()
         if repo is None:
             return no_active()
         if apply:
-            res = write.apply_batch(repo, path, ops, revision)
+            res = write.apply_batch(repo, path, ops, revision, check=check)
         else:
             res = write.preview_batch(repo, path, ops, revision)
         return _write_envelope(res, apply, ok, val, write_refusal)
@@ -211,25 +236,26 @@ def register_surface(
         revision: str | None = None,
         strict: bool = True,
         apply: bool = False,
+        check: bool = False,
     ) -> CallToolResult:
         repo = get_active()
         if repo is None:
             return no_active()
         if apply:
             res = rename_lib.apply_rename(
-                repo, path, name_path, new_name, revision, strict
+                repo, path, name_path, new_name, revision, strict, check=check
             )
             if not res.applied:
                 return err(
                     res.error_code, candidates=res.candidates or None,
-                    uncertainty=res.uncertainty or None,
+                    uncertainty=res.uncertainty or None, check=res.check,
                 )
             return ok({
                 "applied": True, "batch_id": res.batch_id,
                 "new_revisions": res.new_revisions, "sites": res.sites,
                 "warnings": res.warnings, "uncertainty": res.uncertainty,
                 "diff": res.diff, "bytes_changed": res.bytes_changed,
-                "candidates": res.candidates,
+                "candidates": res.candidates, **check_block(res.check),
             })
         res = rename_lib.preview_rename(
             repo, path, name_path, new_name, revision, strict

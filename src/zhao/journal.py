@@ -25,6 +25,7 @@ regular files.
 """
 
 import hashlib
+import json
 import os
 import sqlite3
 import stat
@@ -58,9 +59,25 @@ CREATE TABLE IF NOT EXISTS undo_entries (
     pre_image BLOB NOT NULL,
     pre_revision TEXT NOT NULL,
     post_revision TEXT NOT NULL,
-    recorded_at INTEGER NOT NULL DEFAULT 0
+    recorded_at INTEGER NOT NULL DEFAULT 0,
+    check_digests TEXT
 )
 """
+
+
+def _open(path: Path) -> Journal:
+    conn = sqlite3.connect(path)
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        conn.execute(_SCHEMA)
+        columns = {column[1] for column in conn.execute("PRAGMA table_info(undo_entries)")}
+        if "check_digests" not in columns:
+            conn.execute("ALTER TABLE undo_entries ADD COLUMN check_digests TEXT")
+        conn.commit()
+    except BaseException:
+        conn.close()
+        raise
+    return Journal(path=path, conn=conn)
 
 
 def open_journal(store_dir: Path) -> Journal:
@@ -72,11 +89,7 @@ def open_journal(store_dir: Path) -> Journal:
     """
     store_dir = Path(store_dir)
     store_dir.mkdir(parents=True, exist_ok=True)
-    path = store_dir / "journal.db"
-    conn = sqlite3.connect(path)
-    conn.execute(_SCHEMA)
-    conn.commit()
-    return Journal(path=path, conn=conn)
+    return _open(store_dir / "journal.db")
 
 
 def repo_journal_path(store_file: Path) -> Path:
@@ -150,10 +163,7 @@ def open_repo_journal(store_file: Path) -> Journal:
     path = repo_journal_path(store_file)
     path.parent.mkdir(parents=True, exist_ok=True)
     _migrate_shared_journal(store_file.parent)
-    conn = sqlite3.connect(path)
-    conn.execute(_SCHEMA)
-    conn.commit()
-    return Journal(path=path, conn=conn)
+    return _open(path)
 
 
 def record(
@@ -163,13 +173,16 @@ def record(
     pre_image: bytes,
     pre_revision: str,
     post_revision: str,
+    *,
+    check_digests: dict[str, str] | None = None,
 ) -> None:
     """Append a batch's pre-image for ``path`` (write-ahead: call before write)."""
     j.conn.execute(
         "INSERT INTO undo_entries "
-        "(batch_id, path, pre_image, pre_revision, post_revision) "
-        "VALUES (?, ?, ?, ?, ?)",
-        (batch_id, path, sqlite3.Binary(pre_image), pre_revision, post_revision),
+        "(batch_id, path, pre_image, pre_revision, post_revision, check_digests) "
+        "VALUES (?, ?, ?, ?, ?, ?)",
+        (batch_id, path, sqlite3.Binary(pre_image), pre_revision, post_revision,
+         json.dumps(check_digests, sort_keys=True) if check_digests is not None else None),
     )
     j.conn.commit()
 

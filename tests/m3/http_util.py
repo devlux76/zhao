@@ -50,13 +50,6 @@ from m2.mcp_util import (  # noqa: F401 (reused transport-agnostic helpers)
     TIMEOUT, activate, call, connected, err, ok, run,
 )
 
-# The 12 frozen stdio tools + the 5 M3.4 additions (m3.md §3.4).
-EXPECTED_TOOLS_17 = {
-    "activate_repo", "status", "outline", "inspect", "where", "uses",
-    "impact", "search", "diagnostics", "replace_body", "undo", "reindex",
-    "insert_adjacent", "delete", "text_edit", "apply_batch", "rename",
-}
-
 _PORT_WAIT = 15  # seconds; a server that never binds is a clean failure
 _BATCH_RE = re.compile(r'"batch_id": "[0-9a-f]{32}"')
 
