@@ -75,10 +75,10 @@ def test_mcp_server_identity() -> None:
 
 
 def test_opencode_adapter_registers_zhao() -> None:
-    snippet = json.loads(
-        (ROOT / "adapters" / "opencode" / "opencode.json.snippet").read_text()
+    config = json.loads(
+        (ROOT / "adapters" / "opencode" / "opencode.json").read_text()
     )
-    servers = snippet["mcp"]["servers"]
+    servers = config["mcp"]["servers"]
     assert list(servers) == ["zhao"]
     assert servers["zhao"]["command"] == ["zhao-mcp"]
 

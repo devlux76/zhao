@@ -51,7 +51,7 @@ from zhao.packs.go_resolve import (
     qualified_target,
     target_ids as _go_target_ids,
 )
-from zhao.packs.rename import definition_at, name_range
+from zhao.packs.rename import definition_at, name_range, reference_name
 
 _PARSER = Parser(Language(tree_sitter_go.language()))
 _DECLS = ("function_declaration", "method_declaration")
@@ -94,6 +94,14 @@ class GoPack:
     def rename_import_sites(self, tree: Tree) -> tuple[()]:
         # Package imports have no source identifier naming the imported symbol.
         return ()
+
+    def reference_name_node(self, node: Node) -> Node | None:
+        return reference_name(
+            node,
+            {"call_expression": ("function",)},
+            {"selector_expression": "field"},
+            ("identifier", "field_identifier"),
+        )
 
     def parse(self, source: bytes) -> Tree:
         remember_source(source)

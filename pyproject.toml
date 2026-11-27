@@ -31,6 +31,10 @@ packages = ["src/zhao"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+# Zhao tests index real repos (~1 GB of tmp per full run). /tmp is a RAM tmpfs
+# with a per-user quota shared by parallel agents: keep only failed tests' dirs.
+tmp_path_retention_policy = "failed"
+tmp_path_retention_count = 1
 markers = ["container: runs a real Docker container with a local check image"]
 # Repo root importable under ANY pytest invocation (console script included):
 # tests/m3/test_splice_whitespace.py imports eval.dogfood.oracle (namespace

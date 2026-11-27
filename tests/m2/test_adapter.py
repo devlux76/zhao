@@ -24,8 +24,8 @@ def _command_text(entry) -> str:
     return str(cmd)
 
 
-def test_snippet_valid_json_with_mcp_local_zhao_entry():
-    path = ADAPTERS / "opencode.json.snippet"
+def test_config_valid_json_with_mcp_local_zhao_entry():
+    path = ADAPTERS / "opencode.json"
     data = json.loads(path.read_text())  # FileNotFoundError until adapter lands
     assert isinstance(data, dict) and "mcp" in data
     mcp = data["mcp"]

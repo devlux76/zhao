@@ -23,7 +23,7 @@ from zhao import container_check
 from zhao.graph import _rows
 from zhao.indexer import index_repo  # top-level binding (spy convention, pinned)
 from zhao.journal import Journal, atomic_write, open_repo_journal, record
-from zhao.packs import ExtractedRef, pack_for_path, parse_source
+from zhao.packs import CALL_REF_KIND, ExtractedRef, pack_for_path, parse_source
 from zhao.read import Repo, indexed_outline, outline
 from zhao.rename_sites import (
     ImportBinding,
@@ -135,7 +135,7 @@ def _binding_resolves(repo: Repo, b: ImportBinding, target_id: int) -> bool:
     exactly when the stored graph resolves it.
     """
     ref = ExtractedRef(
-        b.bound_name, "call", b.start_byte,
+        b.bound_name, CALL_REF_KIND, b.start_byte,
         b.start_byte + len(b.bound_name.encode("utf-8")), None,
     )
     return resolve_ref(repo.graph, b.file, ref) == target_id
@@ -307,7 +307,7 @@ def preview_rename(
     trees = {f: parse_source(pack_for_path(f), f, sources[f]) for f in use_files}
     use_sites: list[dict] = []
     for f, sb, eb, _tn, _enc in use_rows:
-        rng = reference_name_range(trees[f], sb, eb, old_b)
+        rng = reference_name_range(pack_for_path(f), trees[f], sb, eb, old_b)
         if rng is not None:
             use_sites.append({"file": f, "start_byte": rng[0], "end_byte": rng[1], "kind": "use"})
 

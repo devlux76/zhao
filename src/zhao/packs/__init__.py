@@ -30,6 +30,9 @@ class ExtractedSymbol:
     body_end: int
 
 
+CALL_REF_KIND = "call"  # ExtractedRef.kind for plain call references
+
+
 @dataclass(frozen=True)
 class ExtractedRef:
     target_name: str  # canonical_target() of identifier/dotted text (single-line)
@@ -114,6 +117,11 @@ class LanguagePack(Protocol):
 
     def rename_import_sites(self, tree: Tree) -> Iterable[RenameImportSite]:
         """Source-name nodes of imports that may need edits during rename."""
+        ...
+
+    def reference_name_node(self, node: Node) -> Node | None:
+        """Identifier naming the referenced symbol in the exact AST node of a
+        USES edge, or None (not renameable here). Core checks its text."""
         ...
 
     # --- resolution capabilities (language-abstraction.md §2) --------------
