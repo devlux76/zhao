@@ -115,8 +115,13 @@ def clause_body_range(def_call: Node) -> tuple[int, int]:
     """One clause's body: do-block contents between ``do``/``end``, or the
     ``do:`` pair VALUE expression of a one-liner clause."""
     db = do_block(def_call)
-    if db is not None and len(db.children) >= 2:
-        return db.children[0].end_byte, db.children[-1].start_byte
+    if db is not None:
+        # Trim to the statements themselves: the raw span between ``do`` and
+        # ``end`` carries the newline after ``do`` and the closing ``end``'s
+        # indent, which a plain-code splice would run into ``do``/``end``.
+        inner = [c for c in db.children if c.type not in ("do", "end")]
+        if inner:
+            return inner[0].start_byte, inner[-1].end_byte
     args = arguments(def_call)
     if args is not None:
         for ch in args.children:
