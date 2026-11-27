@@ -26,6 +26,7 @@ from zhao.packs import (
     ExtractedSymbol,
     cached_source,
 )
+from zhao.stamp import invalidate_stale_elixir
 
 _ID_MASK = 0x7FFF_FFFF_FFFF_FFFF
 
@@ -92,7 +93,7 @@ _SCHEMA = (
     "CREATE NODE TABLE IF NOT EXISTS Symbol("
     "id INT64, file STRING, name_path STRING, kind STRING, "
     "start_byte INT64, end_byte INT64, body_start INT64, body_end INT64, "
-    "sig_hash STRING, PRIMARY KEY(id))",
+    "sig_hash STRING, body_status STRING, PRIMARY KEY(id))",
     "CREATE NODE TABLE IF NOT EXISTS Ref("
     "id INT64, file STRING, target_name STRING, kind STRING, "
     "start_byte INT64, end_byte INT64, resolved BOOL, PRIMARY KEY(id))",
@@ -112,13 +113,7 @@ def init_schema(g: Graph) -> None:
     except Exception as exc:
         if "already has property" not in str(exc):
             raise
-    # Invalidate pre-7730be8 Elixir ranges that escaped their defining block.
-    g.conn.execute(
-        "MATCH (f:File)-[:DEFINES]->(m:Symbol), (f)-[:DEFINES]->(s:Symbol) "
-        "WHERE f.lang = 'elixir' AND f.sha256 <> '' AND m.kind = 'module' "
-        "AND s.name_path STARTS WITH (m.name_path + '/') AND m.start_byte < s.start_byte "
-        "AND s.start_byte < m.end_byte AND m.end_byte < s.end_byte SET f.sha256 = ''"
-    )
+    invalidate_stale_elixir(g)  # stale Elixir ranges + extraction stamp
     g._file_cache = None
     g._meta_cache = None
     g._files_gen += 1  # invalidate the map memo across store opens/migrations
@@ -268,7 +263,7 @@ def replace_file(
                 "UNWIND range(1, size($ids)) AS i CREATE (s:Symbol {"
                 "id: $ids[i], file: $files[i], name_path: $nps[i], kind: $kinds[i], "
                 "start_byte: $sbs[i], end_byte: $ebs[i], body_start: $bss[i], "
-                "body_end: $bes[i], sig_hash: $sigs[i]})",
+                "body_end: $bes[i], sig_hash: $sigs[i], body_status: $bsts[i]})",
                 {
                     "ids": sids,
                     "files": [path] * len(symbols),
@@ -278,6 +273,7 @@ def replace_file(
                     "ebs": [s.end_byte for s in symbols],
                     "bss": [s.body_start for s in symbols],
                     "bes": [s.body_end for s in symbols],
+                    "bsts": [s.body_status for s in symbols],
                     "sigs": [
                         hashlib.sha256(source[s.start_byte : s.body_start]).hexdigest()
                         if source is not None

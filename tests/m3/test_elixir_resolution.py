@@ -27,6 +27,9 @@ RESOLVED = {
     ("app.ex", "App/dyn/1", "app.ex", "App/dyn/1"),
     ("app.ex", "App/ident/1", "app.ex", "App/ident/1"),
     ("app.ex", "__MODULE__", "app.ex", "App"),
+    # module refs (bug 2504510): alias targets and written qualifiers
+    ("app.ex", "mod:Helper", "helper.ex", "Helper"),
+    ("app.ex", "mod:App", "app.ex", "App"),
 }
 UNRESOLVED = {
     ("app.ex", ":gen_statem__call/1"),    # erlang atom module: never mapped
@@ -34,6 +37,8 @@ UNRESOLVED = {
     ("app.ex", "App/double/1"),                # bare call to an unimported function
     ("app.ex", "stat"),                    # dynamic dispatch: attribute_call
     ("helper.ex", "Helper/is_integer/1"),  # Kernel guard call: no such function
+    ("app.ex", "mod:GenServer"),           # module refs: externals stay refused
+    ("app.ex", "mod:Logger"),
 }
 
 

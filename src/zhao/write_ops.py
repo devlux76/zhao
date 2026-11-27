@@ -38,6 +38,7 @@ from zhao.write import (
     ApplyResult,
     SpliceResult,
     _apply_failure,
+    _body_refusal,
     _bytes_changed,
     _candidates,
     _indexed_file,
@@ -78,6 +79,7 @@ def _live_symbols(path: str, source: bytes) -> list[dict]:
             "end_byte": s.end_byte,
             "body_start": s.body_start,
             "body_end": s.body_end,
+            "body_status": s.body_status,
         }
         for s in syms
     ]
@@ -108,6 +110,9 @@ def _commit(repo: Repo, path: str, preview: SpliceResult, check: bool) -> ApplyR
     pre_image = _read_pre_image(target)
     if pre_image is None or _preview_stale(preview, pre_image):
         return _apply_failure(preview, "stale_revision", checked)
+    if preview.new_source == pre_image:  # byte-identical: nothing to journal
+        return ApplyResult(applied=True, new_revision=_sha(pre_image),
+                           validation=preview.validation, check=checked)
     batch_id = uuid.uuid4().hex
     j: Journal = open_repo_journal(_store_file(repo))
     try:
@@ -144,6 +149,9 @@ def _replace_body_on(
     sym, refusal = _structural_gate(path, source, symbols, name_path, revision)
     if refusal is not None:
         return refusal
+    refusal = _body_refusal(path, source, sym)
+    if refusal is not None:
+        return refusal
     new_source = _splice(source, sym["body_start"], sym["body_end"], code, indent)
     return _finish(path, source, new_source)
 
@@ -176,7 +184,15 @@ def _insert_adjacent_on(
     new_syms, _refs, _imports = pack.extract(parse_source(pack, path, code_bytes), code_bytes)
     if not new_syms:
         return _refusal(source, "unknown_target")  # no definition found in code
-    scope = name_path.rsplit("/", 1)[0] if "/" in name_path else ""
+    # Target scope for the collision gate. Generic name_paths nest one
+    # ``/``-segment deep (Calc/double); Elixir appends the ARITY, so its
+    # pack answers the scope directly (bug 0386dbb): a sibling of
+    # Mod/fun/arity shares the MODULE scope, not ``Mod/fun``.
+    scope_of = getattr(pack, "sibling_scope", None)
+    if scope_of is not None:
+        scope = scope_of(name_path)
+    else:
+        scope = name_path.rsplit("/", 1)[0] if "/" in name_path else ""
     existing = {s["name_path"] for s in symbols}
     for ns in new_syms:
         full = f"{scope}/{ns.name_path}" if scope else ns.name_path
@@ -236,13 +252,18 @@ def _delete_on(
     stop = nl + 1 if nl != -1 else len(source)  # consume the def's own newline
     line_start = source.rfind(b"\n", 0, start) + 1
     n = len(eol)
+    # Whole lines only (bug c61c8fc): splice from the def's LINE start, never
+    # from the token column — an indented def otherwise leaves its first
+    # indent characters behind (a space-only line mid-file, or a leading
+    # space glued onto whatever follows the def's last line).
+    start = line_start
     # Consume one preceding blank line so the neighbor gap stays verbatim.
     if (
         line_start >= 2 * n
         and source[line_start - n : line_start] == eol
         and source[line_start - 2 * n : line_start - n] == eol
     ):
-        start -= n
+        start = line_start - n
     return _finish(path, source, source[:start] + source[stop:])
 
 

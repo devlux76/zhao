@@ -28,8 +28,10 @@ from dataclasses import dataclass
 
 from tree_sitter import Node
 
-from zhao.packs import ExtractedSymbol
+from zhao.packs import BODY_EMPTY, BODY_OK, ExtractedSymbol
 
+# do-block children that are not statements: keywords, comments and ``;``.
+_NON_STATEMENT = ("do", "end", "comment", ";")
 _DEF_KEYWORDS = ("def", "defp", "defmacro", "defmacrop", "defdelegate")
 _KINDS = {
     "def": "function",
@@ -112,20 +114,29 @@ def head_of(def_call: Node):
     return None, None, 0
 
 
-def clause_body_range(def_call: Node) -> tuple[int, int]:
-    """One clause's body: do-block contents between ``do``/``end``, or the
-    ``do:`` pair VALUE expression of a one-liner clause."""
+def clause_body_range(def_call: Node) -> tuple[int, int, str]:
+    """One clause's body as (start, end, body_status). Offsets are always real:
+    the first..last statement of a do-block, or the ``do:`` pair VALUE of a
+    one-liner clause. Comments and ``;`` separators outside the statements stay
+    outside the range. An empty do-block gets a zero-width range right after
+    its ``do`` keyword, status BODY_EMPTY; so does a clause with no body."""
     db = do_block(def_call)
-    if db is not None and len(db.children) >= 2:
-        return db.children[0].end_byte, db.children[-1].start_byte
+    if db is not None:
+        stmts = [c for c in db.children if c.type not in _NON_STATEMENT]
+        if stmts:
+            return stmts[0].start_byte, stmts[-1].end_byte, BODY_OK
+        do_kw = next((c for c in db.children if c.type == "do"), None)
+        at = do_kw.end_byte if do_kw is not None else db.start_byte
+        return at, at, BODY_EMPTY
     args = arguments(def_call)
     if args is not None:
         for ch in args.children:
             if ch.type == "keywords":
                 for pair in ch.children:
                     if pair.type == "pair" and pair.children:
-                        return pair.children[-1].start_byte, pair.children[-1].end_byte
-    return def_call.start_byte, def_call.end_byte
+                        return (pair.children[-1].start_byte,
+                                pair.children[-1].end_byte, BODY_OK)
+    return def_call.end_byte, def_call.end_byte, BODY_EMPTY
 
 
 def module_body_range(defmodule_call: Node) -> tuple[int, int]:
@@ -240,14 +251,42 @@ def qualified_target(qualifier: str, fname: str, arity: int) -> str:
     return qualifier.replace(".", "__") + "__" + f"{fname}/{arity}"
 
 
+def _dotfree(np: str) -> str:
+    """Dot-free form of a module-qualified name_path (identity for
+    single-segment modules). The frozen core refuses any ref target
+    containing ``.``; the local-hop site carries the REAL np in
+    source_names so target_ids' plain_ids lookup stays exact."""
+    return np.replace(".", "__")
+
+
+def resolve_qualifier(qual: str, aliases: dict[str, str],
+                      ambiguous: set[str]) -> str | None:
+    """The module a written alias qualifier stands for, or None to refuse:
+    a dotted qualifier is absolute; an ambiguous binding (two modules in
+    this module) refuses; an unbound single segment is a top-level module."""
+    if "." in qual:
+        return qual
+    if qual in ambiguous:
+        return None
+    return aliases.get(qual, qual)
+
+
 def find_at(root: Node, start_byte: int) -> Node | None:
-    """Outermost node starting exactly at ``start_byte`` (pre-order)."""
-    if root.start_byte == start_byte:
-        return root
+    """Outermost NON-ROOT node starting exactly at ``start_byte`` (pre-order).
+
+    The ``source`` root starts at byte 0, so self-matching returned the file
+    itself for the first top-level declaration — a defmodule at offset 0 was
+    shadowed, definition_name_range came back None, and the rename-site
+    fallback spliced over the ``def`` keyword (bug 0032af8). The walk starts
+    at the root's children; a child starting past the target cannot contain
+    it, so it and the rest are skipped."""
     for ch in root.children:
-        got = find_at(ch, start_byte)
-        if got is not None:
-            return got
+        if ch.start_byte == start_byte:
+            return ch
+        if ch.start_byte < start_byte:
+            got = find_at(ch, start_byte)
+            if got is not None:
+                return got
     return None
 
 
@@ -418,15 +457,18 @@ def empty_counters() -> tuple[Counter, Counter]:
 
 
 class _Sym:
-    __slots__ = ("name_path", "kind", "start", "end", "body_start", "body_end")
+    __slots__ = ("name_path", "kind", "start", "end", "body_start", "body_end",
+                 "body_status")
 
-    def __init__(self, name_path, kind, start, end, body_start, body_end):
+    def __init__(self, name_path, kind, start, end, body_start, body_end,
+                 body_status=BODY_OK):
         self.name_path = name_path
         self.kind = kind
         self.start = start
         self.end = end
         self.body_start = body_start
         self.body_end = body_end
+        self.body_status = body_status
 
     def frozen(self) -> ExtractedSymbol:
         return ExtractedSymbol(
@@ -436,6 +478,7 @@ class _Sym:
             end_byte=self.end,
             body_start=self.body_start,
             body_end=self.body_end,
+            body_status=self.body_status,
         )
 
 

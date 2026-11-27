@@ -13,6 +13,7 @@ from tree_sitter import Language, Parser
 from zhao.packs import Analysis, Extraction, remember_source
 from zhao.packs.checks import ELIXIR_CHECK, CheckSpec
 from zhao.packs.elixir import _walk
+from zhao.packs.elixir_modrefs import reference_segment_range
 from zhao.packs.rename import reference_name
 from zhao.packs.elixir_resolve import (
     definition_name_range,
@@ -74,9 +75,27 @@ class ElixirPack:
                 return None
         return reference_name(node, _ELIXIR_CALLEES, _ELIXIR_MEMBERS, ("identifier",))
 
+    # Optional core hook (zhao.rename_sites.reference_name_range): selects the
+    # rewritten segment of a dotted alias token for module refs (bug 2504510).
+    reference_segment_range = staticmethod(reference_segment_range)
+
     def rename_import_sites(self, tree: Tree) -> tuple[()]:
         # Rename sites for qualified calls come from resolved graph edges.
         return ()
+
+    def sibling_scope(self, name_path: str) -> str:
+        """Bug 0386dbb: function name_paths are ``Mod/fun/arity`` (the module
+        is ONE dotted segment), so a sibling shares the MODULE scope: drop the
+        arity AND the function segment. Attributes (``Mod/@name``) and plain
+        module name_paths keep the generic drop-one rule. ``name/arity`` (a
+        module-less def, invalid Elixir or a bare snippet) scopes to the file
+        root."""
+        parent, _, tail = name_path.rpartition("/")
+        if not parent:
+            return ""
+        if tail.isdigit():
+            return parent.rpartition("/")[0]
+        return parent
 
     def parse(self, source: bytes) -> Tree:
         remember_source(source)

@@ -212,8 +212,10 @@ def inspect(path: str, name_path: str) -> CallToolResult:
     name="where",
     annotations=ToolAnnotations(read_only_hint=True),
     description=(
-        "Navigate: find where a name is defined across files (exact name_path or "
-        "last-segment match). Returns the read-core symbol list. Locate a target "
+        "Navigate: find where a name is defined across files (exact name_path "
+        "or last-segment match; a bare name also matches every Mod/name/arity "
+        "and a bare tail matches dotted modules; exact matches rank first). "
+        "Returns the read-core symbol list. Locate a target "
         "here, then address it with inspect."
     ),
     structured_output=False,

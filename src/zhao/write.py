@@ -29,7 +29,7 @@ from __future__ import annotations
 
 import difflib
 import hashlib
-import textwrap
+import os
 import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -39,7 +39,7 @@ from zhao.graph import _rows
 from zhao.indexer import index_repo
 from zhao.journal import Journal, atomic_write, open_repo_journal, record
 from zhao.journal import _read_image as _read_pre_image
-from zhao.packs import pack_for_path, parse_source
+from zhao.packs import BODY_AMBIGUOUS, BODY_EMPTY, BODY_OK, pack_for_path, parse_source
 from zhao.read import Repo, indexed_outline
 
 
@@ -122,6 +122,33 @@ def _candidates(path: str, symbols: list[dict]) -> list[dict]:
     ]
 
 
+_BODY_REFUSALS = {BODY_EMPTY: "empty_body", BODY_AMBIGUOUS: "ambiguous_target"}
+
+
+def _body_refusal(path: str, source: bytes, sym: dict) -> SpliceResult | None:
+    """replace_body's body gate, on ``body_status`` only (bug 914582b review).
+    An empty do-block has nothing to splice into and a multi-clause function
+    has no single body; both refuse rather than splice over the def or a
+    sibling. A NULL status (Elixir row from before the column) is unknown and
+    refuses as stale until the file is re-extracted."""
+    status = sym.get("body_status")
+    if status == BODY_OK:
+        return None
+    code = _BODY_REFUSALS.get(status, "stale_revision")
+    return _refusal(source, code, candidates=_candidates(path, [sym]))
+
+
+def _dedent_keeping_blank(normalized: str) -> list[str]:
+    """``textwrap.dedent`` over the non-blank lines. A whitespace-only line
+    keeps its characters past the common margin (dedent blanked it, so an
+    unchanged body lost bytes); a truly empty line stays empty."""
+    lines = normalized.split("\n")
+    margin = os.path.commonprefix(
+        [line[: len(line) - len(line.lstrip(" \t"))] for line in lines if line.strip()]
+    )
+    return [line[len(margin):] if line.startswith(margin) else "" for line in lines]
+
+
 def _splice(source: bytes, start: int, end: int, new_body: str, indent: str) -> bytes:
     """Port of spike.edit.replace_body over a body byte range (I1 exact)."""
     crlf = source.count(b"\r\n")
@@ -129,7 +156,16 @@ def _splice(source: bytes, start: int, end: int, new_body: str, indent: str) -> 
     ending = "\r\n" if crlf > lf_only else "\n"
 
     normalized = new_body.replace("\r\n", "\n").replace("\r", "\n")
-    lines = textwrap.dedent(normalized).split("\n")
+    # Exact round trip: the body text as inspect returns it (the indexed slice,
+    # continuation lines already carry their absolute indentation) is the
+    # identity. Any other text is bare dedented code, spliced relative to the
+    # body column below. Checked before the relative rule so the two never mix.
+    # Raw bytes, NOT normalized: a CR->LF edit inside a string literal is a
+    # real change (Codex r3). Byte-identical text is the identity even where
+    # the relative rule would have re-indented a multi-line string literal.
+    if new_body.encode("utf-8") == source[start:end]:
+        return source
+    lines = _dedent_keeping_blank(normalized)
 
     # The body starts after its line's indentation; that indentation is
     # outside the splice and preserved by I1, so the first line inherits the
@@ -280,6 +316,9 @@ def preview_replace_body(
     sym, refusal = _structural_gate(path, source, symbols, name_path, revision, indexed_revision)
     if refusal is not None:
         return refusal
+    refusal = _body_refusal(path, source, sym)
+    if refusal is not None:
+        return refusal
 
     new_source = _splice(source, sym["body_start"], sym["body_end"], code, indent)
     validation = validate(new_source, path)
@@ -382,6 +421,15 @@ def apply_replace_body(
     if pre_image is None or _preview_stale(preview, pre_image):
         return _apply_failure(preview, "stale_revision", checked)
     pre_revision = _sha(pre_image)
+    if preview.new_source == pre_image:  # byte-identical: nothing to journal
+        return ApplyResult(
+            applied=True,
+            new_revision=pre_revision,
+            validation=preview.validation,
+            diff="",
+            bytes_changed=0,
+            check=checked,
+        )
     post_revision = _sha(preview.new_source)
     batch_id = uuid.uuid4().hex
     j: Journal = open_repo_journal(_store_file(repo))

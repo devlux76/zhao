@@ -178,3 +178,25 @@ def test_single_module_record_resolves_module_name_ref(build_indexed_repo):
     assert {(h["file"], h["in_symbol"]) for h in uses(repo, "Solo")} == {
         ("solo.ex", "Solo/ident/1")
     }
+
+
+DO_BLOCK_SOURCE = b"defmodule Blk do\n  def f(x) do\n    x\n  end\nend\n"
+
+
+def test_pre_extraction_store_is_reindexed_once(build_indexed_repo):
+    """Bug 914582b review: an index written before the Elixir body-range fix
+    keeps old offsets under a matching content hash. Opening the store drops
+    the Elixir hashes once (the extraction stamp is missing), and the next
+    index re-extracts; a later open keeps the fresh index."""
+    repo = build_indexed_repo({"blk.ex": DO_BLOCK_SOURCE}, name="reopen-stamp")
+    assert status(repo)["stale"] == []
+
+    repo.graph.conn.execute("MATCH (m:Meta) DELETE m")
+    init_schema(repo.graph)
+    assert status(repo)["stale"] == ["blk.ex"]
+    assert index_repo(repo.root, repo.graph).indexed == 1
+    assert status(repo)["stale"] == []
+
+    init_schema(repo.graph)
+    assert status(repo)["stale"] == []
+    assert index_repo(repo.root, repo.graph).indexed == 0
