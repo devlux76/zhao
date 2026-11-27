@@ -56,6 +56,7 @@ from zhao.packs.elixir_resolve import (
     do_block,
     first_argument,
     head_of,
+    is_field_read,
     module_body_range,
     module_candidates as _ex_module_candidates,
     module_name_of,
@@ -446,12 +447,8 @@ def _walk(tree: Tree) -> _Result:
                                          node.start_byte, node.end_byte, in_symbol()))
                 sites.append((node.start_byte, node.end_byte,
                               ExtractedImport(module_np, [encoded], [source_np], qual)))
-            else:
-                # a variable holding a module/function: dynamic, reported
-                refs.append(ExtractedRef(fname, "attribute_call",
-                                         node.start_byte, node.end_byte, in_symbol()))
-            walk_call_children(node)
-            return
+                walk_call_children(node)
+                return
         mod = None
         if left is not None and left.type == "alias":
             # dotted => absolute; ambiguous => refuse; unbound => top-level
@@ -460,8 +457,11 @@ def _walk(tree: Tree) -> _Result:
         elif left is not None and left.type == "atom":
             mod = qual  # erlang module: candidates [] => unresolved
         if mod is None:
-            refs.append(ExtractedRef(fname, "attribute_call",
-                                     node.start_byte, node.end_byte, in_symbol()))
+            if not is_field_read(node):  # var.fun(args): dynamic, reported
+                refs.append(ExtractedRef(fname, "attribute_call",
+                                         node.start_byte, node.end_byte, in_symbol()))
+            elif left is not None:
+                visit(left)  # bare var/&N/@attr read: no ref, descend (6b773e7)
             walk_call_children(node)
             return
         encoded = qualified_target(qual, fname, arity)
