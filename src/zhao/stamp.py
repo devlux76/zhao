@@ -25,13 +25,15 @@ def _ensure_body_status(g) -> None:
     """Add Symbol.body_status to stores made before the column existed (the
     ALTER pattern of File.size). Pre-column non-Elixir offsets were always
     valid, so they read 'ok'; Elixir rows stay NULL (unknown) until the stamp
-    below re-extracts them, and writers refuse NULL."""
+    below re-extracts them, and writers refuse NULL. The backfill runs on
+    every open (not only after a successful ALTER): a process killed between
+    the two statements must not leave non-Elixir rows NULL forever. Current
+    writers always set the status, so only legacy rows match."""
     try:
         g.conn.execute("ALTER TABLE Symbol ADD body_status STRING")
     except Exception as exc:
         if "already has property" not in str(exc):
             raise
-        return
     g.conn.execute(
         "MATCH (f:File)-[:DEFINES]->(s:Symbol) WHERE f.lang <> 'elixir' "
         "AND s.body_status IS NULL SET s.body_status = 'ok'"
