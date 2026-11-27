@@ -14,7 +14,7 @@ import hashlib
 
 import pytest
 
-from zhao import packs
+from zhao import packs, resolve_analysis
 from zhao.graph import (
     _resolve,
     _rows,
@@ -149,5 +149,99 @@ def test_tree_cache_hit_registers_source(tmp_path):
     uses = _rows(
         g,
         "MATCH (r:Ref {target_name: 'fn'})-[:USES]->(s:Symbol) RETURN s.name_path",
+    )
+    assert uses == [["fn"]]
+
+
+# --- db6a7da round 2 (Codex review of 4715462) -------------------------------
+
+# Identical bytes under .ts and .tsx: the TSX grammar cannot parse the type
+# assertion, so the TSX analysis loses `export function g`. The .ts file must
+# keep its own analysis (the import edge into dep.ts must survive).
+TS_DEP = b"const x = <T>(y);\nexport function g() { return h(); }\nfunction h() { return 1; }\n"
+TS_MAIN = b"import { g } from './dep';\nexport function run() { return g(); }\n"
+
+
+def _ts_ref(path: str, src: bytes, name: str):
+    _, refs, _ = extract_cached(get_pack("typescript"), path, src)
+    return next(r for r in refs if r.target_name == name and r.kind == "call")
+
+
+def test_ts_and_tsx_identical_bytes_keep_cold_import_edge(build_indexed):
+    built = build_indexed({"dep.ts": TS_DEP, "dep.tsx": TS_DEP, "main.ts": TS_MAIN})
+    edges = _rows(
+        built.g,
+        "MATCH (r:Ref)-[:USES]->(s:Symbol) RETURN r.file, r.target_name, s.file, s.name_path",
+    )
+    assert ["main.ts", "g", "dep.ts", "g"] in edges
+
+
+def test_ts_and_tsx_identical_bytes_keep_warm_import_edge(build_indexed):
+    built = build_indexed({"dep.ts": TS_DEP, "dep.tsx": TS_DEP, "main.ts": TS_MAIN})
+    g = built.g
+    resolve_analysis._ANALYSIS_CACHE.clear()
+    # Warm the digest-keyed analysis cache through the .tsx path first (the
+    # ref bytes are identical; only the resolving file's suffix differs).
+    _resolve.resolve_ref(g, "dep.tsx", _ts_ref("dep.ts", TS_DEP, "h"))
+    ref_g = _ts_ref("main.ts", TS_MAIN, "g")
+    assert _resolve.resolve_ref(g, "main.ts", ref_g) is not None
+
+
+def test_failed_begin_replace_keeps_warm_maps_consistent(failing):
+    built, proxy = failing
+    g = built.g
+    ref_f = _f_ref(MAIN)
+    assert _resolve.resolve_ref(g, "main.py", ref_f) is not None
+
+    dep = (built.repo / "dep.py").read_bytes()
+    symbols, refs, imports = extract_cached(get_pack("python"), "dep.py", dep)
+    proxy.needle = "BEGIN TRANSACTION"
+    with pytest.raises(_Injected):
+        replace_file(
+            g, "dep.py", "python", hashlib.sha256(dep).hexdigest(), 0,
+            symbols, refs, imports, lambda f, r: None,
+        )
+    proxy.needle = None
+
+    assert _warm_snapshot(g) == _cold_snapshot(g)
+    assert _resolve.resolve_ref(g, "main.py", ref_f) is not None
+
+
+def test_failed_begin_remove_keeps_warm_maps_consistent(failing):
+    built, proxy = failing
+    g = built.g
+    ref_f = _f_ref(MAIN)
+    assert _resolve.resolve_ref(g, "main.py", ref_f) is not None
+
+    proxy.needle = "BEGIN TRANSACTION"
+    with pytest.raises(_Injected):
+        remove_file(g, "dep.py")
+    proxy.needle = None
+
+    assert _warm_snapshot(g) == _cold_snapshot(g)
+    assert _resolve.resolve_ref(g, "main.py", ref_f) is not None
+
+
+def test_extraction_cache_hit_registers_source(tmp_path):
+    pack = get_pack("python")
+    src = b"def fn(x):\n    return x\n\ndef caller(x):\n    return fn(x)\n"
+    extract_cached(pack, "m.py", src)  # extraction now cached
+    packs._SOURCE_CACHE.clear()  # the source bytes were evicted
+    digest = hashlib.sha256(src).hexdigest()
+
+    symbols, refs, imports = extract_cached(pack, "m.py", src)  # extraction-cache HIT
+    assert packs.cached_source(digest) == src
+
+    g = open_graph(tmp_path / "no-root-store-2")
+    init_schema(g)
+    assert g.root is None
+    replace_file(
+        g, "m.py", "python", digest, 0, symbols, refs, imports,
+        lambda f, r: _resolve.resolve_ref(g, f, r),
+    )
+    sigs = {r[0]: r[1] for r in _rows(g, "MATCH (s:Symbol) RETURN s.name_path, s.sig_hash")}
+    assert sigs["fn"] != ""
+    uses = _rows(
+        g, "MATCH (r:Ref {target_name: 'fn'})-[:USES]->(s:Symbol) RETURN s.name_path",
     )
     assert uses == [["fn"]]

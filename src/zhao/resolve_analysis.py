@@ -9,7 +9,7 @@ cycle safe in either order. resolve.py re-exports every name defined here.
 from collections import OrderedDict
 
 from zhao import graph
-from zhao.packs import Analysis, get_pack, parse_source
+from zhao.packs import Analysis, get_pack, grammar_suffix, parse_source
 
 
 # Digest-keyed (bindings, imports) analysis cache (m1.3.md §2; M1.1 review
@@ -22,7 +22,13 @@ from zhao.packs import Analysis, get_pack, parse_source
 # values are frozen dataclasses / tuples of frozen ExtractedImports and are
 # only ever READ by resolution (_visible_imports builds a fresh list).
 _ANALYSIS_CACHE_MAX = 256
-_ANALYSIS_CACHE: OrderedDict[tuple[str, str], Analysis] = OrderedDict()
+_ANALYSIS_CACHE: OrderedDict[tuple[str, str, str], Analysis] = OrderedDict()
+
+
+def analysis_key(lang: str, file: str, digest: str) -> tuple[str, str, str]:
+    """(lang, suffix, digest): the grammar is chosen by suffix (.ts vs .tsx),
+    so identical bytes under two suffixes must not share an analysis."""
+    return (lang, grammar_suffix(file), digest)
 
 
 def _analysis_for(g: graph.Graph, file: str, lang: str, digest: str):
@@ -34,7 +40,7 @@ def _analysis_for(g: graph.Graph, file: str, lang: str, digest: str):
     existed. The binding/import/export analysis is dispatched through the pack
     (pack.analyze), so no ``lang`` branch lives here (language-abstraction.md §2).
     """
-    key = (lang, digest)
+    key = analysis_key(lang, file, digest)
     cached = _ANALYSIS_CACHE.get(key)
     if cached is not None:
         _ANALYSIS_CACHE.move_to_end(key)

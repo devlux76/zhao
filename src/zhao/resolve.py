@@ -26,6 +26,7 @@ from zhao.resolve_analysis import (
     _ANALYSIS_CACHE,
     _ANALYSIS_CACHE_MAX,
     _analysis_for,
+    analysis_key,
 )
 from zhao.resolve_modules import (
     _exactly_one,
@@ -223,7 +224,7 @@ class MapResolver:
     (exactly-one for Python, first-present for TS) — but answers from maps built
     once from the staged extraction instead of per-ref graph queries.
     file_meta: rel -> (lang, sha256); file_symbols: rel -> [(symbol_id,
-    name_path)]; analyses: (lang, sha256) -> Analysis (the pack's uniform
+    name_path)]; analyses: (lang, suffix, sha256) -> Analysis (the pack's uniform
     binding/import/export analysis; m3.md §3.5, language-abstraction.md §2).
     """
 
@@ -265,7 +266,7 @@ class MapResolver:
         pack = _pack_for_lang(lang)
         if pack is None:
             return None
-        analysis = self.analyses.get((lang, digest))
+        analysis = self.analyses.get(analysis_key(lang, file, digest))
         if analysis is None:
             return None
         syms = self.file_symbols.get(file, [])
@@ -278,7 +279,7 @@ class MapResolver:
             # The hop stays within the ref's language (same-pack guard).
             if m is None or m[0] != pack.language_id:
                 return None
-            return self.analyses.get(m)
+            return self.analyses.get(analysis_key(m[0], f, m[1]))
 
         def target_ids(f: str, n: str) -> list[int]:
             return pack.target_ids(

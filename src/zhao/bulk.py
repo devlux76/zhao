@@ -29,6 +29,7 @@ from pathlib import Path
 
 from zhao import graph, resolve
 from zhao.packs import ExtractedRef, pack_for_path, parse_source
+from zhao.resolve_analysis import analysis_key
 
 
 # Match csv.excel: a comma delimiter and doubled double quotes. Ladybug's
@@ -48,7 +49,7 @@ def _extract_all(repo: Path, rels: list[str]):
     files = []
     file_meta: dict[str, tuple[str, str]] = {}
     file_symbols: dict[str, list[tuple[int, str]]] = {}
-    analyses: dict[tuple[str, str], tuple] = {}
+    analyses: dict[tuple[str, str, str], tuple] = {}
     n_symbols = n_refs = 0
     repo_s = str(repo)
     for rel in rels:
@@ -64,7 +65,7 @@ def _extract_all(repo: Path, rels: list[str]):
         symbols, refs, imports = pack.extract(tree, source)
         # Uniform binding/import/export analysis behind the pack contract
         # (language-abstraction.md §2) — no ``lang`` branch on the cold path.
-        analyses[(pack.language_id, digest)] = pack.analyze(tree)
+        analyses[analysis_key(pack.language_id, rel, digest)] = pack.analyze(tree)
         try:
             st = os.stat(path_s)
         except OSError:

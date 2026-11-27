@@ -217,8 +217,11 @@ def replace_file(
     if g._defs_cache is not None:
         g._defs_cache.pop(path, None)
     conn = g.conn
-    conn.execute("BEGIN TRANSACTION")
     try:
+        # BEGIN sits inside the guard (round 2): a failed BEGIN must reach the
+        # reset below, or the pre-txn pops above leave dep.py missing from the
+        # warm maps while the store still holds it.
+        conn.execute("BEGIN TRANSACTION")
         # Refs elsewhere whose USES targets are about to be detached must
         # lose their resolved flag (no flag without an edge, m1.md §3.3).
         # Traversal form of: MATCH (r:Ref)-[:USES]->(s:Symbol)
@@ -384,8 +387,8 @@ def remove_file(g: Graph, path: str) -> None:
         g._defs_cache.pop(path, None)
     g._files_gen += 1  # File-set writers invalidate the map memo (db6a7da)
     conn = g.conn
-    conn.execute("BEGIN TRANSACTION")
     try:
+        conn.execute("BEGIN TRANSACTION")  # inside the guard (round 2), see replace_file
         conn.execute(
             "MATCH (f:File {path: $p})-[:DEFINES]->(s:Symbol)<-[:USES]-(r:Ref) "
             "WHERE r.file <> $p SET r.resolved = false",

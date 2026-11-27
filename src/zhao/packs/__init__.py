@@ -210,7 +210,9 @@ def extract_cached(pack: LanguagePack, path: str, source: bytes) -> Extraction:
     as read-only — the same convention as _ANALYSIS_CACHE's values."""
     # The suffix is part of the key: it selects the grammar (TypeScript .tsx
     # vs .ts), so identical bytes can extract differently (b30e826 follow-up).
-    key = (pack.language_id, Path(path).suffix.lower(), hashlib.sha256(source).hexdigest())
+    # Registration runs on hits too (round 2): a cached extraction must not
+    # leave its bytes unregistered after the source cache evicted them.
+    key = (pack.language_id, grammar_suffix(path), remember_source(source))
     hit = _EXTRACTION_CACHE.get(key)
     if hit is not None:
         _EXTRACTION_CACHE.move_to_end(key)
@@ -221,6 +223,14 @@ def extract_cached(pack: LanguagePack, path: str, source: bytes) -> Extraction:
     while len(_EXTRACTION_CACHE) > _TREE_CACHE_MAX:
         _EXTRACTION_CACHE.popitem(last=False)
     return out
+
+
+def grammar_suffix(path: str) -> str:
+    """Lower-cased file suffix, which selects the grammar (.ts vs .tsx).
+
+    Every analysis/extraction cache key includes it: identical bytes under
+    two suffixes can parse, extract and analyze differently (round 2)."""
+    return Path(path).suffix.lower()
 
 
 def remember_source(source: bytes) -> str:
