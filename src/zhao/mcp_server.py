@@ -29,12 +29,11 @@ from __future__ import annotations
 
 import argparse
 import asyncio
-import json
 import os
 from pathlib import Path
 
 from mcp.server.mcpserver import MCPServer
-from mcp_types import CallToolResult, TextContent
+from mcp_types import CallToolResult, ToolAnnotations
 
 from zhao import read, write
 from zhao.indexer import index_repo
@@ -42,6 +41,7 @@ from zhao.journal import (
     UndoResult, open_repo_journal, peek_last, recover, undo_batch, undo_last,
 )
 from zhao.state import default_state_dir
+from zhao.mcp_wire import _MESSAGES, _err, _ok, _val  # noqa: F401  (_MESSAGES re-exported)
 
 SURFACE = 1
 
@@ -96,62 +96,6 @@ def _store_dir(repo: read.Repo) -> Path:
 # --- wire helpers ------------------------------------------------------------
 
 
-def _ok(payload) -> CallToolResult:
-    return CallToolResult(content=[TextContent(type="text", text=json.dumps(payload))])
-
-
-_MESSAGES = {
-    "no_active_repo": "No repo is active. Call activate_repo first.",
-    "unknown_target": "name_path was not found. Re-read outline/where/inspect and retry with an exact target.",
-    "ambiguous_target": "name_path matches more than one symbol. Disambiguate using the attached candidates.",
-    "stale_revision": "The disk, index, or pinned revision differs. Check status, reindex if stale, and re-read before retrying an edit.",
-    "syntax_rejected": "The replacement body does not parse. Fix the code (see validation.errors) and retry.",
-    "check_failed": "The container check blocked the write. See check for diagnostics.",
-    "unindexed_file": "The path is not in the index. Run activate_repo or reindex, then retry.",
-    "store_locked": "Another process holds this repo's store lock. Wait for it to finish (serialize calls), then retry activate_repo.",
-}
-
-
-def _val(v: write.Validation) -> dict:
-    return {
-        "ok": v.ok,
-        "errors": [{"start_byte": r.start_byte, "end_byte": r.end_byte} for r in v.errors],
-    }
-
-
-def _err(
-    code: str,
-    candidates=None,
-    validation=None,
-    *,
-    callers=None,
-    occurrences=None,
-    uncertainty=None,
-    check=None,
-) -> CallToolResult:
-    """Structured refusal; actionable attachments live INSIDE ``error``.
-
-    ``candidates`` (frozen M2 shape), plus the M3.2/M3.3 attachments callers,
-    occurrences and uncertainty, are siblings of code/message. syntax_rejected
-    keeps its top-level ``validation`` sibling (frozen M2 envelope).
-    """
-    envelope: dict = {"error": {"code": code, "message": _MESSAGES.get(code, code)}}
-    if candidates:
-        envelope["error"]["candidates"] = candidates
-    if callers:
-        envelope["error"]["callers"] = callers
-    if occurrences:
-        envelope["error"]["occurrences"] = occurrences
-    if uncertainty:
-        envelope["error"]["uncertainty"] = uncertainty
-    if validation is not None:  # syntax_rejected: top-level sibling of error
-        envelope["validation"] = _val(validation)
-    envelope.update(check_block(check))
-    return CallToolResult(
-        content=[TextContent(type="text", text=json.dumps(envelope))], is_error=True
-    )
-
-
 def _no_active() -> CallToolResult:
     return _err("no_active_repo")
 
@@ -201,6 +145,7 @@ def activate_repo(path: str) -> CallToolResult:
 
 @server.tool(
     name="status",
+    annotations=ToolAnnotations(read_only_hint=True),
     description=(
         "Report the active repo's index counts {files, symbols, refs, unresolved, "
         "stale} plus surface version and repo path. Before activation returns an "
@@ -220,6 +165,7 @@ def status() -> CallToolResult:
 
 @server.tool(
     name="outline",
+    annotations=ToolAnnotations(read_only_hint=True),
     description=(
         "Navigate: list a file's symbols (name_path, kind, byte ranges) sorted by "
         "position with their indexed revision. Stale files require reindexing."
@@ -239,6 +185,7 @@ def outline(path: str) -> CallToolResult:
 
 @server.tool(
     name="inspect",
+    annotations=ToolAnnotations(read_only_hint=True),
     description=(
         "Address: fetch one symbol's record and indexed revision by path and "
         "name_path. Refuses stale files, missing targets, and ambiguous targets."
@@ -263,6 +210,7 @@ def inspect(path: str, name_path: str) -> CallToolResult:
 
 @server.tool(
     name="where",
+    annotations=ToolAnnotations(read_only_hint=True),
     description=(
         "Navigate: find where a name is defined across files (exact name_path or "
         "last-segment match). Returns the read-core symbol list. Locate a target "
@@ -278,6 +226,7 @@ def where(name: str) -> CallToolResult:
 
 @server.tool(
     name="uses",
+    annotations=ToolAnnotations(read_only_hint=True),
     description=(
         "Navigate: list resolved call sites targeting a name_path "
         "({file, in_symbol, start_byte, end_byte}). See who depends on a symbol "
@@ -293,6 +242,7 @@ def uses(name_path: str) -> CallToolResult:
 
 @server.tool(
     name="impact",
+    annotations=ToolAnnotations(read_only_hint=True),
     description=(
         "Navigate: layered users-of-users BFS from a name_path (depth, default 3). "
         "Returns layers of dependent name_paths. Gauge the blast radius of an "
@@ -308,6 +258,7 @@ def impact(name_path: str, depth: int = 3) -> CallToolResult:
 
 @server.tool(
     name="search",
+    annotations=ToolAnnotations(read_only_hint=True),
     description=(
         "Navigate: identifier search over symbol name_paths (case-insensitive, "
         "prefix-aware). Returns ranked hits with score. Discover a target when "
@@ -323,6 +274,7 @@ def search(query: str) -> CallToolResult:
 
 @server.tool(
     name="diagnostics",
+    annotations=ToolAnnotations(read_only_hint=True),
     description=(
         "Validate: report a file's parse_errors (live reparse) and unresolved "
         "refs, wrapped with the file revision. Use after an edit to confirm the "
