@@ -5,6 +5,9 @@ graph — never text search. Import sites are the SOURCE name of a resolving
 binding (aliases untouched). Scope uncertainties (dynamic dispatch, getattr,
 re-exports, shadowing) are collected over AFFECTED files only: strict (default)
 refuses with the list, non-strict applies provable sites and carries warnings.
+Elixir MODULE renames widen the scan to every indexed .ex/.exs file
+(zhao.elixir_modrename, bug 2504510): an unresolvable module reference must
+refuse, never report a silent partial rename.
 
 The multi-file commit journals one pre-image per file under ONE batch_id,
 writes each file atomically, re-verifies disk immediately before each write,
@@ -20,6 +23,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from zhao import container_check
+from zhao.elixir_modrename import is_elixir_module, module_uncertainty
 from zhao.graph import _rows
 from zhao.indexer import index_repo  # top-level binding (spy convention, pinned)
 from zhao.journal import Journal, atomic_write, open_repo_journal, record
@@ -224,9 +228,9 @@ def _uncertainty(
     is NOT a provable site is uncertainty; re-export bindings are flagged too
     even though they are renamed under non-strict (m3.md §3.3 P2).
     """
-    by_file: dict[str, set[tuple[int, int]]] = {}
+    by_file: dict[str, list[tuple[int, int]]] = {}
     for s in sites:
-        by_file.setdefault(s["file"], set()).add((s["start_byte"], s["end_byte"]))
+        by_file.setdefault(s["file"], []).append((s["start_byte"], s["end_byte"]))
     reexports = {
         (b.file, b.start_byte, b.end_byte)
         for b in imports
@@ -236,7 +240,10 @@ def _uncertainty(
     for f in sorted(affected):
         syms = outlines.get(f, [])
         for sb, eb in whole_word_ranges(sources[f], old):
-            if (sb, eb) in by_file.get(f, set()):
+            # overlap counts: an Elixir segment site (``Inner`` of
+            # ``Outer.Inner``) covers the dotted occurrence it rewrites;
+            # sites elsewhere hold old's exact bytes, so equality is implied
+            if any(a < eb and sb < b for a, b in by_file.get(f, ())):
                 continue
             out.append({
                 "file": f, "in_symbol": enclosing_symbol(sb, syms),
@@ -305,13 +312,14 @@ def preview_rename(
 
     affected = {path} | use_files | {b.file for b in imports}
     trees = {f: parse_source(pack_for_path(f), f, sources[f]) for f in use_files}
+    ds, de = definition_range(src, path, sym, old)
+    own = src[ds:de]  # what the definition itself writes: segment choice, #2504510
     use_sites: list[dict] = []
     for f, sb, eb, _tn, _enc in use_rows:
-        rng = reference_name_range(pack_for_path(f), trees[f], sb, eb, old_b)
+        rng = reference_name_range(pack_for_path(f), trees[f], sb, eb, old_b, own)
         if rng is not None:
             use_sites.append({"file": f, "start_byte": rng[0], "end_byte": rng[1], "kind": "use"})
 
-    ds, de = definition_range(src, path, sym, old)
     site_map: dict[tuple[str, int, int], str] = {}
     for s in use_sites:
         site_map[(s["file"], s["start_byte"], s["end_byte"])] = "use"
@@ -339,6 +347,16 @@ def preview_rename(
         return _preview_refusal("collision", sites=sites, candidates=candidates)
 
     uncertainty = _uncertainty(sources, affected, sites, imports, outlines, old)
+    if is_elixir_module(path, sym):
+        # bug 2504510: module references can exist in files resolution never
+        # reached — scan the whole Elixir corpus, never report a silent
+        # partial rename.
+        seen = {(u["file"], u["start_byte"]) for u in uncertainty}
+        uncertainty = sorted(
+            uncertainty + [u for u in module_uncertainty(repo, name_path, sites)
+                           if (u["file"], u["start_byte"]) not in seen],
+            key=lambda u: (u["file"], u["start_byte"]),
+        )
     if uncertainty and strict:
         return _preview_refusal(
             "scope_uncertain", sites=sites, uncertainty=uncertainty, candidates=candidates
