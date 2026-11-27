@@ -23,6 +23,7 @@ class LanguagePack(Protocol):
 
 tree-sitter is the source of truth for structure and addressing. The scope
 model resolves references; everything uncertain is reported, never guessed (I2).
+Rename asks the pack's `reference_name_node(node)` hook for the identifier naming the referenced symbol in a USES edge's exact AST node (or None); core checks its text and returns its span.
 Rename asks the pack for the definition identifier span at the stored
 definition start and for editable import source-name sites. It checks
 caller-scope collisions using the module bindings from `analyze(tree).bindings`.

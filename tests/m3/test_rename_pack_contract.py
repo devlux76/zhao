@@ -25,6 +25,28 @@ def test_core_has_no_branches_on_language_names():
     assert not violations, "Branches on language names: " + ", ".join(violations)
 
 
+GRAMMAR_NODE_TYPES = (
+    "unary_operator",
+    "call_expression",
+    "new_expression",
+    "member_expression",
+    "selector_expression",
+    "property_identifier",
+    "field_identifier",
+)
+
+
+def test_core_rename_files_name_no_grammar_node_types():
+    root = Path(__file__).resolve().parents[2] / "src" / "zhao"
+    offenders = [
+        f"{name}:{node_type}"
+        for name in ("rename_sites.py", "rename.py")
+        for node_type in GRAMMAR_NODE_TYPES
+        if node_type in (root / name).read_text(encoding="utf-8")
+    ]
+    assert not offenders, "Grammar node types in core rename: " + ", ".join(offenders)
+
+
 def test_rename_checks_go_variable_bindings_in_caller(build_indexed):
     ns = build_indexed({
         "helper/helper.go": b"package helper\nfunc Double(x int) int { return x * 2 }\n",

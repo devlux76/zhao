@@ -22,6 +22,35 @@ def name_range(node: Node | None) -> tuple[int, int] | None:
     return (name.start_byte, name.end_byte) if name is not None else None
 
 
+def reference_name(
+    node: Node,
+    callee_fields: dict[str, tuple[str, ...]],
+    members: dict[str, str],
+    idents: tuple[str, ...],
+) -> Node | None:
+    """Walk a USES node's callee/member chain down to the referenced identifier.
+
+    ``callee_fields``: call-node type -> fields tried in order for the callee.
+    ``members``: member-access type -> its property field.
+    ``idents``: node types that name the referenced symbol.
+    """
+    fields = callee_fields.get(node.type)
+    if fields is not None:
+        callee = None
+        for field in fields:
+            callee = node.child_by_field_name(field)
+            if callee is not None:
+                break
+        node = callee
+    if node is None:
+        return None
+    if node.type in members:
+        node = node.child_by_field_name(members[node.type])
+    if node is not None and node.type in idents:
+        return node
+    return None
+
+
 def python_definition_name_range(
     tree: Tree, byte: int, kinds: tuple[str, ...]
 ) -> tuple[int, int] | None:
