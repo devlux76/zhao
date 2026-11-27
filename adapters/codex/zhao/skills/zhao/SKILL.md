@@ -64,13 +64,15 @@ for reading and reviewing.
   `strict=false`, which applies selected sites with warnings.
 - The scan covers the definition file, resolved users, and files importing the
   name. Verify the effect beyond that set as needed. Review all selected sites
-  in both modes. The fallback can match the old identifier as a prefix of a
-  longer name or as a keyword argument, and strict mode checks occurrences
-  outside selected sites.
+  in both modes. Sites come from exact AST identifier nodes of resolved
+  references, so prefixes of longer names and keyword arguments are not selected.
+  Strict mode refuses on an unselected whole-word occurrence in an affected file,
+  and on a relative re-export binding even when its range is selected.
 - `collision` can come from a binding in the definition file or in a caller.
   Choose a new name that clears the collision.
-- `revision` pins the definition file. Each affected file must also match its
-  indexed hash. Reindex and preview again after an affected file changes.
+- `revision` pins the definition file. Every affected file and every reverse
+  importer of the definition file must also match its indexed hash, or the
+  preview refuses `stale_revision`. Reindex and preview again after one changes.
 - Apply returns `new_revisions`, the `batch_id`, and site and warning details.
   Each file write is atomic. A multi-file rename can fail partway through. On
   `write_failed`, Zhao attempts rollback. Check `status` and `diagnostics`
@@ -114,5 +116,6 @@ for reading and reviewing.
   batch for any later undo.
 - Undo checks current content against the journaled post-image before writing.
   On `stale_revision`, preserve the newer changes and tell the operator.
-  Batch undo checks every remaining entry first, then restores sequentially.
-  A failure during restore can leave a partially restored tree.
+  Batch undo checks every remaining entry first, rechecks each file before its
+  restore, and rolls back completed restores if one fails. If that rollback
+  fails (`rollback_failed`), the tree can be partially restored.

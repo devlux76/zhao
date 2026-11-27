@@ -115,8 +115,8 @@ radius with `impact`, then preview an edit with `apply=false` (the default) and
 read its `diff` and `validation` before applying it with the pinned `revision`.
 Afterwards run `diagnostics` and `uses`, and check `status` for stale files.
 `rename` previews candidate sites and uncertainty but no validation; keep
-`strict=true`, read every site and `error.uncertainty`, and use `undo {batch_id}`
-to reverse the whole rename. The full rules, strict rename semantics and
+`strict=true`, read every site and `error.uncertainty`. To reverse the whole
+rename, preview with `undo {batch_id}`, then apply with `undo {batch_id, apply:true}`. The full rules, strict rename semantics and
 `stale_revision` recovery are in the skill and in `guidance.md`.
 
 Verify the handshake and exact tool set with the official `mcp` SDK if needed:
