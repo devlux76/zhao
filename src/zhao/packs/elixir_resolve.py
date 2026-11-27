@@ -251,13 +251,21 @@ def qualified_target(qualifier: str, fname: str, arity: int) -> str:
 
 
 def find_at(root: Node, start_byte: int) -> Node | None:
-    """Outermost node starting exactly at ``start_byte`` (pre-order)."""
-    if root.start_byte == start_byte:
-        return root
+    """Outermost NON-ROOT node starting exactly at ``start_byte`` (pre-order).
+
+    The ``source`` root starts at byte 0, so self-matching returned the file
+    itself for the first top-level declaration — a defmodule at offset 0 was
+    shadowed, definition_name_range came back None, and the rename-site
+    fallback spliced over the ``def`` keyword (bug 0032af8). The walk starts
+    at the root's children; a child starting past the target cannot contain
+    it, so it and the rest are skipped."""
     for ch in root.children:
-        got = find_at(ch, start_byte)
-        if got is not None:
-            return got
+        if ch.start_byte == start_byte:
+            return ch
+        if ch.start_byte < start_byte:
+            got = find_at(ch, start_byte)
+            if got is not None:
+                return got
     return None
 
 
