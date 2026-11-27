@@ -8,8 +8,11 @@ delegate and callers of the delegate resolve through the target's module.
 
 The edge is a dot-free qualified ref plus a virtual import site, the same
 shape visit_qualified emits for ``Target.other(args)``. The ref span is the
-``as:`` atom when present, else the delegate's name identifier, so a rename
-of the target only ever rewrites a name token, never the whole call.
+``as:`` atom when present, else the delegate's name identifier. Without
+``as:`` that token names the delegate AND calls ``Target.name``, so zhao
+rename treats it as a multi-target token: renaming the target never
+rewrites the facade line (it would silently rename the facade function),
+and renaming the delegate refuses with scope_uncertain (bug:6de908c).
 """
 
 from tree_sitter import Node
