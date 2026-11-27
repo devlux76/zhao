@@ -60,18 +60,12 @@ from zhao.packs.elixir_resolve import (
     module_name_of,
     param_names,
     qualified_target,
+    resolve_qualifier,
     target_ids as _ex_target_ids,
     text,
 )
-from zhao.packs.elixir_resolve import LOCAL_HOP, _Result, _Sym
+from zhao.packs.elixir_resolve import LOCAL_HOP, _Result, _Sym, _dotfree
 
-
-def _dotfree(np: str) -> str:
-    """Dot-free form of a module-qualified name_path (identity for
-    single-segment modules). The frozen core refuses any ref target
-    containing ``.``; the local-hop site carries the REAL np in
-    source_names so target_ids' plain_ids lookup stays exact."""
-    return np.replace(".", "__")
 
 def _walk(tree: Tree) -> _Result:
     """The single structural walk shared by extract() and analyze()."""
@@ -380,11 +374,27 @@ def _walk(tree: Tree) -> _Result:
         right = dot.child_by_field_name("right")
         arity = call_arity(node) + (1 if piped else 0)
         if right is None:
-            # anonymous function call f.(:ok): nameless, dynamic — no ref
+            # anonymous function call f.(:ok): nameless, dynamic — no ref.
+            # The receiver may itself end in a field access (X.f(a).g.(b)):
+            # descend into it so the inner call is not dropped (bug 557e08d).
+            if left is not None:
+                visit(left)
             walk_call_children(node)
             return
         fname = text(right)
         qual = text(left) if left is not None else ""
+        if left is not None and left.type == "call":
+            # X.f(a).g — the trailing .g is a map read on the call result:
+            # no ref, descend so the inner remote call is extracted (bug
+            # 557e08d). X.f(a).g(b) IS dispatch: attribute_call, like the
+            # variable-receiver case.
+            visit(left)
+            if arguments(node) is not None or do_block(node) is not None:
+                refs.append(ExtractedRef(fname, "attribute_call",
+                                         node.start_byte, node.end_byte,
+                                         in_symbol()))
+            walk_call_children(node)
+            return
         if left is not None and left.type == "identifier":
             if qual == "__MODULE__" and module_np is not None:
                 encoded = qualified_target(module_np, fname, arity)
@@ -401,12 +411,8 @@ def _walk(tree: Tree) -> _Result:
             return
         mod = None
         if left is not None and left.type == "alias":
-            if "." in qual:
-                mod = qual  # dotted multi-segment qualifier is absolute
-            elif qual in ambiguous:
-                mod = None  # bound to two modules this module: refuse
-            else:
-                mod = aliases.get(qual, qual)  # unbound => top-level module
+            # dotted => absolute; ambiguous => refuse; unbound => top-level
+            mod = resolve_qualifier(qual, aliases, ambiguous)
         elif left is not None and left.type == "atom":
             mod = qual  # erlang module: candidates [] => unresolved
         if mod is None:
@@ -456,13 +462,7 @@ def _walk(tree: Tree) -> _Result:
                         lright = ltgt.child_by_field_name("right")
                         if lleft is not None and lleft.type == "alias" and lright is not None:
                             qual, fname = text(lleft), text(lright)
-                            mod = None
-                            if "." in qual:
-                                mod = qual
-                            elif qual in ambiguous:
-                                mod = None
-                            else:
-                                mod = aliases.get(qual, qual)
+                            mod = resolve_qualifier(qual, aliases, ambiguous)
                             if mod is not None:
                                 encoded = qualified_target(qual, fname, arity)
                                 refs.append(ExtractedRef(

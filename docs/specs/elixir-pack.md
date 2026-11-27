@@ -121,8 +121,11 @@ refuses dotted targets):
 5. **Dynamic calls** — `var.fun(args)` (dot left is a lowercase identifier
    that is not `__MODULE__`) and `fun.(args)` (anonymous function call) are
    `attribute_call` refs: stored, reported unresolved, never guessed.
-   Bare 0-arity no-paren calls are plain identifiers in the grammar: not
-   refs (documented recall gap).
+   `X.f(a).g` (dot left is a call): the trailing `.g` is a map read on the
+   call result — NO ref, and the walk descends into the left call so it is
+   extracted (bug 557e08d); `X.f(a).g(b)` is dispatch and stays
+   `attribute_call`. Bare 0-arity no-paren calls are plain identifiers in the
+   grammar: not refs (documented recall gap).
 
 Import SITES (real, for IMPORTS edges — `names` stay empty so they are
 inert for resolution): `alias <target>` (+ grouped expansion, one site per

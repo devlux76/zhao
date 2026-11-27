@@ -250,6 +250,26 @@ def qualified_target(qualifier: str, fname: str, arity: int) -> str:
     return qualifier.replace(".", "__") + "__" + f"{fname}/{arity}"
 
 
+def _dotfree(np: str) -> str:
+    """Dot-free form of a module-qualified name_path (identity for
+    single-segment modules). The frozen core refuses any ref target
+    containing ``.``; the local-hop site carries the REAL np in
+    source_names so target_ids' plain_ids lookup stays exact."""
+    return np.replace(".", "__")
+
+
+def resolve_qualifier(qual: str, aliases: dict[str, str],
+                      ambiguous: set[str]) -> str | None:
+    """The module a written alias qualifier stands for, or None to refuse:
+    a dotted qualifier is absolute; an ambiguous binding (two modules in
+    this module) refuses; an unbound single segment is a top-level module."""
+    if "." in qual:
+        return qual
+    if qual in ambiguous:
+        return None
+    return aliases.get(qual, qual)
+
+
 def find_at(root: Node, start_byte: int) -> Node | None:
     """Outermost node starting exactly at ``start_byte`` (pre-order)."""
     if root.start_byte == start_byte:

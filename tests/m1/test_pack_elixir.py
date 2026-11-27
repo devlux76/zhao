@@ -256,6 +256,36 @@ def test_refs_dynamic_dispatch_is_attribute_call():
     assert [r.target_name for r in refs] == ["M/h/1"]
 
 
+def test_refs_remote_call_followed_by_field_access():
+    # bug 557e08d: Mod.f(x).field — the field access is parsed as a call whose
+    # dot-target has a CALL on the left. The inner remote call must still be
+    # extracted; the trailing .field is map access, not an unresolved ref.
+    source = (
+        b"defmodule M do\n"
+        b"  alias MiraiRedux.Immune\n"
+        b"  def gate(message) do\n"
+        b"    MiraiRedux.Immune.taste(message).whisper\n"
+        b"    Immune.taste(message).whisper\n"
+        b"    Mod.f(x).g.h\n"
+        b"  end\n"
+        b"end\n"
+    )
+    _, refs, _ = _extract(source)
+    calls = {r.target_name for r in refs if r.kind == "call"}
+    assert "MiraiRedux__Immune__taste/1" in calls
+    assert "Immune__taste/1" in calls
+    assert "Mod__f/1" in calls
+    # no attribute_call refs: .whisper / .g / .h are field accesses
+    assert [r for r in refs if r.kind == "attribute_call"] == []
+    # the inner call keeps its OWN span (uses sites must not cover the field)
+    hit = [r for r in refs if r.target_name == "MiraiRedux__Immune__taste/1"][0]
+    assert source[hit.start_byte : hit.end_byte] == (
+        b"MiraiRedux.Immune.taste(message)"
+    )
+    hit = [r for r in refs if r.target_name == "Mod__f/1"][0]
+    assert source[hit.start_byte : hit.end_byte] == b"Mod.f(x)"
+
+
 def test_refs_pipes_and_do_blocks_count_arity():
     source = (
         b"defmodule M do\n"
