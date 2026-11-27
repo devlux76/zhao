@@ -244,13 +244,18 @@ def _delete_on(
     stop = nl + 1 if nl != -1 else len(source)  # consume the def's own newline
     line_start = source.rfind(b"\n", 0, start) + 1
     n = len(eol)
+    # Whole lines only (bug c61c8fc): splice from the def's LINE start, never
+    # from the token column — an indented def otherwise leaves its first
+    # indent characters behind (a space-only line mid-file, or a leading
+    # space glued onto whatever follows the def's last line).
+    start = line_start
     # Consume one preceding blank line so the neighbor gap stays verbatim.
     if (
         line_start >= 2 * n
         and source[line_start - n : line_start] == eol
         and source[line_start - 2 * n : line_start - n] == eol
     ):
-        start -= n
+        start = line_start - n
     return _finish(path, source, source[:start] + source[stop:])
 
 
