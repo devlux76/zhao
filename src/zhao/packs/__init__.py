@@ -14,9 +14,9 @@ import hashlib
 from collections import OrderedDict
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable, Protocol
+from typing import Callable, Iterable, Protocol
 
-from tree_sitter import Tree
+from tree_sitter import Node, Tree
 
 
 @dataclass(frozen=True)
@@ -48,6 +48,7 @@ class ExtractedImport:
 
 
 Extraction = tuple[list[ExtractedSymbol], list[ExtractedRef], list[ExtractedImport]]
+RenameImportSite = tuple[Node, str, str, int]  # source name, bound name, module, statement start
 
 
 @dataclass(frozen=True)
@@ -102,6 +103,14 @@ class LanguagePack(Protocol):
 
     def extract(self, tree: Tree, source: bytes) -> Extraction:
         """Tolerant: never raises on bad syntax (m1.md §3.2)."""
+        ...
+
+    def definition_name_range(self, tree: Tree, byte: int) -> tuple[int, int] | None:
+        """Identifier span at a stored definition start, if recognized."""
+        ...
+
+    def rename_import_sites(self, tree: Tree) -> Iterable[RenameImportSite]:
+        """Source-name nodes of imports that may need edits during rename."""
         ...
 
     # --- resolution capabilities (language-abstraction.md §2) --------------

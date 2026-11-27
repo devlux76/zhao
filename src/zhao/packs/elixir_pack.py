@@ -11,6 +11,7 @@ from tree_sitter import Language, Parser
 from zhao.packs import Analysis, Extraction, remember_source
 from zhao.packs.elixir import _walk
 from zhao.packs.elixir_resolve import (
+    definition_name_range,
     module_candidates as _ex_module_candidates,
     target_ids as _ex_target_ids,
 )
@@ -21,6 +22,13 @@ _ELIXIR_PARSER = Parser(Language(tree_sitter_elixir.language()))
 class ElixirPack:
     language_id = "elixir"
     extensions = (".ex", ".exs")
+
+    def definition_name_range(self, tree: Tree, byte: int) -> tuple[int, int] | None:
+        return definition_name_range(tree.root_node, byte)
+
+    def rename_import_sites(self, tree: Tree) -> tuple[()]:
+        # Rename sites for qualified calls come from resolved graph edges.
+        return ()
 
     def parse(self, source: bytes) -> Tree:
         remember_source(source)

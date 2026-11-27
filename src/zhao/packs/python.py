@@ -30,6 +30,7 @@ from zhao.packs import (
 )
 from zhao.packs.python_resolve import module_candidates as _py_module_candidates
 from zhao.packs.python_resolve import reexport_ids
+from zhao.packs.rename import python_definition_name_range, python_rename_import_sites
 
 _PARSER = Parser(Language(tree_sitter_python.language()))
 
@@ -44,6 +45,10 @@ def _text(node: Node) -> str:
 class PythonPack:
     language_id = "python"
     extensions = (".py",)
+    rename_import_sites = staticmethod(python_rename_import_sites)
+
+    def definition_name_range(self, tree: Tree, byte: int) -> tuple[int, int] | None:
+        return python_definition_name_range(tree, byte, _DEF_TYPES)
 
     def parse(self, source: bytes) -> Tree:
         remember_source(source)

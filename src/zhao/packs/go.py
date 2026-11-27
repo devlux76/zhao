@@ -50,6 +50,7 @@ from zhao.packs.go_resolve import (
     qualified_target,
     target_ids as _go_target_ids,
 )
+from zhao.packs.rename import definition_at, name_range
 
 _PARSER = Parser(Language(tree_sitter_go.language()))
 _DECLS = ("function_declaration", "method_declaration")
@@ -81,6 +82,14 @@ def _receiver_type(receiver: Node | None) -> str | None:
 class GoPack:
     language_id = "go"
     extensions = (".go",)
+
+    def definition_name_range(self, tree: Tree, byte: int) -> tuple[int, int] | None:
+        # Preserve the existing rename range coverage for Go functions.
+        return name_range(definition_at(tree.root_node, byte, ("function_declaration",)))
+
+    def rename_import_sites(self, tree: Tree) -> tuple[()]:
+        # Package imports have no source identifier naming the imported symbol.
+        return ()
 
     def parse(self, source: bytes) -> Tree:
         remember_source(source)

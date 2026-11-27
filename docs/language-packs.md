@@ -12,6 +12,9 @@ class LanguagePack(Protocol):
     def symbol_queries(self) -> str: ...        # tree-sitter query: definitions + body fields
     def ref_queries(self) -> str: ...           # tree-sitter query: references + kinds
     def scope_model(self) -> ScopeModel: ...    # name resolution rules
+    def analyze(self, tree: Tree) -> Analysis: ...  # bindings, imports, exports
+    def definition_name_range(self, tree: Tree, byte: int) -> tuple[int, int] | None: ...
+    def rename_import_sites(self, tree: Tree) -> Iterable[RenameImportSite]: ...
     def resolve_import(self, ref, repo) -> list[SymbolId]: ...
     def indent_unit(self, source: bytes) -> str: ...
     def default_check(self) -> str | None: ...  # e.g. "pytest -x -q", "tsc --noEmit"
@@ -20,6 +23,9 @@ class LanguagePack(Protocol):
 
 tree-sitter is the source of truth for structure and addressing. The scope
 model resolves references; everything uncertain is reported, never guessed (I2).
+Rename asks the pack for the definition identifier span at the stored
+definition start and for editable import source-name sites. It checks
+caller-scope collisions using the module bindings from `analyze(tree).bindings`.
 
 ## 2. v1 packs
 

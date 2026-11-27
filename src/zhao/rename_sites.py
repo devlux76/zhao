@@ -13,14 +13,6 @@ from dataclasses import dataclass
 
 from zhao.packs import pack_for_path, parse_source
 
-_PY_DEF = ("function_definition", "class_definition", "decorated_definition")
-_TS_DEF = (
-    "function_declaration", "class_declaration", "method_definition",
-    "interface_declaration", "type_alias_declaration", "export_statement",
-    "lexical_declaration", "variable_declaration",
-)
-_DEF_TYPES = _PY_DEF + _TS_DEF
-
 
 @dataclass(frozen=True)
 class ImportBinding:
@@ -79,47 +71,8 @@ def definition_range(source: bytes, path: str, sym: dict, old_name: str) -> tupl
     tree = parse_source(pack, path, source)
     target = sym["start_byte"]
 
-    if pack.language_id == "elixir":
-        from zhao.packs.elixir_resolve import definition_name_range
-
-        rng = definition_name_range(tree.root_node, target)
-        if rng is not None:
-            return rng
-        return target, target + len(old_name.encode("utf-8"))
-
-    def find(node):
-        if node.start_byte == target and node.type in _DEF_TYPES:
-            return node
-        for ch in node.children:
-            got = find(ch)
-            if got is not None:
-                return got
-        return None
-
-    node = find(tree.root_node)
-    if node is not None:
-        if node.type in ("decorated_definition", "export_statement"):
-            inner = node.child_by_field_name("definition")
-            if inner is None:
-                inner = node.child_by_field_name("declaration")
-            if inner is None:
-                for ch in node.children:
-                    if ch.type in _DEF_TYPES and ch.type not in (
-                        "decorated_definition", "export_statement"
-                    ):
-                        inner = ch
-                        break
-            node = inner
-        if node is not None:
-            name = node.child_by_field_name("name")
-            if name is None and node.type in ("lexical_declaration", "variable_declaration"):
-                for ch in node.children:
-                    if ch.type == "variable_declarator":
-                        name = ch.child_by_field_name("name")
-                        break
-            if name is not None:
-                return name.start_byte, name.end_byte
-    return target, target + len(old_name.encode("utf-8"))
+    rng = pack.definition_name_range(tree, target)
+    return rng if rng is not None else (target, target + len(old_name.encode("utf-8")))
 
 
 def import_bindings(file: str, source: bytes, symbols: list[dict]) -> list[ImportBinding]:
@@ -132,65 +85,14 @@ def import_bindings(file: str, source: bytes, symbols: list[dict]) -> list[Impor
     """
     pack = pack_for_path(file)
     tree = parse_source(pack, file, source)
-    is_py = pack.language_id == "python"
-    out: list[ImportBinding] = []
-
-    def emit(name_node, bound: str, module: str, stmt) -> None:
-        if name_node is None or not bound:
-            return
-        out.append(
-            ImportBinding(
-                file, name_node.start_byte, name_node.end_byte, bound,
-                _text(name_node), module, enclosing_symbol(stmt.start_byte, symbols) is None,
-            )
+    return [
+        ImportBinding(
+            file, name.start_byte, name.end_byte, bound, _text(name), module,
+            enclosing_symbol(statement_start, symbols) is None,
         )
-
-    def visit(node) -> None:
-        if is_py and node.type == "import_from_statement":
-            mod_node = node.child_by_field_name("module_name")
-            module = _text(mod_node) if mod_node is not None else ""
-            for ch in node.children:
-                if mod_node is not None and ch.id == mod_node.id:
-                    continue
-                if ch.type == "aliased_import":
-                    src_node = ch.child_by_field_name("name")
-                    alias = ch.child_by_field_name("alias")
-                    bound = _text(alias) if alias is not None else (
-                        _text(src_node) if src_node is not None else ""
-                    )
-                    emit(src_node, bound, module, node)
-                elif ch.type == "dotted_name":
-                    emit(ch, _text(ch), module, node)
-            return
-        if not is_py and node.type == "import_statement":
-            src = node.child_by_field_name("source")
-            module = ""
-            if src is not None:
-                for ch in src.children:
-                    if ch.type == "string_fragment":
-                        module = _text(ch)
-                        break
-                if not module:
-                    module = _text(src).strip("\"'")
-            clause = next((c for c in node.children if c.type == "import_clause"), None)
-            if clause is not None:
-                for c2 in clause.children:
-                    if c2.type == "identifier":  # default import
-                        emit(c2, _text(c2), module, node)
-                    elif c2.type == "named_imports":
-                        for spec in c2.children:
-                            if spec.type != "import_specifier":
-                                continue
-                            nm = spec.child_by_field_name("name")
-                            al = spec.child_by_field_name("alias")
-                            if nm is not None:
-                                emit(nm, _text(al) if al is not None else _text(nm), module, node)
-            return
-        for ch in node.children:
-            visit(ch)
-
-    visit(tree.root_node)
-    return out
+        for name, bound, module, statement_start in pack.rename_import_sites(tree)
+        if bound
+    ]
 
 
 def module_bound_names(file: str, source: bytes, imports: list[ImportBinding]) -> set[str]:
@@ -202,16 +104,7 @@ def module_bound_names(file: str, source: bytes, imports: list[ImportBinding]) -
     """
     pack = pack_for_path(file)
     tree = parse_source(pack, file, source)
-    if pack.language_id == "python":
-        from zhao.packs.python import analyze_bindings
-        b = analyze_bindings(tree)
-    elif pack.language_id == "elixir":
-        # Elixir exposes its binding analysis through the pack's analyze()
-        # capability (the single shared walk), not a module analyze_bindings.
-        b = pack.analyze(tree).bindings
-    else:
-        from zhao.packs.typescript import analyze_bindings
-        b = analyze_bindings(tree)
+    b = pack.analyze(tree).bindings
     names = set(b.module_defs) | set(b.module_other)
     names.update(imp.bound_name for imp in imports if imp.module_level)
     return names
