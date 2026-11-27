@@ -238,20 +238,42 @@ class MapResolver:
             for sid, np in syms:
                 self._by_name.setdefault((f, np), []).append(sid)
         self._vcache: dict = {}  # per-bindings visible-import grouping (db6a7da)
+        # bug 35322e8 (issue #31): file_paths/file_meta are frozen for this
+        # resolver's lifetime and every pack's map_module is pure over
+        # (file, module, the File set) — the same property the graph path's
+        # generation-scoped g._map_memo uses (db6a7da). The cold Elixir run
+        # probes ~225k identical (file, module) pairs (rule-2 mapper + IMPORTS
+        # staging + the verify re-resolve), recomputing module_candidates —
+        # snake/dirname/join — every time. One evaluation per pair instead.
+        self._map_memo: dict[tuple[str, str], str | None] = {}
 
     def map_module(self, file: str, module: str) -> str | None:
         """module -> the pack-selected present file for ``file``'s language
         (m3.md §3.1). Python: exactly-one-candidate (I2 zero-FP). TS:
         first-present (frozen m1.2 behavior). Shared by resolve()'s rule-2
         mapper AND bulk IMPORTS staging so the cold and per-file graphs stay
-        shape-identical. Pack-dispatched: no ``lang`` string branch."""
+        shape-identical. Pack-dispatched: no ``lang`` string branch.
+
+        Memoized per (file, module) for the run (bug 35322e8): the answer is a
+        pure function of the pair while file_paths stays frozen (bulk_index
+        constructs the resolver once from the complete staged extraction).
+        Callers that mutate file_meta/file_paths after construction would
+        have to clear _map_memo — no in-tree caller does."""
+        key = (file, module)
+        if key in self._map_memo:
+            return self._map_memo[key]
         meta = self.file_meta.get(file)
         if meta is None:
-            return None
-        pack = _pack_for_lang(meta[0])
-        if pack is None:
-            return None
-        return pack.map_module(file, module, lambda c: c in self.file_paths)
+            pack = None
+        else:
+            pack = _pack_for_lang(meta[0])
+        val = (
+            None
+            if pack is None
+            else pack.map_module(file, module, lambda c: c in self.file_paths)
+        )
+        self._map_memo[key] = val
+        return val
 
     def resolve(self, file: str, ref: ExtractedRef) -> int | None:
         if ref.kind != "call":

@@ -389,3 +389,96 @@ def test_impact_map_invalidated_on_writes(proj, store_path):
         syms, refs, imports, lambda f, r: resolve_ref(g, f, r),
     )
     assert where(ro, "helper") != []
+
+
+# --- bulk MapResolver module->file memoization (issue #31) --------------------
+
+
+class _CountingPack:
+    """Fake pack whose map_module is pure over (file, module, the fixed File
+    set) — the exact property the memo relies on — and counts its evaluations
+    so the tests can assert memo behavior, not timing."""
+
+    language_id = "counting"
+
+    def __init__(self):
+        self.calls: list[tuple[str, str]] = []
+
+    def map_module(self, file, module, exists):
+        self.calls.append((file, module))
+        return f"{module}.ex" if exists(f"{module}.ex") else None
+
+
+def test_bulk_map_module_memoized_per_run(monkeypatch):
+    """A cold run probes the same (file, module) pairs ~10x per ref (rule-2
+    mapper + IMPORTS staging + the verify re-resolve); file_paths is frozen for
+    the MapResolver's lifetime, so every pair must be computed ONCE — negative
+    and refuse-to-guess results included (bug 35322e8)."""
+    from zhao import resolve as resolve_mod
+    from zhao.packs import _REGISTRY
+
+    pack = _CountingPack()
+    monkeypatch.setitem(_REGISTRY, "counting", pack)
+    r = resolve_mod.MapResolver(
+        {"a.ex": ("counting", "d1"), "b.ex": ("counting", "d2"),
+         "Mod.ex": ("counting", "d3")},
+        {},
+        {},
+    )
+    assert r.map_module("a.ex", "Mod") == "Mod.ex"
+    assert r.map_module("a.ex", "Mod") == "Mod.ex"
+    assert pack.calls == [("a.ex", "Mod")]
+    assert r.map_module("a.ex", "Gone") is None  # misses memoize too
+    assert r.map_module("a.ex", "Gone") is None
+    assert r.map_module("b.ex", "Mod") == "Mod.ex"  # a new key computes fresh
+    assert pack.calls == [("a.ex", "Mod"), ("a.ex", "Gone"), ("b.ex", "Mod")]
+    assert r.map_module("nope.ex", "Mod") is None  # unknown file: no probe
+    assert len(pack.calls) == 3
+
+
+def test_bulk_map_module_memo_is_per_instance(monkeypatch):
+    """The memo lives on the resolver, never in module-global state: a new bulk
+    run (a new MapResolver over a different File set) must answer from the
+    CURRENT files, not a previous run's cached None (bug 35322e8)."""
+    from zhao import resolve as resolve_mod
+    from zhao.packs import _REGISTRY
+
+    pack = _CountingPack()
+    monkeypatch.setitem(_REGISTRY, "counting", pack)
+    r1 = resolve_mod.MapResolver({"a.ex": ("counting", "d1")}, {}, {})
+    assert r1.map_module("a.ex", "Ghost") is None
+    r2 = resolve_mod.MapResolver(
+        {"a.ex": ("counting", "d1"), "Ghost.ex": ("counting", "d2")}, {}, {}
+    )
+    assert r2.map_module("a.ex", "Ghost") == "Ghost.ex"
+
+
+def test_bulk_map_module_memo_identical_to_uncached():
+    """Behavioral equivalence on the REAL Elixir pack: the memoized bulk mapper
+    returns exactly what the uncached pack probe returns for every candidate
+    class — single hit, exactly-one refusal (two present), no hit, and an
+    Erlang atom module that never maps (bug 35322e8)."""
+    from zhao.resolve import MapResolver
+    from zhao.packs import get_pack
+
+    meta = {
+        f: ("elixir", "d")
+        for f in (
+            "app.ex", "lib/app.ex", "lib/mirai_redux/app.ex",
+            "helper.ex", "lib/helper.ex",
+            "lib/mirai_redux/executive/context.ex",
+        )
+    }
+    r = MapResolver(meta, {}, {})
+    pack = get_pack("elixir")
+    exists = lambda c: c in meta  # noqa: E731  mirrors MapResolver.file_paths
+    for f in ("app.ex", "lib/app.ex", "lib/mirai_redux/app.ex"):
+        for m in (
+            "Helper",  # helper.ex AND lib/helper.ex present -> exactly-one None
+            "MiraiRedux.Executive.Context",  # single present candidate
+            "Nope.Missing",  # present nowhere
+            ":gen_statem",  # erlang atom module never maps
+        ):
+            want = pack.map_module(f, m, exists)
+            assert r.map_module(f, m) == want, (f, m)
+            assert r.map_module(f, m) == want  # memo serves the same answer
