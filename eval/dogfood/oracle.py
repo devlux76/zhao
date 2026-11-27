@@ -253,7 +253,12 @@ def insert_adjacent(
         indent_ws = b""
     prefix = indent_ws.decode("utf-8")
     lines = normalized.split("\n")[:-1]
-    body = ("\n".join(prefix + ln for ln in lines) + "\n").encode("utf-8")
+    # Empty inserted lines keep ZERO trailing whitespace (bug 2b74ace);
+    # synced byte-for-byte with write_ops._insert_adjacent_on (the agreement
+    # test pins it, mirroring the splice port's bug 0104751 rule).
+    body = (
+        "\n".join(prefix + ln if ln else "" for ln in lines) + "\n"
+    ).encode("utf-8")
     if eol == b"\r\n":
         body = body.replace(b"\n", b"\r\n")
     if position == "before":

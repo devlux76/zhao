@@ -212,7 +212,13 @@ def _insert_adjacent_on(
         indent_ws = b""
     prefix = indent_ws.decode("utf-8")
     lines = normalized.split("\n")[:-1]
-    body = ("\n".join(prefix + ln for ln in lines) + "\n").encode("utf-8")
+    # Continuation lines take the target's own-line indentation — EXCEPT
+    # empty lines, which keep ZERO trailing whitespace (bug 2b74ace, same
+    # rule as _splice's bug 0104751 fix; eval/dogfood/oracle.py
+    # insert_adjacent is synced to this exact rule).
+    body = (
+        "\n".join(prefix + ln if ln else "" for ln in lines) + "\n"
+    ).encode("utf-8")
     if eol == b"\r\n":
         body = body.replace(b"\n", b"\r\n")
 
