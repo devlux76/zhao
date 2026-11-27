@@ -31,7 +31,11 @@ from zhao.packs import (
 from zhao.packs.checks import PYTHON_CHECK, CheckSpec
 from zhao.packs.python_resolve import module_candidates as _py_module_candidates
 from zhao.packs.python_resolve import reexport_ids
-from zhao.packs.rename import python_definition_name_range, python_rename_import_sites
+from zhao.packs.rename import (
+    python_definition_name_range,
+    python_rename_import_sites,
+    reference_name,
+)
 
 _PARSER = Parser(Language(tree_sitter_python.language()))
 
@@ -53,6 +57,11 @@ class PythonPack:
 
     def definition_name_range(self, tree: Tree, byte: int) -> tuple[int, int] | None:
         return python_definition_name_range(tree, byte, _DEF_TYPES)
+
+    def reference_name_node(self, node: Node) -> Node | None:
+        return reference_name(
+            node, {"call": ("function",)}, {"attribute": "attribute"}, ("identifier",)
+        )
 
     def parse(self, source: bytes) -> Tree:
         remember_source(source)

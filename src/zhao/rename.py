@@ -307,7 +307,7 @@ def preview_rename(
     trees = {f: parse_source(pack_for_path(f), f, sources[f]) for f in use_files}
     use_sites: list[dict] = []
     for f, sb, eb, _tn, _enc in use_rows:
-        rng = reference_name_range(trees[f], sb, eb, old_b)
+        rng = reference_name_range(pack_for_path(f), trees[f], sb, eb, old_b)
         if rng is not None:
             use_sites.append({"file": f, "start_byte": rng[0], "end_byte": rng[1], "kind": "use"})
 

@@ -33,6 +33,7 @@ from zhao.packs import (
 )
 from zhao.packs.checks import TYPESCRIPT_CHECK, CheckSpec
 from zhao.packs.rename import (
+    reference_name,
     typescript_definition_name_range,
     typescript_module_string as _module_string,
     typescript_rename_import_sites,
@@ -76,6 +77,14 @@ class TypeScriptPack:
 
     def definition_name_range(self, tree: Tree, byte: int) -> tuple[int, int] | None:
         return typescript_definition_name_range(tree, byte, _LEX_DECLS)
+
+    def reference_name_node(self, node: Node) -> Node | None:
+        return reference_name(
+            node,
+            {"call_expression": ("function",), "new_expression": ("constructor",)},
+            {"member_expression": "property"},
+            ("identifier", "property_identifier"),
+        )
 
     def parse(self, source: bytes) -> Tree:
         remember_source(source)

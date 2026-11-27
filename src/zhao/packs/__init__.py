@@ -116,6 +116,11 @@ class LanguagePack(Protocol):
         """Source-name nodes of imports that may need edits during rename."""
         ...
 
+    def reference_name_node(self, node: Node) -> Node | None:
+        """Identifier naming the referenced symbol in the exact AST node of a
+        USES edge, or None (not renameable here). Core checks its text."""
+        ...
+
     # --- resolution capabilities (language-abstraction.md §2) --------------
     # The core rule engine (resolve._resolve_core) is language-neutral; these
     # capabilities move the REMAINING language-specific resolution behavior

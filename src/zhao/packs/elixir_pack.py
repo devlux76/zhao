@@ -4,13 +4,14 @@ Thin dispatch over the single shared walk in zhao.packs.elixir and the
 resolution impl in zhao.packs.elixir_resolve (language-abstraction.md §2).
 """
 
-from tree_sitter import Tree
+from tree_sitter import Node, Tree
 
 import tree_sitter_elixir
 from tree_sitter import Language, Parser
 from zhao.packs import Analysis, Extraction, remember_source
 from zhao.packs.checks import ELIXIR_CHECK, CheckSpec
 from zhao.packs.elixir import _walk
+from zhao.packs.rename import reference_name
 from zhao.packs.elixir_resolve import (
     definition_name_range,
     module_candidates as _ex_module_candidates,
@@ -18,6 +19,8 @@ from zhao.packs.elixir_resolve import (
 )
 
 _ELIXIR_PARSER = Parser(Language(tree_sitter_elixir.language()))
+_ELIXIR_CALLEES = {"call": ("function", "target")}
+_ELIXIR_MEMBERS = {"dot": "right"}
 
 
 class ElixirPack:
@@ -29,6 +32,24 @@ class ElixirPack:
 
     def definition_name_range(self, tree: Tree, byte: int) -> tuple[int, int] | None:
         return definition_name_range(tree.root_node, byte)
+
+    def reference_name_node(self, node: Node) -> Node | None:
+        if node.type == "unary_operator":  # Elixir @attribute or &function/arity
+            operator = node.child_by_field_name("operator")
+            operand = node.child_by_field_name("operand")
+            if operator is None or operand is None:
+                return None
+            if operator.type == "@" and operand.type == "identifier":
+                return node  # the whole @name node is the renamed range
+            if operator.type != "&" or operand.type != "binary_operator":
+                return None
+            operator = operand.child_by_field_name("operator")
+            if operator is None or operator.type != "/":
+                return None
+            node = operand.child_by_field_name("left")
+            if node is None:
+                return None
+        return reference_name(node, _ELIXIR_CALLEES, _ELIXIR_MEMBERS, ("identifier",))
 
     def rename_import_sites(self, tree: Tree) -> tuple[()]:
         # Rename sites for qualified calls come from resolved graph edges.
