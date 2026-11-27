@@ -126,6 +126,122 @@ def test_where(repo):
     assert hits[0]["name_path"] == "Calc/double"
 
 
+def test_where_elixir_bare_name_and_module_tail(tmp_path):
+    # regression bug:4558b2a — where() found nothing for a bare Elixir name:
+    # the last "/" segment is the arity, and dotted modules are one segment.
+    root = tmp_path / "ex"
+    (root / "lib").mkdir(parents=True)
+    (root / "lib" / "follow_through.ex").write_bytes(
+        b"defmodule Acme.FollowThrough do\n"
+        b"  def sweep(x), do: x\n"
+        b"  def sweep(x, y), do: {x, y}\n"
+        b"  defp tail(v), do: v\n"
+        b"end\n"
+        b"\n"
+        b"defmodule Deep.Nested.FollowThrough do\n"
+        b"  def go, do: 1\n"
+        b"end\n"
+        b"\n"
+        b"defmodule FollowThrough do\n"
+        b"  def run, do: 2\n"
+        b"end\n"
+    )
+    r = activate_repo(root, state_dir=tmp_path / "state")
+    index_repo(root, r.graph)
+
+    # bare function name returns every arity, in file order
+    hits = where(r, "sweep")
+    assert [h["name_path"] for h in hits] == [
+        "Acme.FollowThrough/sweep/1",
+        "Acme.FollowThrough/sweep/2",
+    ]
+
+    # bare defp name matches too
+    assert [h["name_path"] for h in where(r, "tail")] == [
+        "Acme.FollowThrough/tail/1"
+    ]
+
+    # explicit arity queries keep their exact semantics (arity stays distinct)
+    assert [h["name_path"] for h in where(r, "sweep/2")] == [
+        "Acme.FollowThrough/sweep/2"
+    ]
+    assert where(r, "sweep/3") == []
+
+    # bare module tail matches every dotted module; the exact name_path ranks
+    # first; function symbols of those modules are NOT swept in
+    hits = where(r, "FollowThrough")
+    # exact ranks first; the two dotted tails follow in file order
+    assert [h["name_path"] for h in hits] == [
+        "FollowThrough",
+        "Acme.FollowThrough",
+        "Deep.Nested.FollowThrough",
+    ]
+
+    # full name_path still works
+    assert [h["name_path"] for h in where(r, "Acme.FollowThrough")] == [
+        "Acme.FollowThrough"
+    ]
+
+
+def test_where_arity_suffixed_pack_generic(tmp_path):
+    # bug:4558b2a acceptance: the bare-name rule is the generic trailing
+    # all-digit-segment rule (docs/specs/elixir-pack.md §8), not Elixir-keyed.
+    # No second arity-suffixed pack is merged yet, so feed name_paths through
+    # the public write API exactly as such a pack would store them.
+    from zhao.graph import replace_file
+    from zhao.packs import ExtractedSymbol
+
+    root = tmp_path / "synth"
+    root.mkdir()
+    r = activate_repo(root, state_dir=tmp_path / "synth-state")
+    syms = [
+        ExtractedSymbol("Widget/each/1", "method", 0, 10, 5, 10),
+        ExtractedSymbol("Widget/each/2", "method", 20, 30, 25, 30),
+        ExtractedSymbol("Cart.Addon", "module", 40, 50, 45, 50),
+        ExtractedSymbol("Plain", "class", 60, 70, 65, 70),
+        ExtractedSymbol("v2/model/load", "method", 80, 90, 85, 90),
+    ]
+    replace_file(
+        r.graph, "lib/widget.rb", "ruby", hashlib.sha256(b"x").hexdigest(), 0,
+        syms, [], [], lambda p, ref: None,
+    )
+
+    assert {h["name_path"] for h in where(r, "each")} == {
+        "Widget/each/1",
+        "Widget/each/2",
+    }
+    assert [h["name_path"] for h in where(r, "each/1")] == ["Widget/each/1"]
+    assert [h["name_path"] for h in where(r, "Addon")] == ["Cart.Addon"]
+    assert [h["name_path"] for h in where(r, "Plain")] == ["Plain"]
+    # a digit-bearing non-arity segment must NOT trigger the arity rule:
+    # "load" is a name, "v2" never matches as an arity-scope head here
+    assert [h["name_path"] for h in where(r, "load")] == ["v2/model/load"]
+    assert where(r, "model") == []  # middle scope: not a bare name/tail
+
+
+def test_uses_elixir_bare_name_covers_all_arities(tmp_path):
+    # _matching_symbols is shared by where and uses: a bare Elixir name in
+    # uses() must collect the call sites of every arity, none invented.
+    root = tmp_path / "ex2"
+    (root / "lib").mkdir(parents=True)
+    (root / "lib" / "a.ex").write_bytes(
+        b"defmodule A do\n"
+        b"  def f(x), do: x\n"
+        b"  def f(x, y), do: {x, y}\n"
+        b"  def g, do: f(1)\n"
+        b"  def h, do: f(1, 2)\n"
+        b"end\n"
+    )
+    r = activate_repo(root, state_dir=tmp_path / "state2")
+    index_repo(root, r.graph)
+    bare = uses(r, "f")
+    exact = uses(r, "A/f/1") + uses(r, "A/f/2")
+    assert {(h["file"], h["start_byte"]) for h in bare} == {
+        (h["file"], h["start_byte"]) for h in exact
+    }
+    assert len(bare) >= 2  # resolution sanity: both arities have call sites
+
+
 def test_uses(repo, fixture_sources):
     hits = uses(repo, "helper")
 

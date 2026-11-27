@@ -51,7 +51,10 @@ This makes the frozen rule-1 scope-prefix check model Elixir module
 isolation exactly (a nested module's refs never prefix-match the parent
 module's functions; verified, §3.4 t2). `where("A.B")` exact-matches a
 module; `where("f/2")` last-segment-matches every `f/2`; the arity suffix
-keeps `f/1` and `f/2` distinct symbols.
+keeps `f/1` and `f/2` distinct symbols. A bare name also matches its arities:
+`where("f")` returns every `Mod/f/<arity>` (trailing all-digit-segment rule,
+§8), and `where("B")` matches the tail of dotted module `A.B` (bug 4558b2a);
+exact name_path matches rank first.
 
 `def` and `defmacro` clauses of the same name/arity merge to one symbol
 (Elixir separates macro/function namespaces; the merge is a documented
