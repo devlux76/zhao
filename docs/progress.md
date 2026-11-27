@@ -10,7 +10,7 @@ Dogfooding-first: get the engine usable end-to-end from OpenCode, then
 optimize performance holistically against the real integrated workload.
 Performance numbers on the dev machine are characterization, not gates.
 
-Adapters: OpenCode (`adapters/opencode`) and Claude Code plugin (`adapters/claude-code`, skill + marketplace; 6 adapter tests).
+Adapters: OpenCode (`adapters/opencode`) and Claude Code plugin (`adapters/claude-code`, skill + marketplace; 7 adapter tests).
 
 ## Milestone status
 
