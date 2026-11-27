@@ -207,17 +207,19 @@ def replace_file(
             size = (g.root / path).stat().st_size
         except OSError:
             size = -1
-    invalidate_symbol_cache(g)
-    if g._file_cache is not None:
-        g._file_cache.pop(path, None)
-    if g._ref_cache is not None:
-        g._ref_cache.pop(path, None)
-    if g._meta_cache is not None:
-        g._meta_cache.pop(path, None)
-    if g._defs_cache is not None:
-        g._defs_cache.pop(path, None)
     conn = g.conn
     try:
+        # Evictions sit inside the guard too: an interrupt between them and
+        # BEGIN must still reach reset_warm_maps (Codex r4).
+        invalidate_symbol_cache(g)
+        if g._file_cache is not None:
+            g._file_cache.pop(path, None)
+        if g._ref_cache is not None:
+            g._ref_cache.pop(path, None)
+        if g._meta_cache is not None:
+            g._meta_cache.pop(path, None)
+        if g._defs_cache is not None:
+            g._defs_cache.pop(path, None)
         # BEGIN sits inside the guard (round 2): a failed BEGIN must reach the
         # reset below, or the pre-txn pops above leave dep.py missing from the
         # warm maps while the store still holds it.
@@ -376,18 +378,18 @@ def remove_file(g: Graph, path: str) -> None:
     m1.4: reset + symbol delete use DEFINES/USES traversal (no property
     scans); the file delete statement itself is unchanged.
     """
-    invalidate_symbol_cache(g)
-    if g._file_cache is not None:
-        g._file_cache.pop(path, None)
-    if g._ref_cache is not None:
-        g._ref_cache.pop(path, None)
-    if g._meta_cache is not None:
-        g._meta_cache.pop(path, None)
-    if g._defs_cache is not None:
-        g._defs_cache.pop(path, None)
     g._files_gen += 1  # File-set writers invalidate the map memo (db6a7da)
     conn = g.conn
-    try:
+    try:  # evictions inside the guard, see replace_file
+        invalidate_symbol_cache(g)
+        if g._file_cache is not None:
+            g._file_cache.pop(path, None)
+        if g._ref_cache is not None:
+            g._ref_cache.pop(path, None)
+        if g._meta_cache is not None:
+            g._meta_cache.pop(path, None)
+        if g._defs_cache is not None:
+            g._defs_cache.pop(path, None)
         conn.execute("BEGIN TRANSACTION")  # inside the guard (round 2), see replace_file
         conn.execute(
             "MATCH (f:File {path: $p})-[:DEFINES]->(s:Symbol)<-[:USES]-(r:Ref) "

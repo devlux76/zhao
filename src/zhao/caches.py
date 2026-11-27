@@ -8,11 +8,17 @@ the underlying rows: ``graph.replace_file``, ``graph.remove_file``, the bulk
 COPY load, and ``graph.init_schema`` (which clears stale File hashes).
 
 ``graph`` re-exports all five names at module bottom, so ``from zhao.graph
-import file_map`` keeps working; ``graph`` is imported here as a module and
-its attributes are accessed at CALL time, keeping the cycle safe.
+import file_map`` keeps working; ``graph`` is imported lazily inside
+``_rows`` at CALL time, so either module can be imported first.
 """
 
-from zhao import graph
+
+def _rows(*args, **kwargs):
+    # Lazy: graph re-exports this module's names at import, so a top-level
+    # `from zhao import graph` made `import zhao.caches` fail in a fresh process.
+    from zhao import graph
+
+    return graph._rows(*args, **kwargs)
 
 
 def invalidate_symbol_cache(g) -> None:
@@ -44,7 +50,7 @@ def name_path_map(g) -> dict[str, list[int]]:
     rows per layer. Insertion order preserves scan order per name_path."""
     if g._np_cache is None:
         m: dict[str, list[int]] = {}
-        for np, sid in graph._rows(g, "MATCH (s:Symbol) RETURN s.name_path, s.id"):
+        for np, sid in _rows(g, "MATCH (s:Symbol) RETURN s.name_path, s.id"):
             m.setdefault(np, []).append(sid)
         g._np_cache = m
     return g._np_cache
@@ -58,7 +64,7 @@ def file_map(g) -> dict[str, tuple]:
     if g._file_cache is None:
         g._file_cache = {
             r[0]: (r[1], r[2], r[3])
-            for r in graph._rows(
+            for r in _rows(
                 g, "MATCH (f:File) RETURN f.path, f.sha256, f.mtime_ns, f.size"
             )
         }
@@ -75,7 +81,7 @@ def file_meta_map(g) -> dict[str, tuple]:
     if g._meta_cache is None:
         g._meta_cache = {
             r[0]: (r[1], r[2])
-            for r in graph._rows(g, "MATCH (f:File) RETURN f.path, f.lang, f.sha256")
+            for r in _rows(g, "MATCH (f:File) RETURN f.path, f.lang, f.sha256")
         }
     return g._meta_cache
 
@@ -88,7 +94,7 @@ def defs_map(g) -> dict[str, list]:
     candidates / unions into sets, so it is order-independent by design)."""
     if g._defs_cache is None:
         m: dict[str, list] = {}
-        for f, sid, np in graph._rows(
+        for f, sid, np in _rows(
             g,
             "MATCH (f:File)-[:DEFINES]->(s:Symbol) "
             "RETURN f.path, s.id, s.name_path",
