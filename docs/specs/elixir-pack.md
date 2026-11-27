@@ -121,9 +121,11 @@ refuses dotted targets):
 5. **Dynamic calls** — `var.fun(args)` (dot left is a lowercase identifier
    that is not `__MODULE__`) and `fun.(args)` (anonymous function call) are
    `attribute_call` refs: stored, reported unresolved, never guessed.
-   `X.f(a).g` (dot left is a call): the trailing `.g` is a map read on the
-   call result — NO ref, and the walk descends into the left call so it is
-   extracted (bug 557e08d); `X.f(a).g(b)` is dispatch and stays
+   A dot access with NO argument list and no do block is not dispatch:
+   `X.f(a).g` (dot left is a call), `var.field`, `&N.field` and
+   `@attr.field` are map/struct reads — NO ref, and the walk descends into
+   the left side so the inner call or attribute read is still extracted
+   (bugs 557e08d, 6b773e7); `X.f(a).g(b)` is dispatch and stays
    `attribute_call`. Bare 0-arity no-paren calls are plain identifiers in the
    grammar: not refs (documented recall gap).
 
