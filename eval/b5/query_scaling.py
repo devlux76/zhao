@@ -203,6 +203,9 @@ def verify(bulk_store: Path, indexed_dir: Path, n: int, seed: int) -> bool:
     gi = Graph(db=ladybug.Database(indexed_dir / "store-cold"), conn=None)
     gi.conn = ladybug.Connection(gi.db)
     gi.conn.execute("CALL threads=1")
+    # The cached indexer store may predate a schema change (e.g. body_status):
+    # migrate it exactly as activation would before querying it.
+    init_schema(gi)
     ok = True
     for label, q in (
         ("files", "MATCH (f:File) RETURN count(f)"),
