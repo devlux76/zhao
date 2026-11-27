@@ -48,6 +48,25 @@ class Graph:
     # indexer's batched reads and by bulk. Ref LISTS change only when their
     # own file is replaced/removed (resolution flags are not cached here).
     _ref_cache: dict | None = None
+    # id(bindings) -> (bindings, module_sites, by_scope): per-analysis
+    # visible-import grouping for _resolve_core (db6a7da). Strong-refs the
+    # bindings key, so ids cannot be recycled while an entry lives.
+    _vcache: dict | None = None
+    # Bumped by every writer that can change the File PATH set (replace_file,
+    # remove_file, bulk load, init_schema migration). resolve_ref's module-
+    # mapping memo (below) is only valid within one generation (db6a7da).
+    _files_gen: int = 0
+    _map_memo: dict | None = None
+    _map_memo_gen: int = -1
+    # path -> (lang, sha256) from ONE File scan (db6a7da); maintained by the
+    # same three File writers as _file_cache (replace_file inside the txn,
+    # remove_file pop, bulk rebuild). resolve_ref's per-File probe reads this
+    # instead of hitting Ladybug once per ref.
+    _meta_cache: dict | None = None
+    # path -> [(symbol_id, name_path)] from ONE DEFINES scan (db6a7da);
+    # maintained by the same symbol writers. resolve_ref's rule-1 candidate
+    # scan and the import/re-export hop's plain_ids probe read this.
+    _defs_cache: dict | None = None
 
 
 def open_graph(path: Path) -> Graph:
@@ -101,6 +120,8 @@ def init_schema(g: Graph) -> None:
         "AND s.start_byte < m.end_byte AND m.end_byte < s.end_byte SET f.sha256 = ''"
     )
     g._file_cache = None
+    g._meta_cache = None
+    g._files_gen += 1  # invalidate the map memo across store opens/migrations
     # Load FTS per database open. Install only when it is missing.
     try:
         g.conn.execute("LOAD EXTENSION FTS")
@@ -112,39 +133,6 @@ def init_schema(g: Graph) -> None:
     except Exception as exc:
         if "already exists" not in str(exc):
             raise
-
-
-def invalidate_symbol_cache(g: Graph) -> None:
-    """Drop the impact name_path map (m1.4 §2.4). Called by EVERY symbol
-    write (replace_file, remove_file, bulk load) BEFORE the write, so even a
-    failed/rolled-back write only costs a rebuild, never a stale read."""
-    g._np_cache = None
-
-
-def name_path_map(g: Graph) -> dict[str, list[int]]:
-    """name_path -> [symbol ids] from ONE scan, cached until the next symbol
-    write (m1.4 §2.2 fallback: ladybug 0.22.3 has no secondary indexes).
-    impact's BFS layers look frontiers up here instead of re-scanning 100k
-    rows per layer. Insertion order preserves scan order per name_path."""
-    if g._np_cache is None:
-        m: dict[str, list[int]] = {}
-        for np, sid in _rows(g, "MATCH (s:Symbol) RETURN s.name_path, s.id"):
-            m.setdefault(np, []).append(sid)
-        g._np_cache = m
-    return g._np_cache
-
-
-def file_map(g: Graph) -> dict[str, tuple]:
-    """path -> (sha256, mtime_ns, size) from ONE File scan, cached (m1.4
-    §2.3). replace_file updates its entry after commit, remove_file drops
-    it, bulk rebuilds it — those are the only File writers, so the cache
-    cannot go stale. size None/-1 = unknown (pre-M1.4 record)."""
-    if g._file_cache is None:
-        g._file_cache = {
-            r[0]: (r[1], r[2], r[3])
-            for r in _rows(g, "MATCH (f:File) RETURN f.path, f.sha256, f.mtime_ns, f.size")
-        }
-    return g._file_cache
 
 
 def enclosing_for(symbols, ref) -> str | None:
@@ -224,6 +212,10 @@ def replace_file(
         g._file_cache.pop(path, None)
     if g._ref_cache is not None:
         g._ref_cache.pop(path, None)
+    if g._meta_cache is not None:
+        g._meta_cache.pop(path, None)
+    if g._defs_cache is not None:
+        g._defs_cache.pop(path, None)
     conn = g.conn
     conn.execute("BEGIN TRANSACTION")
     try:
@@ -252,6 +244,20 @@ def replace_file(
             },
         )
         sids = [symbol_id(path, s) for s in symbols]
+        # db6a7da: File/Symbol cache entries for this path are seeded INSIDE
+        # the txn (resolve_ref's own-file probes must see this File node and
+        # its symbols, exactly like the pre-cache graph queries did), and
+        # popped again if the txn fails (conservative: the next run reindexes).
+        def _cache_seed() -> None:
+            if g._file_cache is not None:
+                g._file_cache[path] = (sha256, mtime_ns, size)
+            if g._meta_cache is not None:
+                g._meta_cache[path] = (lang, sha256)
+            if g._defs_cache is not None:
+                g._defs_cache[path] = list(zip(sids, [s.name_path for s in symbols]))
+            g._files_gen += 1  # File-set writers invalidate the map memo
+
+        _cache_seed()
         if symbols:
             conn.execute(
                 "UNWIND range(1, size($ids)) AS i CREATE (s:Symbol {"
@@ -329,6 +335,8 @@ def replace_file(
         conn.execute("COMMIT")
         # Keep the write-invalidated caches current (m1.4 §2.3). On failure
         # the entries stay popped ⇒ conservative rebuild, never stale reads.
+        # (file/meta/defs were already seeded inside the txn; the file_cache
+        # line below only re-asserts the same entry.)
         if g._file_cache is not None:
             g._file_cache[path] = (sha256, mtime_ns, size)
         if g._ref_cache is not None:
@@ -350,6 +358,11 @@ def replace_file(
             conn.execute("ROLLBACK")
         except Exception:
             pass
+        # The txn never landed: drop the inside-txn seeds so no resolution
+        # probe can read them (db6a7da; conservative, like the pre-txn pops).
+        for cache in (g._file_cache, g._meta_cache, g._defs_cache, g._ref_cache):
+            if cache is not None:
+                cache.pop(path, None)
         raise
 
 
@@ -367,6 +380,11 @@ def remove_file(g: Graph, path: str) -> None:
         g._file_cache.pop(path, None)
     if g._ref_cache is not None:
         g._ref_cache.pop(path, None)
+    if g._meta_cache is not None:
+        g._meta_cache.pop(path, None)
+    if g._defs_cache is not None:
+        g._defs_cache.pop(path, None)
+    g._files_gen += 1  # File-set writers invalidate the map memo (db6a7da)
     conn = g.conn
     conn.execute("BEGIN TRANSACTION")
     try:
@@ -391,93 +409,19 @@ def remove_file(g: Graph, path: str) -> None:
         raise
 
 
-def set_resolved(g: Graph, ref_id: int, symbol_id: int | None) -> None:
-    """Toggle a ref's resolved flag and USES edge (no silent no-ops)."""
-    if symbol_id is None:
-        g.conn.execute("MATCH (r:Ref {id: $rid}) SET r.resolved = false", {"rid": ref_id})
-        g.conn.execute("MATCH (r:Ref {id: $rid})-[e:USES]->() DELETE e", {"rid": ref_id})
-        return
-    if not _rows(g, "MATCH (s:Symbol {id: $sid}) RETURN s.id", {"sid": symbol_id}):
-        raise ValueError(f"set_resolved: unknown symbol id {symbol_id}")
-    g.conn.execute("MATCH (r:Ref {id: $rid}) SET r.resolved = true", {"rid": ref_id})
-    g.conn.execute(
-        "MATCH (r:Ref {id: $rid}), (s:Symbol {id: $sid}) MERGE (r)-[:USES]->(s)",
-        {"rid": ref_id, "sid": symbol_id},
-    )
-
-
-def refresh_resolution(
-    g: Graph,
-    path: str,
-    imports: list[ExtractedImport],
-    resolve: Callable[[str, ExtractedRef], int | None],
-    *,
-    ref_rows: list | None = None,
-    enclosing: dict | None = None,
-    current: dict | None = None,
-) -> int:
-    """Deferred cross-file pass (storage.md §5) over a file's STORED refs.
-
-    The indexer walks files in sorted order, so a from-import target may not
-    be indexed yet when replace_file first runs resolution. After all files
-    are stored, this re-runs resolution and refreshes IMPORTS edges for each
-    written file. One transaction; idempotent. Returns the unresolved count.
-
-    m1.4 §2.3: callers that already hold the file's exact stored ref rows
-    (the indexer just wrote them, or batch-read them for several affected
-    files in one scan) may pass ref_rows=[(id, target_name, kind, sb, eb)]
-    and enclosing={ref_id: name_path} to skip the per-file Ref/IN_SYMBOL
-    scans. When omitted, the rows are read from the graph as before.
-    ``current`` maps ref_id -> the USES target the file's last write left
-    (None = unresolved); refs whose re-resolved answer already matches are
-    not rewritten (diff-only writes — the final state is identical).
-    """
-    conn = g.conn
-    conn.execute("BEGIN TRANSACTION")
-    try:
-        if ref_rows is None:
-            ref_rows = _rows(
-                g,
-                "MATCH (r:Ref) WHERE r.file = $f "
-                "RETURN r.id, r.target_name, r.kind, r.start_byte, r.end_byte",
-                {"f": path},
-            )
-        if enclosing is None:
-            enclosing = {}
-            for rid, np in _rows(
-                g,
-                "MATCH (r:Ref)-[:IN_SYMBOL]->(s:Symbol) WHERE r.file = $f "
-                "RETURN r.id, s.name_path",
-                {"f": path},
-            ):
-                enclosing[rid] = np
-        unresolved = 0
-        for rid, tn, kind, sb, eb in ref_rows:
-            ref = ExtractedRef(tn, kind, sb, eb, enclosing.get(rid))
-            target = resolve(path, ref)
-            if target is None:
-                unresolved += 1
-            if current is not None and current.get(rid) == target:
-                continue
-            set_resolved(g, rid, target)
-        conn.execute("MATCH (f:File {path: $p})-[e:IMPORTS]->() DELETE e", {"p": path})
-        _resolve._imports_edges(g, path, imports)
-        conn.execute("COMMIT")
-        return unresolved
-    except Exception:
-        try:
-            conn.execute("ROLLBACK")
-        except Exception:
-            pass
-        raise
-
-
 # --- resolution machinery re-exports (moved to zhao.resolve) --------------
 # graph.py outgrew the 500-line hook limit; the resolution machinery now lives
 # in zhao.resolve, but tests/eval import these names from zhao.graph.
 # Only the module object is imported here and attributes resolve lazily
 # (PEP 562), so the graph <-> resolve cycle is safe in either import order.
 from zhao import resolve as _resolve  # noqa: E402
+from zhao.caches import (  # noqa: E402,F401  (m1.4 §2.2-§2.4, db6a7da)
+    defs_map,
+    file_map,
+    file_meta_map,
+    invalidate_symbol_cache,
+    name_path_map,
+)
 
 _RESOLVE_EXPORTS = frozenset(
     {
@@ -490,6 +434,8 @@ _RESOLVE_EXPORTS = frozenset(
         "_analysis_for",
         "resolve_ref",
         "_visible_imports",
+        "refresh_resolution",
+        "set_resolved",
     }
 )
 

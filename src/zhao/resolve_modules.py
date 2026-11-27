@@ -65,10 +65,14 @@ def _map_ts_module(file: str, module: str, exists) -> str | None:
 def _graph_exists(g: graph.Graph):
     """Core presence probe: is a candidate path present in the graph's CURRENT
     File set? Language-neutral; shared by every graph-backed mapper so the
-    probe (not the candidate generation) stays in core."""
-    return lambda c: bool(
-        graph._rows(g, "MATCH (f:File {path: $p}) RETURN f.path", {"p": c})
-    )
+    probe (not the candidate generation) stays in core.
+
+    db6a7da: membership comes from ``graph.file_map`` (one cached File scan,
+    maintained by every File writer) instead of one point query per candidate
+    — the module-candidate explosion (every Elixir alias probes ~10 paths per
+    ref) dominated the apply/undo reindex. Re-read per call, not captured:
+    replace_file/remove_file may rebuild the cache dict between probes."""
+    return lambda c: c in graph.file_map(g)
 
 
 def _module_to_file(g: graph.Graph, file: str, module: str) -> str | None:
@@ -107,10 +111,24 @@ def _module_mapper(g: graph.Graph, path: str):
     return mapper
 
 
+def _imports_mapped_fn(g: graph.Graph, path: str):
+    """Pure view of ``_imports_edges`` (db6a7da): returns a callable
+    ``module -> mapped file | None`` for the stored file's language pack,
+    WITHOUT writing edges. One lang probe per file; the exists probe is the
+    cached File set, so diffing IMPORTS targets costs in-memory work only."""
+    lang_rows = graph._rows(g, "MATCH (f:File {path: $p}) RETURN f.lang", {"p": path})
+    lang = lang_rows[0][0] if lang_rows else None
+    pack = _pack_for_lang(lang)
+    if pack is None:
+        return lambda module: None
+    exists = _graph_exists(g)
+    return lambda module: pack.map_module(path, module, exists)
+
+
 def _imports_edges(g: graph.Graph, path: str, imports: list[ExtractedImport]) -> None:
-    mapper = _module_mapper(g, path)
+    mapper = _imports_mapped_fn(g, path)
     for imp in imports:
-        target = mapper(g, path, imp.module)
+        target = mapper(imp.module)
         if target is not None:
             g.conn.execute(
                 "MATCH (a:File {path: $p}), (b:File {path: $t}) "

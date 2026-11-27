@@ -263,4 +263,11 @@ def bulk_index(g: graph.Graph, repo: Path, rels: list[str]):
     g._file_cache = {
         f["rel"]: (f["digest"], f["mtime_ns"], f["size"]) for f in files
     }
+    # Seed the resolution probe caches too (db6a7da): same rows, no scans.
+    g._meta_cache = {f["rel"]: (f["lang"], f["digest"]) for f in files}
+    g._defs_cache = {
+        f["rel"]: list(zip(f["sids"], [s.name_path for s in f["symbols"]]))
+        for f in files
+    }
+    g._files_gen += 1
     return len(files), n_symbols, n_refs, unresolved

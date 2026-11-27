@@ -155,17 +155,59 @@ def parse_source(pack: LanguagePack, path: str, source: bytes) -> Tree:
     Centralizes the optional ``parse_path`` dispatch so the indexer and the
     resolver pick the right grammar (TS .tsx) without widening pack signatures.
     Implementations are expected to remember_source() for the source cache.
+
+    db6a7da: results are memoized by (language, path, sha256(source)) — a
+    Tree is a pure function of those, and one incremental refresh otherwise
+    re-parses every touched file (TS grammar dispatch depends on PATH, so
+    the path is part of the key; the same bytes parsed as two paths may
+    differ). Trees are immutable and every consumer only walks them.
     """
+    key = (pack.language_id, path, hashlib.sha256(source).hexdigest())
+    tree = _TREE_CACHE.get(key)
+    if tree is not None:
+        _TREE_CACHE.move_to_end(key)
+        return tree
     parse_path = getattr(pack, "parse_path", None)
     if parse_path is not None:
-        return parse_path(path, source)
-    return pack.parse(source)
+        tree = parse_path(path, source)
+    else:
+        tree = pack.parse(source)
+    _TREE_CACHE[key] = tree
+    _TREE_CACHE.move_to_end(key)
+    while len(_TREE_CACHE) > _TREE_CACHE_MAX:
+        _TREE_CACHE.popitem(last=False)
+    return tree
 
 
 # --- content-addressed parse cache ----------------------------------------
 
 _CACHE_MAX = 128
 _SOURCE_CACHE: OrderedDict[str, bytes] = OrderedDict()
+_TREE_CACHE_MAX = 256
+_TREE_CACHE: OrderedDict[tuple, Tree] = OrderedDict()
+_EXTRACTION_CACHE: OrderedDict[tuple, Extraction] = OrderedDict()
+
+
+def extract_cached(pack: LanguagePack, path: str, source: bytes) -> Extraction:
+    """``pack.extract`` memoized by (language, sha256(source)) (db6a7da).
+
+    Extraction is a pure function of the bytes plus the grammar; the
+    incremental refresh re-extracts files it did not change (it only needs
+    their imports for the IMPORTS-edge diff), so without this every
+    apply/undo re-walked every touched tree (~10 ms/file on Elixir).
+    Returned tuples are shared: treat them, and the Extracted* items inside,
+    as read-only — the same convention as _ANALYSIS_CACHE's values."""
+    key = (pack.language_id, hashlib.sha256(source).hexdigest())
+    hit = _EXTRACTION_CACHE.get(key)
+    if hit is not None:
+        _EXTRACTION_CACHE.move_to_end(key)
+        return hit
+    out = pack.extract(parse_source(pack, path, source), source)
+    _EXTRACTION_CACHE[key] = out
+    _EXTRACTION_CACHE.move_to_end(key)
+    while len(_EXTRACTION_CACHE) > _TREE_CACHE_MAX:
+        _EXTRACTION_CACHE.popitem(last=False)
+    return out
 
 
 def remember_source(source: bytes) -> str:
