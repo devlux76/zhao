@@ -161,18 +161,50 @@ def inspect_symbol(repo: Repo, name_path: str, file: str | None = None) -> dict 
     return _symbol_dict(rows[0])
 
 
+def _bare_tail(name_path: str, name: str) -> bool:
+    """Does bare ``name`` target ``name_path`` beyond its last ``/``-segment?
+
+    Two shapes (bug 4558b2a): a trailing arity segment — ``Mod/name/arity``,
+    where the identifier is the second-to-last segment and the last one is
+    all digits (the same convention rename uses, src/zhao/rename.py; other
+    packs' identifiers cannot be all digits, so their behavior is unchanged)
+    — and a dotted module tail — ``A.B.FollowThrough`` matches the bare
+    ``FollowThrough``.
+    """
+    if name_path.endswith("/" + name) or name_path.endswith("." + name):
+        return True
+    parts = name_path.split("/")
+    return len(parts) >= 2 and parts[-2] == name and parts[-1].isdigit()
+
+
 def _matching_symbols(repo: Repo, name: str) -> list[list]:
-    """Exact name_path OR last-segment match across files."""
-    return _rows(
+    """Exact name_path OR last-segment match across files.
+
+    A bare function name also matches every ``Mod/name/<arity>`` symbol and a
+    bare module tail matches dotted modules (``_bare_tail``). Exact name_path
+    hits rank first; the rest keep (file, start_byte) order.
+    """
+    rows = _rows(
         repo.graph,
-        f"MATCH (s:Symbol) WHERE s.name_path = $n OR s.name_path ENDS WITH $suffix "
+        f"MATCH (s:Symbol) WHERE s.name_path = $n "
+        f"OR s.name_path ENDS WITH $slash OR s.name_path ENDS WITH $dot "
+        f"OR s.name_path CONTAINS $mid OR s.name_path STARTS WITH $head "
         f"RETURN {_SYMBOL_COLS} ORDER BY s.file, s.start_byte",
-        {"n": name, "suffix": "/" + name},
+        {
+            "n": name,
+            "slash": "/" + name,
+            "dot": "." + name,
+            "mid": "/" + name + "/",
+            "head": name + "/",
+        },
     )
+    exact = [r for r in rows if r[2] == name]
+    loose = [r for r in rows if r[2] != name and _bare_tail(r[2], name)]
+    return exact + loose
 
 
 def where(repo: Repo, name: str) -> list[dict]:
-    """Exact name_path OR last-segment match across files."""
+    """Exact name_path, last-segment, bare name (every arity) or module tail."""
     return [_symbol_dict(r) for r in _matching_symbols(repo, name)]
 
 
