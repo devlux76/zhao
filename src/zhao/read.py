@@ -222,7 +222,11 @@ def where(repo: Repo, name: str) -> list[dict]:
 
 
 def uses(repo: Repo, name_path: str, *, file: str | None = None) -> list[dict]:
-    """Resolved refs. With a file, require a unique exact name_path in it."""
+    """Resolved refs. With a file, resolve that file's exact name_path rows.
+
+    Every row for the name_path contributes: a duplicate or stale row must
+    never turn a caller-bearing definition into an empty caller list.
+    """
     if file is None:
         ids = [r[0] for r in _matching_symbols(repo, name_path)]
     else:
@@ -231,7 +235,7 @@ def uses(repo: Repo, name_path: str, *, file: str | None = None) -> list[dict]:
             "MATCH (s:Symbol {file: $f, name_path: $n}) RETURN s.id",
             {"f": file, "n": name_path},
         )]
-        if len(ids) != 1:
+        if not ids:
             return []
     if not ids:
         return []
@@ -247,6 +251,20 @@ def uses(repo: Repo, name_path: str, *, file: str | None = None) -> list[dict]:
         for f, enc, sb, eb in rows
     ]
     return sorted(hits, key=lambda h: (h["file"], h["start_byte"]))
+
+
+def uses_of_definition(repo: Repo, name_path: str, file: str) -> list[dict]:
+    """Resolved uses the definition at file/name_path must answer for.
+
+    A module-qualified name_path (contains "/") identifies one definition
+    across the repo, so every resolved use of that name_path counts: a
+    duplicate or stale symbol row must never hide a cross-module caller.
+    A bare name is only unique inside its file, so it stays file-scoped —
+    a same-named definition elsewhere is a different symbol.
+    """
+    if "/" in name_path:
+        return uses(repo, name_path)
+    return uses(repo, name_path, file=file)
 
 
 def impact(repo: Repo, name_path: str, depth: int) -> list[list[str]]:
