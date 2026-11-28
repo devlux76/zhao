@@ -10,7 +10,9 @@ Elixir pack's extracted offsets change.
 
 from __future__ import annotations
 
-ELIXIR_EXTRACT_STAMP = "5"  # 5: dispatch refs (bug 7c53251); 4: module refs (2504510); 3: offsets+status
+# 6: repeated attributes are separate occurrences (bug b9a3f8b);
+# 5: dispatch refs (7c53251); 4: module refs (2504510); 3: offsets+status.
+ELIXIR_EXTRACT_STAMP = "6"
 
 
 def _values(g, query: str, params: dict | None = None) -> list[list]:

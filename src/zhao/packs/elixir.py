@@ -55,7 +55,8 @@ from zhao.packs.elixir_noise import (KERNEL_AUTOIMPORTS, drop_autoimport_noise,
 def _walk(tree: Tree) -> _Result:
     """The single structural walk shared by extract() and analyze()."""
     funcs: dict[tuple[int, str, int], _Sym] = {}
-    attrs: dict[tuple[int, str], _Sym] = {}
+    attrs: list[_Sym] = []
+    attr_names: set[tuple[int, str]] = set()
     modules: list[_Sym] = []
     refs: list[ExtractedRef] = []
     imports: list[ExtractedImport] = []
@@ -69,7 +70,7 @@ def _walk(tree: Tree) -> _Result:
     dsynth = DispatchSynth()  # GenServer/gen_statem dispatch (bug 7c53251)
 
     module_np: str | None = None
-    module_start = 0  # each concrete defmodule owns its clause and attribute groups
+    module_start = 0  # scope identity for clause groups and binding names
     aliases: dict[str, str] = {}
     ambiguous: set[str] = set()
     stack: list[str] = []
@@ -385,15 +386,13 @@ def _walk(tree: Tree) -> _Result:
             body = (args.start_byte, args.end_byte) if args is not None else (
                 node.start_byte, node.end_byte
             )
-            rec = attrs.get(key)
-            if rec is None:
-                attrs[key] = _Sym(f"{module_np}/@{name}", "attribute",
-                                  node.start_byte, node.end_byte, body[0], body[1])
+            # Reassignments and accumulated attributes are separate expressions.
+            attrs.append(_Sym(f"{module_np}/@{name}", "attribute",
+                              node.start_byte, node.end_byte, *body))
+            if key not in attr_names:
+                attr_names.add(key)
                 scope_names.add(name)
                 module_other[name] += 1
-            else:  # re-assigned attribute: last value is the effective body
-                rec.end = node.end_byte
-                rec.body_start, rec.body_end = body
         if args is not None:
             for ch in args.children:
                 visit(ch)
@@ -472,7 +471,7 @@ def _walk(tree: Tree) -> _Result:
 
     out = _Result()
     out.symbols = sorted(
-        list(modules) + list(funcs.values()) + list(attrs.values()),
+        modules + list(funcs.values()) + attrs,
         key=lambda s: s.start,
     )
     out.symbols = [s.frozen() for s in out.symbols]
