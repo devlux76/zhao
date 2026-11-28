@@ -144,11 +144,14 @@ def clause_body_range(def_call: Node) -> tuple[int, int, str]:
     args = arguments(def_call)
     if args is not None:
         for ch in args.children:
-            if ch.type == "keywords":
-                for pair in ch.children:
-                    if pair.type == "pair" and pair.children:
-                        return (pair.children[-1].start_byte,
-                                pair.children[-1].end_byte, BODY_OK)
+            if ch.type != "keywords":
+                continue
+            for pair in ch.children:
+                key = pair.child_by_field_name("key")
+                value = pair.child_by_field_name("value")
+                if (key is not None and value is not None
+                        and text(key).rstrip().rstrip(":") == "do"):
+                    return value.start_byte, value.end_byte, BODY_OK
     return def_call.end_byte, def_call.end_byte, BODY_EMPTY
 
 
