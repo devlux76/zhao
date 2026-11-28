@@ -256,13 +256,11 @@ def uses(
 def uses_of_definition(repo: Repo, name_path: str, file: str) -> list[dict]:
     """Resolved callers of a definition selected for deletion.
 
-    Elixir resolves the module-qualified `Mod/fun/arity` across files.
-    Other definitions keep their file scope, including Python and
-    TypeScript methods whose class names can repeat across files.
+    Packs may identify functions by a repository-wide name. Names scoped to
+    a file can repeat elsewhere and should keep their callers separate.
     """
-    pack = pack_for_path(file)
-    qualified, _, arity = name_path.rpartition("/")
-    if pack and pack.language_id == "elixir" and "/" in qualified and arity.isdigit():
+    global_name = getattr(pack_for_path(file), "has_global_function_name", None)
+    if global_name is not None and global_name(name_path):
         return uses(repo, name_path, exact=True)
     return uses(repo, name_path, file=file)
 
