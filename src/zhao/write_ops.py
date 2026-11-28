@@ -33,7 +33,7 @@ from zhao import container_check
 from zhao.indexer import index_repo
 from zhao.journal import Journal, atomic_write, open_repo_journal, record
 from zhao.packs import pack_for_path, parse_source
-from zhao.read import Repo, indexed_outline, uses
+from zhao.read import Repo, indexed_outline, uses_of_definition
 from zhao.write import (
     ApplyResult,
     SpliceResult,
@@ -242,7 +242,7 @@ def _delete_on(
     sym, refusal = _structural_gate(path, source, symbols, name_path, revision, indexed_revision)
     if refusal is not None:
         return refusal
-    callers = uses(repo, name_path, file=path)
+    callers = uses_of_definition(repo, name_path, path)
     if callers:
         return _refusal(source, "has_callers", callers=callers)
 
