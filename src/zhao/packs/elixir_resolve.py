@@ -356,34 +356,30 @@ def snake(segment: str) -> str:
 def module_candidates(file: str, module: str) -> list[str]:
     """Conservative dotted-module -> repo-file candidates (spec §5).
 
-    No mix project knowledge: for ``A.B.C`` the snake_case tails
-    ``a/b/c.ex``, ``b/c.ex``, ``c.ex`` (leading-drop suffixes) under every
-    ancestor directory of the importing file plus the ``lib/`` and
-    ``test/support/`` bases. Erlang atom modules (``:m``) never map; the
-    core's exactly-one-present selection refuses ambiguity (I2) and the
-    name_path match in target_ids keeps single-segment probing FP-free."""
+    No mix project knowledge: for ``A.B.C`` the snake_case tails ``a/b/c``,
+    ``b/c``, ``c`` (leading-drop suffixes) with BOTH ``.ex`` and ``.exs``
+    (bug 9fae8d0: tests live in .exs) under every ancestor directory of
+    the importing file plus the ``lib/`` and ``test/support/`` bases.
+    Erlang atom modules (``:m``) never map; this list is only the FALLBACK
+    (bug 9fae8d0: the core consults the indexed defmodules first) and its
+    exactly-one-present selection refuses ambiguity (I2); the name_path
+    match in target_ids keeps single-segment probing FP-free."""
     if not module or module.startswith(":"):
         return []
     segs = module.split(".")
     if not all(segs):
         return []
-    tails = ["/".join(snake(s) for s in segs[k:]) + ".ex" for k in range(len(segs))]
+    parts = [snake(s) for s in segs]
+    tails = ["/".join(parts[k:]) for k in range(len(parts))]
     bases: list[str] = []
     d = posixpath.dirname(file)
     while d:
         bases.append(d)
         d = posixpath.dirname(d)
-    bases.append("")
-    bases += ["lib", "test/support"]
-    out: list[str] = []
-    seen: set[str] = set()
-    for base in bases:
-        for tail in tails:
-            cand = f"{base}/{tail}" if base else tail
-            if cand not in seen:
-                seen.add(cand)
-                out.append(cand)
-    return out
+    bases += ["", "lib", "test/support"]
+    cands = [f"{b}/{t}{ext}" if b else f"{t}{ext}"
+             for b in bases for t in tails for ext in (".ex", ".exs")]
+    return list(dict.fromkeys(cands))
 
 
 def target_ids(f: str, n: str, plain_ids, analysis_for, hop_mapper) -> list[int]:

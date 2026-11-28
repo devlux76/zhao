@@ -95,6 +95,79 @@ def _pack_for_lang(lang: str | None):
         return None
 
 
+# --- indexed module mapping (bug 9fae8d0) ------------------------------------
+# Elixir has no file-naming rule: a module may live in any .ex/.exs file, and
+# several modules share one file (second/nested defmodules, .exs tests). Packs
+# that opt in via ``uses_indexed_modules`` resolve module -> file from the
+# defmodule rows the INDEX already holds; the naming convention stays the
+# fallback. Language dispatch stays on the pack flag/attribute — no ``lang``
+# string branch (language-abstraction.md §2).
+
+_MODULE_ROWS = (
+    "MATCH (f:File)-[:DEFINES]->(s:Symbol) WHERE f.lang = $lang "
+    "AND s.kind = 'module' RETURN s.name_path, f.path"
+)
+
+
+def indexed_module_paths(rows) -> dict[str, set[str]]:
+    """Index module name_path -> defining paths, deduplicating same-file blocks."""
+    paths: dict[str, set[str]] = {}
+    for name, path in rows:
+        paths.setdefault(name, set()).add(path)
+    return paths
+
+
+def modules_by_file(g: graph.Graph, lang: str) -> dict[str, set[str]]:
+    """path -> indexed module names it defines, for one language (9fae8d0)."""
+    out: dict[str, set[str]] = {}
+    for name, path in graph._rows(g, _MODULE_ROWS, {"lang": lang}):
+        out.setdefault(path, set()).add(name)
+    return out
+
+
+def defined_modules(pack, symbols) -> set[str]:
+    """Module names a file's extracted symbols define, for indexed-module packs."""
+    if not getattr(pack, "uses_indexed_modules", False):
+        return set()
+    return {s.name_path for s in symbols if s.kind == "module"}
+
+
+def _mapped_module(pack, file, module, exists, module_paths) -> str | None:
+    """module -> file: the indexed defmodule when the pack maps by index
+    (unique defining file; several ⇒ refuse, I2 zero-FP), otherwise — or when
+    the index is silent — the pack's own selection (exactly-one/first-present
+    over module_candidates)."""
+    if getattr(pack, "uses_indexed_modules", False) and module_paths:
+        paths = module_paths.get(module)
+        if paths:
+            return next(iter(paths)) if len(paths) == 1 else None
+    return pack.map_module(file, module, exists)
+
+
+def _graph_mapped_module(g, pack, file: str, module: str) -> str | None:
+    """Graph-path mapper with the 9fae8d0 index lookup, inside the db6a7da
+    per-generation memo: the module rows are re-queried once per generation
+    and language (any File/Symbol write bumps _files_gen)."""
+    if g._files_gen != g._map_memo_gen:
+        g._map_memo_gen = g._files_gen
+        g._map_memo = {}
+        g._module_paths = {}
+    memo = g._map_memo.setdefault((file, pack.language_id), {})
+    if module not in memo:
+        paths = None
+        if getattr(pack, "uses_indexed_modules", False):
+            paths = g._module_paths.get(pack.language_id)
+            if paths is None:
+                paths = indexed_module_paths(
+                    graph._rows(g, _MODULE_ROWS, {"lang": pack.language_id})
+                )
+                g._module_paths[pack.language_id] = paths
+        memo[module] = _mapped_module(
+            pack, file, module, _graph_exists(g), paths
+        )
+    return memo[module]
+
+
 def _module_mapper(g: graph.Graph, path: str):
     """Pick the module->file mapper for a stored file's language, pack-dispatched
     (no ``lang`` string branch): the pack's map_module selects the shared core
@@ -106,7 +179,7 @@ def _module_mapper(g: graph.Graph, path: str):
     def mapper(g_: graph.Graph, file: str, module: str) -> str | None:
         if pack is None:
             return None
-        return pack.map_module(file, module, _graph_exists(g_))
+        return _graph_mapped_module(g_, pack, file, module)
 
     return mapper
 
@@ -121,8 +194,7 @@ def _imports_mapped_fn(g: graph.Graph, path: str):
     pack = _pack_for_lang(lang)
     if pack is None:
         return lambda module: None
-    exists = _graph_exists(g)
-    return lambda module: pack.map_module(path, module, exists)
+    return lambda module: _graph_mapped_module(g, pack, path, module)
 
 
 def _imports_edges(g: graph.Graph, path: str, imports: list[ExtractedImport]) -> None:

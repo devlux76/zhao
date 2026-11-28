@@ -6,11 +6,13 @@ Uses the M3 hermetic builder (one Ladybug handle per store) and the
 contract-level observation helpers.
 """
 
+import pytest
+
 from zhao.graph import _rows
 from zhao.indexer import index_repo
 from zhao.packs import get_pack
 from m1.elixir_util import ELIXIR_SOURCES
-from m3.conftest import assert_resolution_invariants, resolved_refs
+from m3.conftest import assert_resolution_invariants, resolved_refs, uses_of
 
 # Hand-verified ground truth: every resolution in the corpus, plus the
 # refusals that prove zero-FP (externals, bare unknown, dynamic dispatch).
@@ -82,3 +84,100 @@ def test_incremental_reindex_is_stable(build_indexed):
     assert report.skipped == 2  # unchanged bytes: hash skip
     assert resolved_refs(ns.g) == RESOLVED
     assert_resolution_invariants(ns.g)
+
+
+# --- bug 9fae8d0: module -> file comes from the INDEXED defmodules ----------
+
+
+@pytest.mark.parametrize("incremental", [False, True], ids=["cold", "incremental"])
+def test_indexed_module_paths(build_indexed, incremental):
+    """Issue #26: a module maps to the file whose index records the defmodule,
+    not to the snake_case guess. Shapes: Demo.OpenCode lives in opencode.ex
+    while the conventional path open_code.ex holds a DIFFERENT module (a pure
+    naming guess misroutes); Demo.Gateway.Socket/Admin are second/nested
+    defmodules sharing gateway.ex; the .exs test module owns defp helpers.
+    Convention stays as the fallback (no indexed Demo.Gateway entry maps:
+    gateway.ex IS indexed — refusal below uses a wholly absent module)."""
+    sources = {
+        "lib/opencode.ex": b"""defmodule Demo.OpenCode do
+  def sessions(x), do: page(x)
+  defp page(x), do: x
+end
+""",
+        # The conventional path exists but defines a different module.
+        "lib/open_code.ex": b"defmodule Other do\nend\n",
+        "lib/gateway.ex": b"""defmodule Demo.Gateway do
+  defmodule Socket do
+    @history_entries 10
+    def size(), do: @history_entries
+  end
+end
+defmodule Demo.Gateway.Admin do
+  def size(), do: limit()
+  defp limit(), do: 1
+end
+""",
+        "test/executive_test.exs": b"""defmodule Demo.ExecutiveTest do
+  alias Demo.OpenCode
+  def run(x), do: forward_loop(OpenCode.sessions(x))
+  defp forward_loop(x), do: x
+end
+""",
+    }
+    if incremental:
+        built = build_indexed({"seed.ex": b"defmodule Seed do\nend\n"})
+        for path, source in sources.items():
+            dest = built.repo / path
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.write_bytes(source)
+        index_repo(built.repo, built.g)
+    else:
+        built = build_indexed(sources)
+
+    cases = {
+        # cross-file call through an alias whose module is indexed to an
+        # irregular file (was: mapped to open_code.ex => nothing).
+        "Demo.OpenCode/sessions/1": ("test/executive_test.exs", "Demo.ExecutiveTest/run/1"),
+        # same-file local hop, def heads included (was: refused).
+        "Demo.OpenCode/page/1": ("lib/opencode.ex", "Demo.OpenCode/sessions/1"),
+        # attribute + defp inside a SECOND/NESTED defmodule in a shared file.
+        "Demo.Gateway.Socket/@history_entries": ("lib/gateway.ex", "Demo.Gateway.Socket/size/0"),
+        "Demo.Gateway.Admin/limit/0": ("lib/gateway.ex", "Demo.Gateway.Admin/size/0"),
+        # defp local to an .exs TEST module (was: only .ex was probed).
+        "Demo.ExecutiveTest/forward_loop/1": ("test/executive_test.exs", "Demo.ExecutiveTest/run/1"),
+    }
+    for target, call_site in cases.items():
+        assert call_site in uses_of(built.g, target), target
+
+    assert _rows(built.g, """
+        MATCH (a:File {path: 'test/executive_test.exs'})-[:IMPORTS]->(b:File)
+        RETURN b.path
+    """) == [["lib/opencode.ex"]]
+    assert_resolution_invariants(built.g)
+
+
+def test_editing_module_membership_refreshes_unchanged_callers(build_indexed):
+    """A module moving between files re-targets callers that were NOT written
+    (the indexed mapping is only correct after the membership-change refresh);
+    two files defining one module => ambiguous => refuse, never guess."""
+    caller = "lib/caller.ex"
+    target = "Demo.OpenCode/sessions/1"
+    replacement = "lib/replacement.ex"
+    definition = b"defmodule Demo.OpenCode do\n  def sessions(x), do: x\nend\n"
+    unrelated = b"defmodule Other do\nend\n"
+    built = build_indexed({
+        caller: b"defmodule Caller do\n  def run(x), do: Demo.OpenCode.sessions(x)\nend\n",
+        "lib/opencode.ex": definition,
+        replacement: unrelated,
+    })
+    site = (caller, "Caller/run/1")
+    assert site in uses_of(built.g, target)
+
+    (built.repo / replacement).write_bytes(definition)
+    assert index_repo(built.repo, built.g).indexed == 1
+    assert site not in uses_of(built.g, target)
+
+    (built.repo / replacement).write_bytes(unrelated)
+    assert index_repo(built.repo, built.g).indexed == 1
+    assert site in uses_of(built.g, target)
+    assert_resolution_invariants(built.g)

@@ -41,6 +41,7 @@ from zhao.graph import (
     resolve_ref,
 )
 from zhao.packs import extract_cached, pack_for_path, parse_source, supported_extensions
+from zhao.resolve_modules import defined_modules, modules_by_file
 
 _EXCLUDE_DIRS = {".git", "__pycache__", ".venv", "venv", "node_modules", "dist", "build"}
 
@@ -155,6 +156,12 @@ def _index_per_file(
     written: list[tuple[str, list]] = []  # (rel, imports) for the deferred pass
     written_data: dict[str, tuple] = {}  # rel -> (symbols, refs, targets)
     vanished: set[str] = set()  # walked but gone before read (walk/read race)
+    # bug 9fae8d0: indexed-module packs map a module to the file whose index
+    # holds the defmodule, so an edit that changes a file's MODULE SET can
+    # re-target (or make ambiguous) calls in files that were not written.
+    # Pre-run membership is read lazily, once, on the first such write.
+    old_modules: dict[str, set[str]] | None = None
+    membership_changed = False
     for rel, mt, _size in walked:
         rec = stored.get(rel)
         p = repo / rel
@@ -172,6 +179,11 @@ def _index_per_file(
         pack = pack_for_path(rel)
         tree = parse_source(pack, rel, source)
         symbols, refs, imports = pack.extract(tree, source)
+        if not membership_changed and getattr(pack, "uses_indexed_modules", False):
+            if old_modules is None:
+                old_modules = modules_by_file(g, pack.language_id)
+            if defined_modules(pack, symbols) != old_modules.get(rel, set()):
+                membership_changed = True
         # Record replace_file's resolution answers so the deferred refresh
         # can skip refs whose answer is unchanged (diff-only writes).
         targets: dict[int, int | None] = {}
@@ -259,7 +271,7 @@ def _index_per_file(
     # always derived from the CURRENT File set. A pure EDIT keeps the narrower
     # unresolved-only selection, so the single-file path stays incremental.
     added_rels = written_rels - original_paths
-    if added_rels or removed_rels:
+    if added_rels or removed_rels or membership_changed:
         for (a,) in _rows(g, "MATCH (r:Ref) RETURN DISTINCT r.file"):
             affected.add(a)
     elif written_rels:
