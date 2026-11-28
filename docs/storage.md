@@ -25,6 +25,10 @@ Cautions (accepted with eyes open):
   storage v53. `activate_repo` records the writer version beside the store and,
   on a storage-version mismatch or corrupted WAL, quarantines the unreadable
   store (keeping the per-repo journal) and rebuilds it with a `rebuilt` notice.
+  Recovery is serialized across processes by an exclusive flock next to the
+  store (`<store>.recovery.lock`), and the store is rechecked under that lock:
+  a second process must never rename a fresh store another process already
+  rebuilt and holds open (that would leave them on different indexes).
 - Concurrent writes experimental upstream — our single-writer indexer doesn't
   need them.
 - Columnar heart is analytical; our shape is point lookups + bounded BFS +
