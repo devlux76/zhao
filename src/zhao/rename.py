@@ -17,7 +17,6 @@ on a mid-batch failure. ``undo_batch`` in zhao.journal reverses the batch.
 
 from __future__ import annotations
 
-import difflib
 import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -44,6 +43,7 @@ from zhao.write import (
     _candidates,
     _read_pre_image,
     _sha,
+    _unified_diff,
     validate,
 )
 
@@ -176,18 +176,7 @@ def _splice_sites(source: bytes, sites: list[dict], new_name: str) -> bytes:
 
 
 def _diff_all(sources: dict[str, bytes], new_sources: dict[str, bytes]) -> str:
-    chunks: list[str] = []
-    for f in sorted(new_sources):
-        chunks.append(
-            "".join(
-                difflib.unified_diff(
-                    sources[f].decode("utf-8", "replace").splitlines(keepends=True),
-                    new_sources[f].decode("utf-8", "replace").splitlines(keepends=True),
-                    fromfile=f, tofile=f"{f} (after)", n=3,
-                )
-            )
-        )
-    return "".join(chunks)
+    return "".join(_unified_diff(f, sources[f], new_sources[f]) for f in sorted(new_sources))
 
 
 def _rename_identifier(name_path: str) -> str:
