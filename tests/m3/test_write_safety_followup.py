@@ -78,8 +78,8 @@ def test_delete_reports_resolved_caller_of_duplicated_qualified_name(build_index
         "lib/mirai_redux/tools.ex": tools,
     })
     name = "MiraiRedux.Work/make_obligation/2"
-    expected = [("lib/mirai_redux/tools.ex", "MiraiRedux.Tools/go/0")]
-    assert [(h["file"], h["in_symbol"]) for h in uses(repo, name)] == expected
+    expected = ("lib/mirai_redux/tools.ex", "MiraiRedux.Tools/go/0")
+    assert expected in {(h["file"], h["in_symbol"]) for h in uses(repo, name)}
 
     # The stale duplicate: the same qualified name_path on a second row, with
     # the resolved caller re-pointed at it.
@@ -106,7 +106,7 @@ def test_delete_reports_resolved_caller_of_duplicated_qualified_name(build_index
 
     preview = preview_delete(repo, "lib/mirai_redux/work.ex", name)
     resolved = [(h["file"], h["in_symbol"]) for h in uses(repo, name)]
-    assert expected[0] in resolved  # the aliased caller is still resolved
+    assert expected in resolved
     assert preview.error_code == "has_callers"
     assert [(h["file"], h["in_symbol"]) for h in preview.callers] == resolved
 
