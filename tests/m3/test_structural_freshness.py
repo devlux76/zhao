@@ -50,6 +50,19 @@ def test_structural_preview_refuses_stale_outline(swapped_repo, preview, args, p
     assert status(swapped_repo)["stale"] == [PATH]
 
 
+@pytest.mark.parametrize(("preview", "args"), [
+    (preview_text_edit, ("return 1", "return 3")),
+    (preview_batch, ([{"op": "text_edit", "find": "return 1", "replace": "return 3"}],)),
+])
+def test_literal_preview_refuses_external_edit_without_a_pin(swapped_repo, preview, args):
+    """No revision argument must still mean "the bytes I indexed" (bug:50)."""
+    result = preview(swapped_repo, PATH, *args)
+    assert not result.ok
+    assert result.error_code == "stale_revision"
+    assert result.diff == ""
+    assert (swapped_repo.root / PATH).read_bytes() == OTHER + TARGET
+
+
 def test_text_edit_uses_live_bytes_without_outline(swapped_repo):
     result = preview_text_edit(
         swapped_repo, PATH, "return 1", "return 3",
