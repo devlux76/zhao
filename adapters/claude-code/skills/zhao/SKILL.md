@@ -15,8 +15,12 @@ Tool names below are the server's short names. In Claude Code call them as
 
 - `activate_repo {path}`: pass an explicit repo root. Check the returned `repo`
   is the intended one. Repo-relative paths everywhere after that.
-- One active repo per process. Activating another closes the previous handle and
-  invalidates every earlier preview.
+- One active repo per client session. Activating another replaces this
+  session's repo and invalidates every earlier preview. Other sessions keep
+  their own active repo; `status` shows `repo` (this session) and `roots` (all
+  active roots), and an edit outside this session's root is refused with
+  `outside_active_root`. If this connection activated several roots, pass
+  `root=<absolute path>`; unnamed calls refuse `ambiguous_root`.
 - Activation and `reindex` write index state. Activation also reconciles the
   undo journal before indexing.
 - Before activation `status` returns `repo: null` and zero counts, not an error.

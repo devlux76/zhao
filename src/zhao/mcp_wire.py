@@ -23,6 +23,8 @@ _MESSAGES = {
     "check_failed": "The container check blocked the write. See check for diagnostics.",
     "unindexed_file": "The path is not in the index. Run activate_repo or reindex, then retry.",
     "store_locked": "Another process holds this repo's store lock. Wait for it to finish (serialize calls), then retry activate_repo.",
+    "outside_active_root": "The target path resolves outside the repo this session activated. Address files inside that root, or activate the repo that owns the file.",
+    "ambiguous_root": "Several repos are active on this connection. Pass root=<absolute repo path> to name the one this call is for.",
 }
 
 
@@ -42,6 +44,7 @@ def _err(
     occurrences=None,
     uncertainty=None,
     check=None,
+    roots=None,
 ) -> CallToolResult:
     """Structured refusal; actionable attachments live INSIDE ``error``.
 
@@ -58,6 +61,8 @@ def _err(
         envelope["error"]["occurrences"] = occurrences
     if uncertainty:
         envelope["error"]["uncertainty"] = uncertainty
+    if roots:
+        envelope["error"]["roots"] = roots
     if validation is not None:  # syntax_rejected: top-level sibling of error
         envelope["validation"] = _val(validation)
     envelope.update(check_block(check))

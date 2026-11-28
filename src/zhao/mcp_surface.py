@@ -17,28 +17,33 @@ from __future__ import annotations
 
 from dataclasses import asdict
 
+from mcp.server.mcpserver import Context
 from mcp_types import CallToolResult, ToolAnnotations
 
 from zhao import container_check
 from zhao import rename as rename_lib
 from zhao import write
+from zhao.paths import OutsideRepoError, resolve_target
 
 
 def check_block(result: container_check.CheckResult | None) -> dict:
     return {"check": asdict(result)} if result is not None else {}
 
 
-def _write_envelope(res, applied: bool, ok, val, refusal) -> CallToolResult:
+def _write_envelope(res, applied: bool, ok, val, refusal, written=None) -> CallToolResult:
     """Shared preview/apply wire envelope for the single-file write ops."""
     if applied:
         if not res.applied:
             return refusal(res)
-        return ok({
+        payload = {
             "applied": True, "new_revision": res.new_revision,
             "batch_id": res.batch_id, "diff": res.diff,
             "bytes_changed": res.bytes_changed, "validation": val(res.validation),
             **check_block(res.check),
-        })
+        }
+        if written is not None:
+            payload["path"] = str(written)
+        return ok(payload)
     if not res.ok:
         return refusal(res)
     return ok({
@@ -50,7 +55,7 @@ def _write_envelope(res, applied: bool, ok, val, refusal) -> CallToolResult:
 def register_surface(
     server,
     *,
-    get_active,
+    active_or_refusal,
     no_active,
     ok,
     err,
@@ -89,6 +94,7 @@ def register_surface(
         structured_output=False,
     )
     def insert_adjacent(
+        ctx: Context,
         path: str,
         name_path: str,
         position: str,
@@ -96,19 +102,24 @@ def register_surface(
         revision: str | None = None,
         apply: bool = False,
         check: bool = False,
+        root: str | None = None,
     ) -> CallToolResult:
-        repo = get_active()
-        if repo is None:
-            return no_active()
+        repo, refusal = active_or_refusal(ctx, root)
+        if refusal is not None:
+            return refusal
+        try:
+            rel, target = resolve_target(repo.root, path)
+        except OutsideRepoError:
+            return err("outside_active_root")
         if apply:
             res = write.apply_insert_adjacent(
-                repo, path, name_path, position, code, revision, check=check
+                repo, rel, name_path, position, code, revision, check=check
             )
         else:
             res = write.preview_insert_adjacent(
-                repo, path, name_path, position, code, revision
+                repo, rel, name_path, position, code, revision
             )
-        return _write_envelope(res, apply, ok, val, write_refusal)
+        return _write_envelope(res, apply, ok, val, write_refusal, written=target)
 
     @server.tool(
         name="delete",
@@ -126,20 +137,26 @@ def register_surface(
         structured_output=False,
     )
     def delete(
+        ctx: Context,
         path: str,
         name_path: str,
         revision: str | None = None,
         apply: bool = False,
         check: bool = False,
+        root: str | None = None,
     ) -> CallToolResult:
-        repo = get_active()
-        if repo is None:
-            return no_active()
+        repo, refusal = active_or_refusal(ctx, root)
+        if refusal is not None:
+            return refusal
+        try:
+            rel, target = resolve_target(repo.root, path)
+        except OutsideRepoError:
+            return err("outside_active_root")
         if apply:
-            res = write.apply_delete(repo, path, name_path, revision, check=check)
+            res = write.apply_delete(repo, rel, name_path, revision, check=check)
         else:
-            res = write.preview_delete(repo, path, name_path, revision)
-        return _write_envelope(res, apply, ok, val, write_refusal)
+            res = write.preview_delete(repo, rel, name_path, revision)
+        return _write_envelope(res, apply, ok, val, write_refusal, written=target)
 
     @server.tool(
         name="text_edit",
@@ -161,21 +178,27 @@ def register_surface(
         structured_output=False,
     )
     def text_edit(
+        ctx: Context,
         path: str,
         find: str,
         replace: str,
         revision: str | None = None,
         apply: bool = False,
         check: bool = False,
+        root: str | None = None,
     ) -> CallToolResult:
-        repo = get_active()
-        if repo is None:
-            return no_active()
+        repo, refusal = active_or_refusal(ctx, root)
+        if refusal is not None:
+            return refusal
+        try:
+            rel, target = resolve_target(repo.root, path)
+        except OutsideRepoError:
+            return err("outside_active_root")
         if apply:
-            res = write.apply_text_edit(repo, path, find, replace, revision, check=check)
+            res = write.apply_text_edit(repo, rel, find, replace, revision, check=check)
         else:
-            res = write.preview_text_edit(repo, path, find, replace, revision)
-        return _write_envelope(res, apply, ok, val, write_refusal)
+            res = write.preview_text_edit(repo, rel, find, replace, revision)
+        return _write_envelope(res, apply, ok, val, write_refusal, written=target)
 
     @server.tool(
         name="apply_batch",
@@ -195,20 +218,26 @@ def register_surface(
         structured_output=False,
     )
     def apply_batch(
+        ctx: Context,
         path: str,
         ops: list[dict],
         revision: str | None = None,
         apply: bool = False,
         check: bool = False,
+        root: str | None = None,
     ) -> CallToolResult:
-        repo = get_active()
-        if repo is None:
-            return no_active()
+        repo, refusal = active_or_refusal(ctx, root)
+        if refusal is not None:
+            return refusal
+        try:
+            rel, target = resolve_target(repo.root, path)
+        except OutsideRepoError:
+            return err("outside_active_root")
         if apply:
-            res = write.apply_batch(repo, path, ops, revision, check=check)
+            res = write.apply_batch(repo, rel, ops, revision, check=check)
         else:
-            res = write.preview_batch(repo, path, ops, revision)
-        return _write_envelope(res, apply, ok, val, write_refusal)
+            res = write.preview_batch(repo, rel, ops, revision)
+        return _write_envelope(res, apply, ok, val, write_refusal, written=target)
 
     @server.tool(
         name="rename",
@@ -233,6 +262,7 @@ def register_surface(
         structured_output=False,
     )
     def rename(
+        ctx: Context,
         path: str,
         name_path: str,
         new_name: str,
@@ -240,13 +270,18 @@ def register_surface(
         strict: bool = True,
         apply: bool = False,
         check: bool = False,
+        root: str | None = None,
     ) -> CallToolResult:
-        repo = get_active()
-        if repo is None:
-            return no_active()
+        repo, refusal = active_or_refusal(ctx, root)
+        if refusal is not None:
+            return refusal
+        try:
+            rel, _target = resolve_target(repo.root, path)
+        except OutsideRepoError:
+            return err("outside_active_root")
         if apply:
             res = rename_lib.apply_rename(
-                repo, path, name_path, new_name, revision, strict, check=check
+                repo, rel, name_path, new_name, revision, strict, check=check
             )
             if not res.applied:
                 return err(
@@ -258,10 +293,13 @@ def register_surface(
                 "new_revisions": res.new_revisions, "sites": res.sites,
                 "warnings": res.warnings, "uncertainty": res.uncertainty,
                 "diff": res.diff, "bytes_changed": res.bytes_changed,
-                "candidates": res.candidates, **check_block(res.check),
+                "candidates": res.candidates,
+                "path": str(repo.root / rel),
+                "paths": {f: str(repo.root / f) for f in res.new_revisions},
+                **check_block(res.check),
             })
         res = rename_lib.preview_rename(
-            repo, path, name_path, new_name, revision, strict
+            repo, rel, name_path, new_name, revision, strict
         )
         if not res.ok:
             return err(

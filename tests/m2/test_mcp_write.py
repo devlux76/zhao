@@ -78,8 +78,9 @@ def test_replace_apply_mutates(mcp_env):
                 "path": "arith.py", "name_path": "add",
                 "code": "return a - b", "apply": True,
             })
-            assert set(p) == {"applied", "new_revision", "batch_id", "diff", "bytes_changed", "validation"}
+            assert set(p) == {"applied", "path", "new_revision", "batch_id", "diff", "bytes_changed", "validation"}
             assert p["applied"] is True
+            assert p["path"] == str(target)
             assert isinstance(p["batch_id"], str) and p["batch_id"]
             assert target.read_bytes() != pre  # disk changed
             assert p["new_revision"] == _sha(target.read_bytes())
