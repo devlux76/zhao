@@ -10,6 +10,7 @@ marker in the store dir makes a future mismatch diagnosable.
 from pathlib import Path
 
 import ladybug
+import pytest
 
 from zhao import store_recovery
 from m2.mcp_util import connected, ok, run
@@ -50,15 +51,19 @@ def _corrupt_wal(store: Path) -> None:
     store.with_name(store.name + ".wal").write_bytes(b"garbage")
 
 
+@pytest.mark.parametrize(("marker_bytes", "previous_version"), [
+    (b"0.23.0\n", "0.23.0"),
+    (b"\xff", None),
+])
 def test_fake_newer_storage_version_is_quarantined_and_rebuilt(
-    monkeypatch, tmp_path
+    monkeypatch, tmp_path, marker_bytes, previous_version
 ):
     repo, state = _mk(tmp_path)
     r = activate_repo(repo, state_dir=state)
     index_repo(r.root, r.graph)
     store = _store(r)
     _close(r)
-    _marker(store).write_text("0.23.0\n")  # the fake newer writer
+    _marker(store).write_bytes(marker_bytes)
 
     real_open = store_recovery.open_graph
     calls = {"n": 0}
@@ -74,7 +79,7 @@ def test_fake_newer_storage_version_is_quarantined_and_rebuilt(
     try:
         assert r2.rebuilt is not None
         assert r2.rebuilt["reason"] == "storage_version_mismatch"
-        assert r2.rebuilt["previous_version"] == "0.23.0"
+        assert r2.rebuilt["previous_version"] == previous_version
         assert any(".bad-" in p for p in r2.rebuilt["quarantined"])
         assert store.is_file()  # a fresh store was created
         assert _marker(store).read_text().strip() == ladybug.__version__

@@ -84,7 +84,7 @@ def _writer_version_marker(store: Path) -> Path:
 def _read_writer_version(store: Path) -> str | None:
     try:
         text = _writer_version_marker(store).read_text(encoding="utf-8").strip()
-    except OSError:
+    except (OSError, UnicodeError):
         return None
     return text or None
 
