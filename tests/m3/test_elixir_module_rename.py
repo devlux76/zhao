@@ -105,12 +105,15 @@ def test_cross_file_module_rename_renames_alias_and_qualifier(build_indexed_repo
 
     assert res.applied is True, res.error_code
     assert _disk(repo, sources) == p.new_sources
-    # Old-name symbols/refs are gone. Forward re-resolution onto the module
-    # symbol needs the conventional file path (bar.ex), which no rename
-    # creates — pre-existing for module renames (pinned under #13); a follow-
-    # up rename then refuses via test_unmapped_module_alias_refuses_* below.
+    # Old-name symbols/refs are gone. Forward re-resolution onto Bar does NOT
+    # need the conventional bar.ex (no rename creates it): bug 9fae8d0 maps the
+    # module from its indexed defmodule in foo.ex, so the alias/qualifier refs
+    # in user.ex stay resolved and a follow-up rename finds its sites.
     assert uses(repo, "Foo") == []
     assert any(h["name_path"] == "Bar" for h in where(repo, "Bar"))
+    assert {("user.ex", "User/go/0")}.issubset(
+        {(h["file"], h["in_symbol"]) for h in uses(repo, "Bar/a/1")}
+    )
 
 
 def test_alias_as_binding_keeps_bound_name(build_indexed_repo):
@@ -241,19 +244,26 @@ def test_dotted_module_rename_scans_last_segment(build_indexed_repo):
     assert [u["file"] for u in p.uncertainty] == ["u.ex"]
 
 
-def test_unmapped_module_alias_refuses_instead_of_partial(build_indexed_repo):
-    """The exact silent-partial case: Foo lives in a non-conventional path, so
-    no conventional-file resolution exists and user.ex collects no USES edge —
-    the repo-wide scan must still refuse a strict rename."""
+def test_unmapped_module_alias_maps_from_index_instead_of_refusing(build_indexed_repo):
+    """bug 9fae8d0 flips the silent-partial case: Foo in a non-conventional
+    path IS indexed from its defmodule, so the alias and the qualifier in
+    user.ex are PROVEN sites — the strict rename completes instead of
+    refusing scope_uncertain on a resolver blind spot."""
     sources = {"weird/place/foo.ex": SINGLE, "user.ex": USER_ALIAS_CALL}
     repo = build_indexed_repo(sources)
-    pre = _disk(repo, sources)
     p = preview_rename(repo, path="weird/place/foo.ex", name_path="Foo", new_name="Bar")
 
-    assert p.ok is False
-    assert p.error_code == "scope_uncertain"
-    assert [u["file"] for u in p.uncertainty] == ["user.ex", "user.ex"]
-    assert _disk(repo, sources) == pre
+    assert p.ok is True, p.error_code
+    assert p.uncertainty == []
+    assert _tuples(p.sites) == [
+        ("user.ex", 26, 29),          # alias Foo
+        ("user.ex", 44, 47),          # Foo.a(1)
+        ("weird/place/foo.ex", 10, 13),  # defmodule Foo
+    ]
+    assert p.new_sources["weird/place/foo.ex"] == (
+        b"defmodule Bar do\n  def a(x), do: x\nend\n"
+    )
+    assert p.new_sources["user.ex"] == USER_ALIAS_CALL.replace(b"Foo", b"Bar")
 
 
 def test_non_strict_rewrites_sites_not_prose(build_indexed_repo):

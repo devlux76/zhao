@@ -35,6 +35,7 @@ from zhao.packs import (
     parse_source,
 )
 from zhao.resolve_analysis import analysis_key
+from zhao.resolve_modules import _pack_for_lang, indexed_module_paths
 
 
 # Match csv.excel: a comma delimiter and doubled double quotes. Ladybug's
@@ -262,7 +263,16 @@ def bulk_index(g: graph.Graph, repo: Path, rels: list[str]):
     graph is empty; deterministic ids and resolution rules are unchanged."""
     repo = Path(repo)
     files, file_meta, file_symbols, analyses, n_symbols, n_refs = _extract_all(repo, rels)
-    resolver = resolve.MapResolver(file_meta, file_symbols, analyses)
+    # bug 9fae8d0: the bulk (cold) path must consult the same indexed module
+    # map the graph path builds, or the two shapes diverge (conformance
+    # test_pack_bulk_equals_incremental).
+    module_paths = indexed_module_paths(
+        (s.name_path, f["rel"])
+        for f in files
+        if getattr(_pack_for_lang(f["lang"]), "uses_indexed_modules", False)
+        for s in f["symbols"] if s.kind == "module"
+    )
+    resolver = resolve.MapResolver(file_meta, file_symbols, analyses, module_paths)
     rows = _stage(files, resolver)
     _copy_load(g, rows)
     graph.invalidate_symbol_cache(g)

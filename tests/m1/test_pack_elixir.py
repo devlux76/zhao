@@ -411,20 +411,27 @@ def test_analyze_import_sites_include_virtual_hops():
 
 
 def test_module_candidates_generation():
+    # bug 9fae8d0: convention candidates carry BOTH extensions (.ex/.exs per
+    # tail, ext innermost) — still fallback-only; the index wins when it has
+    # the defmodule (see tests/m3/test_elixir_resolution.py).
     pack = get_pack("elixir")
     assert pack.module_candidates("app.ex", "Helper") == [
-        "helper.ex", "lib/helper.ex", "test/support/helper.ex",
+        "helper.ex", "helper.exs", "lib/helper.ex", "lib/helper.exs",
+        "test/support/helper.ex", "test/support/helper.exs",
     ]
-    assert pack.module_candidates("lib/exec.ex", "MiraiRedux.Executive.Context") == [
-        "lib/mirai_redux/executive/context.ex",
+    stems = [
+        "lib/demo/executive/context.ex",
         "lib/executive/context.ex",
         "lib/context.ex",
-        "mirai_redux/executive/context.ex",
+        "demo/executive/context.ex",
         "executive/context.ex",
         "context.ex",
-        "test/support/mirai_redux/executive/context.ex",
+        "test/support/demo/executive/context.ex",
         "test/support/executive/context.ex",
         "test/support/context.ex",
+    ]
+    assert pack.module_candidates("lib/exec.ex", "Demo.Executive.Context") == [
+        candidate for path in stems for candidate in (path, path + "s")
     ]
     assert pack.module_candidates("app.ex", ":gen_statem") == []
 
@@ -434,6 +441,7 @@ def test_map_module_exactly_one_selection():
     assert (
         pack.map_module("app.ex", "Helper", lambda c: c == "helper.ex") == "helper.ex"
     )
+    assert pack.map_module("app.exs", "Helper", lambda c: c == "helper.exs") == "helper.exs"
     # two present candidates => exactly-one refuses (zero-FP)
     assert (
         pack.map_module("app.ex", "Helper", lambda c: c in ("helper.ex", "lib/helper.ex"))

@@ -36,10 +36,12 @@ from zhao.resolve_analysis import (
 from zhao.resolve_modules import (
     _exactly_one,
     _graph_exists,
+    _graph_mapped_module,
     _imports_edges,
     _imports_mapped_fn,
     _map_python_module,
     _map_ts_module,
+    _mapped_module,
     _module_candidates,
     _module_mapper,
     _module_to_file,
@@ -177,29 +179,11 @@ def resolve_ref(g: graph.Graph, file: str, ref: ExtractedRef) -> int | None:
     if analysis is None:
         return None
     syms = graph.defs_map(g).get(file, [])
-    exists = _graph_exists(g)
-    # db6a7da: every pack's map_module is pure over (file, module, the File
-    # set), and the File set only changes through replace_file/remove_file/
-    # bulk/init_schema, which bump g._files_gen. The per-generation memo
-    # therefore returns exactly what the uncached probe would, while the
-    # Elixir candidate scans (module_candidates x ~9 exists probes per ref)
-    # collapse to one evaluation per (file, module).
-    if g._files_gen != g._map_memo_gen:
-        g._map_memo_gen = g._files_gen
-        g._map_memo = {}
-    memo = g._map_memo
 
     def mapped_for(f: str, module: str) -> str | None:
-        key = (f, pack.language_id)
-        sub = memo.get(key)
-        if sub is None:
-            sub = {}
-            memo[key] = sub
-        if module in sub:
-            return sub[module]
-        val = pack.map_module(f, module, exists)
-        sub[module] = val
-        return val
+        # db6a7da per-generation memo + bug 9fae8d0 indexed-defmodule lookup,
+        # both owned by the shared core helper (bulk keeps the same shape).
+        return _graph_mapped_module(g, pack, f, module)
 
     def plain_ids(f: str, n: str) -> list[int]:
         return [sid for sid, np in graph.defs_map(g).get(f, []) if np == n]
@@ -236,11 +220,20 @@ class MapResolver:
     binding/import/export analysis; m3.md §3.5, language-abstraction.md §2).
     """
 
-    def __init__(self, file_meta: dict, file_symbols: dict, analyses: dict):
+    def __init__(
+        self,
+        file_meta: dict,
+        file_symbols: dict,
+        analyses: dict,
+        module_paths: dict | None = None,
+    ):
         self.file_meta = file_meta
         self.file_symbols = file_symbols
         self.analyses = analyses
         self.file_paths = set(file_meta)
+        # bug 9fae8d0: module name_path -> defining paths for indexed-module
+        # packs; empty (the default) degrades to pure convention mapping.
+        self.module_paths = module_paths or {}
         self._by_name: dict[tuple[str, str], list[int]] = {}
         for f, syms in file_symbols.items():
             for sid, np in syms:
@@ -278,7 +271,9 @@ class MapResolver:
         val = (
             None
             if pack is None
-            else pack.map_module(file, module, lambda c: c in self.file_paths)
+            else _mapped_module(
+                pack, file, module, self.file_paths.__contains__, self.module_paths
+            )
         )
         self._map_memo[key] = val
         return val

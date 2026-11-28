@@ -51,6 +51,10 @@ def _walk_cached(tree: Tree):
 class ElixirPack:
     language_id = "elixir"
     extensions = (".ex", ".exs")
+    # bug 9fae8d0: Elixir has no module<->file naming rule; the core resolves
+    # module -> file from the indexed defmodules (resolve_modules._mapped_
+    # module), with module_candidates (.ex/.exs convention) as fallback only.
+    uses_indexed_modules = True
 
     def check_spec(self) -> CheckSpec:
         return ELIXIR_CHECK

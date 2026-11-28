@@ -53,12 +53,15 @@ class Graph:
     # visible-import grouping for _resolve_core (db6a7da). Strong-refs the
     # bindings key, so ids cannot be recycled while an entry lives.
     _vcache: dict | None = None
-    # Bumped by every writer that can change the File PATH set (replace_file,
-    # remove_file, bulk load, init_schema migration). resolve_ref's module-
-    # mapping memo (below) is only valid within one generation (db6a7da).
+    # Bumped by every writer that can change the File PATH set or the
+    # File-[:DEFINES]->Symbol rows (replace_file, remove_file, bulk load,
+    # init_schema migration). resolve_ref's module-mapping memo and the
+    # indexed module -> path map (bug 9fae8d0) are valid within one
+    # generation only (db6a7da).
     _files_gen: int = 0
     _map_memo: dict | None = None
     _map_memo_gen: int = -1
+    _module_paths: dict | None = None  # lang -> (module name_path -> paths)
     # path -> (lang, sha256) from ONE File scan (db6a7da); maintained by the
     # same three File writers as _file_cache (replace_file inside the txn,
     # remove_file pop, bulk rebuild). resolve_ref's per-File probe reads this
