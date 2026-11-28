@@ -13,6 +13,7 @@ from tree_sitter import Language, Parser
 from zhao.packs import Analysis, Extraction, remember_source
 from zhao.packs.checks import ELIXIR_CHECK, CheckSpec
 from zhao.packs.elixir import _walk
+from zhao.packs.elixir_heads import delete_line_has_peers, is_declaration_head
 from zhao.packs.elixir_modrefs import reference_segment_range
 from zhao.packs.rename import reference_name
 from zhao.packs.elixir_noise import display_target_name as _display_target_name
@@ -61,6 +62,20 @@ class ElixirPack:
 
     def definition_name_range(self, tree: Tree, byte: int) -> tuple[int, int] | None:
         return definition_name_range(tree.root_node, byte)
+
+    # Optional read hook (issue #43): is this exact USES span a def clause's
+    # declaration name for ``name_path``? read.uses drops only those, so a
+    # definition head is never a use of itself while the indexed refs
+    # (rename coverage) stay untouched.
+    def is_declaration_head(
+        self, tree: Tree, start: int, end: int, name_path: str
+    ) -> bool:
+        return is_declaration_head(tree, start, end, name_path)
+
+    # Optional write hook (issue #43): delete splices whole lines, so a
+    # second statement beside the target on one line must refuse it.
+    def delete_line_has_peers(self, source: bytes, start: int, end: int) -> bool:
+        return delete_line_has_peers(source, start, end)
 
     def reference_name_node(self, node: Node) -> Node | None:
         if node.type == "unary_operator":  # Elixir @attribute or &function/arity

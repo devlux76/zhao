@@ -8,7 +8,8 @@ implementation.
 Pinned behavior:
 - A multi-clause function is ONE symbol: rename covers the first clause's
   name (definition site) AND every later clause head (clause-head refs are
-  USES sites), all resolved callers, and &Mod.fun/arity captures.
+  USES sites, though read.uses filters them from caller lists — issue #43),
+  all resolved callers, and &Mod.fun/arity captures.
 - The rename identifier of ``Keeper/note/2`` is ``note`` (arity is a
   name_path segment, not part of the identifier).
 - Prose occurrences (docs) are P2 uncertainty: strict refuses, non-strict
@@ -133,9 +134,10 @@ def _ww_sites(sources, name):
 def test_clean_rename_covers_clauses_callers_and_captures(build_indexed_repo):
     repo = build_indexed_repo(CLEAN_SOURCES)
     pre = _disk(repo, CLEAN_SOURCES)
-    # corpus ground truth: both callers resolve pre-rename
+    # corpus ground truth: both callers resolve pre-rename. The clause-head
+    # refs stay indexed (rename sites below prove them) but #43 keeps the
+    # definition out of its own caller list.
     assert {(h["file"], h["in_symbol"]) for h in uses(repo, "Keeper/note/2")} == {
-        ("keeper.ex", "Keeper/note/2"),   # clause head(s)
         ("user.ex", "User/go/2"),         # qualified call
         ("user.ex", "User/cap/0"),        # &Keeper.note/2 capture
     }
@@ -174,9 +176,9 @@ def test_clean_apply_reindexes_and_reresolves(build_indexed_repo):
     expected = expected_sources(pre, p.sites, "note", "record")
     assert _disk(repo, CLEAN_SOURCES) == expected  # all four sites rewritten
     assert res.new_revisions == {f: _sha(b) for f, b in expected.items()}
-    # resolution complete under the new name, gone under the old
+    # resolution complete under the new name, gone under the old (#43: the
+    # definition head is not a use of itself; the renamer sites are above)
     assert {(h["file"], h["in_symbol"]) for h in uses(repo, "Keeper/record/2")} == {
-        ("keeper.ex", "Keeper/record/2"),
         ("user.ex", "User/go/2"),
         ("user.ex", "User/cap/0"),
     }
@@ -310,11 +312,10 @@ def test_remote_capture_in_anon_call_receiver_renames(build_indexed_repo):
     capture &Incident.redispatch_open/0 nested in an anon-call receiver."""
     repo = build_indexed_repo(REDISPATCH_SOURCES)
     pre = _disk(repo, REDISPATCH_SOURCES)
-    # corpus ground truth: the capture resolves as a caller pre-rename
+    # corpus ground truth: the capture resolves as a caller pre-rename (#43:
+    # the clause-head ref stays indexed for rename, not reported by uses)
     assert {(h["file"], h["in_symbol"]) for h in
             uses(repo, "MiraiRedux.Incident/redispatch_open/0")} == {
-        ("lib/mirai_redux/incident.ex",
-         "MiraiRedux.Incident/redispatch_open/0"),      # clause head
         ("lib/mirai_redux/follow_through.ex",
          "MiraiRedux.FollowThrough/sweep/1"),           # remote capture
     }
@@ -366,8 +367,6 @@ def test_remote_capture_apply_reindexes_capture_under_new_name(build_indexed_rep
                                      "redispatch_pending")
     assert {(h["file"], h["in_symbol"]) for h in
             uses(repo, "MiraiRedux.Incident/redispatch_pending/0")} == {
-        ("lib/mirai_redux/incident.ex",
-         "MiraiRedux.Incident/redispatch_pending/0"),
         ("lib/mirai_redux/follow_through.ex",
          "MiraiRedux.FollowThrough/sweep/1"),
     }

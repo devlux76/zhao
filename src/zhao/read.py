@@ -6,12 +6,13 @@ contribute "file:<path>", names dedup at their shortest hop, layers sorted,
 depth-bounded. ``search`` uses Ladybug's native FTS over Symbol.name_path.
 """
 
+import hashlib
 from dataclasses import dataclass
 from pathlib import Path
 
 from zhao.graph import Graph, _rows, name_path_map
 from zhao.indexer import stale_files
-from zhao.packs import EXTERNAL_REF_KIND, pack_for_path
+from zhao.packs import EXTERNAL_REF_KIND, pack_for_path, parse_source
 from zhao.state import repo_store_dir
 from zhao.store_recovery import StoreLockedError, open_store  # noqa: F401 (re-exported)
 
@@ -183,10 +184,60 @@ def where(repo: Repo, name: str) -> list[dict]:
     return [_symbol_dict(r) for r in _matching_symbols(repo, name)]
 
 
+def _declaration_head_drops(repo: Repo, rows: list[tuple]) -> set[int]:
+    """Row indexes that are a definition's own clause-head name (issue #43).
+
+    Only packs that emit synthetic declaration-head refs (Elixir) expose
+    ``is_declaration_head``. Other languages, refs attributed to a different
+    symbol, and refs in another file (byte offsets can coincide by accident)
+    pass through untouched. A file that is missing or no longer matches its
+    indexed revision is never parsed: changed bytes cannot prove which span
+    was a head at index time, so filtering them could hide a real caller.
+    """
+    pending: dict[str, list[int]] = {}
+    for i, (ref_file, enc, _sb, _eb, sym_file, sym_np) in enumerate(rows):
+        if ref_file != sym_file:
+            continue  # a cross-file caller may share an offset by accident
+        pack = pack_for_path(sym_file)
+        if (
+            getattr(pack, "is_declaration_head", None) is None
+            or not sym_np.rpartition("/")[2].isdigit()  # only functions have clauses
+            or enc not in (sym_np, None)
+        ):
+            continue
+        pending.setdefault(sym_file, []).append(i)
+    drops: set[int] = set()
+    for f, indexes in pending.items():
+        try:
+            source = (repo.root / f).read_bytes()
+        except OSError:
+            continue
+        stored = _rows(
+            repo.graph, "MATCH (x:File {path: $f}) RETURN x.sha256", {"f": f},
+        )
+        if not stored or stored[0][0] != hashlib.sha256(source).hexdigest():
+            continue
+        pack = pack_for_path(f)
+        tree = parse_source(pack, f, source)  # once per relevant file
+        head = pack.is_declaration_head
+        for i in indexes:
+            _, _, sb, eb, _, name_path = rows[i]
+            if head(tree, sb, eb, name_path):
+                drops.add(i)
+    return drops
+
+
 def uses(
     repo: Repo, name_path: str, *, file: str | None = None, exact: bool = False
 ) -> list[dict]:
-    """Resolved refs. File-scoped lookups always match the full name_path."""
+    """Resolved refs. File-scoped lookups always match the full name_path.
+
+    Elixir packs also index a synthetic ref on every def clause head (rename
+    coverage), so a raw USES query includes the definition itself. Those
+    exact declaration-name spans are dropped here (issue #43): a head is
+    never a use of its own function, while body recursion, guard calls,
+    captures and qualified callers stay.
+    """
     if file is not None:
         ids = [r[0] for r in _rows(
             repo.graph,
@@ -205,12 +256,15 @@ def uses(
         repo.graph,
         "MATCH (r:Ref)-[:USES]->(s:Symbol) WHERE s.id IN $ids "
         "OPTIONAL MATCH (r)-[:IN_SYMBOL]->(enc:Symbol) "
-        "RETURN r.file, enc.name_path, r.start_byte, r.end_byte",
+        "RETURN r.file, enc.name_path, r.start_byte, r.end_byte, "
+        "s.file, s.name_path",
         {"ids": ids},
     )
+    drops = _declaration_head_drops(repo, rows)
     hits = [
         {"file": f, "in_symbol": enc, "start_byte": sb, "end_byte": eb}
-        for f, enc, sb, eb in rows
+        for i, (f, enc, sb, eb, _sym_file, _sym_np) in enumerate(rows)
+        if i not in drops
     ]
     return sorted(hits, key=lambda h: (h["file"], h["start_byte"]))
 

@@ -277,6 +277,22 @@ def _refusal(
     )
 
 
+def _delete_safety(path: str, source: bytes, sym: dict) -> SpliceResult | None:
+    """Refuse whole-line deletes that would also remove unrelated code.
+
+    A merged multi-clause symbol (``BODY_AMBIGUOUS``) can span definitions
+    between its clauses, and a pack may report that the target's line carries
+    a second statement; both refuse and touch nothing (issue #43). An
+    isolated line (trailing comment or ``;`` aside) deletes as before.
+    """
+    if sym.get("body_status") == BODY_AMBIGUOUS:
+        return _refusal(source, "ambiguous_target", candidates=_candidates(path, [sym]))
+    peers = getattr(pack_for_path(path), "delete_line_has_peers", None)
+    if peers is not None and peers(source, sym["start_byte"], sym["end_byte"]):
+        return _refusal(source, "ambiguous_target", candidates=_candidates(path, [sym]))
+    return None
+
+
 def _structural_gate(
     path: str,
     source: bytes | None,
@@ -284,8 +300,13 @@ def _structural_gate(
     name_path: str,
     revision: str | None,
     indexed_revision: str | None = None,
+    *,
+    delete: bool = False,
 ) -> tuple[dict | None, SpliceResult | None]:
-    """Resolve and verify both the user's pin and the index's source hash."""
+    """Resolve and verify both the user's pin and the index's source hash.
+
+    ``delete`` adds the delete-only safety gate (merged clauses, shared lines).
+    """
     matches = [s for s in symbols if s["name_path"] == name_path]
     source_revision = _sha(source) if source is not None else None
     candidates = _candidates(path, matches)
@@ -297,6 +318,10 @@ def _structural_gate(
         return None, _refusal(source, "ambiguous_target", candidates=candidates)
     if revision not in (None, source_revision):
         return None, _refusal(source, "stale_revision", candidates=candidates)
+    if delete:
+        refusal = _delete_safety(path, source, matches[0])
+        if refusal is not None:
+            return None, refusal
     return matches[0], None
 
 
