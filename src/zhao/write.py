@@ -205,13 +205,18 @@ def validate(source: bytes, path: str) -> Validation:
 
 def _unified_diff(path: str, old: bytes, new: bytes) -> str:
     def lines(data: bytes) -> list[str]:
-        return data.decode("utf-8", "replace").splitlines(keepends=True)
+        # Physical LF only: CRLF, lone CR and Unicode separators stay content.
+        parts = data.decode("utf-8", "replace").split("\n")
+        return [part + "\n" for part in parts[:-1]] + ([parts[-1]] if parts[-1] else [])
 
-    return "".join(
-        difflib.unified_diff(
-            lines(old), lines(new), fromfile=path, tofile=f"{path} (after)", n=3
-        )
-    )
+    out: list[str] = []
+    for record in difflib.unified_diff(
+        lines(old), lines(new), fromfile=path, tofile=f"{path} (after)", n=3
+    ):
+        out.append(record)
+        if not record.endswith("\n"):  # EOF without LF: git needs the marker
+            out.append("\n\\ No newline at end of file\n")
+    return "".join(out)
 
 
 def _bytes_changed(old: bytes, new: bytes) -> int:
