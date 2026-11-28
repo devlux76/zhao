@@ -21,8 +21,8 @@ Symbols (per file, `name_path` conventions in §2):
   and multiple top-level modules per file (1:N file→module). Erlang-atom
   module names (`defmodule :m`) use the atom text as the name.
 - **Functions** — `def` / `defp` / `defmacro` / `defmacrop` with arity:
-  multi-clause definitions merge into ONE symbol (first clause start → last
-  clause end; Elixir interleaved clauses are legal and merge the same way).
+  clauses of the same name and arity within a `defmodule` block merge into one
+  symbol (first clause start → last clause end, including interleaved clauses).
   Clause heads with `when` guards, multi-line guard continuation
   (`defp f(x)\n when is_integer(x) do`) and one-liner `do:` bodies are one
   clause each — never split by the extractor.
@@ -51,16 +51,27 @@ This makes the frozen rule-1 scope-prefix check model Elixir module
 isolation exactly (a nested module's refs never prefix-match the parent
 module's functions; verified, §3.4 t2). `where("A.B")` exact-matches a
 module; `where("f/2")` last-segment-matches every `f/2`; the arity suffix
-keeps `f/1` and `f/2` distinct symbols.
+keeps `f/1` and `f/2` distinct symbols. A bare name also matches its arities:
+`where("f")` returns every `Mod/f/<arity>` (trailing all-digit-segment rule,
+§8), and `where("B")` matches the tail of dotted module `A.B` (bug 4558b2a);
+exact name_path matches rank first.
 
 `def` and `defmacro` clauses of the same name/arity merge to one symbol
 (Elixir separates macro/function namespaces; the merge is a documented
 approximation — USES-driven rename covers both clause sets either way).
-`defp` + `def` of the same name/arity is a compile error in Elixir; merging
-is harmless. A module REOPENED in the same file accumulates clauses in
-Elixir; the walk merges them by module+name+arity into the SAME symbol
-(span = first clause start → last clause end), so a reopen is not an
-ambiguity.
+`defp` + `def` of the same name/arity within a block is a compile error in
+Elixir. Each subsequent `defmodule Foo` redefines the module in Elixir.
+Zhao indexes each block and groups its function clauses and attribute
+assignments within that block. Repeated paths such as `Foo` and `Foo/a/1`
+have separate records and byte ranges. DECISION (bug c749e95): module
+records are NOT merged into a span list — the raw duplicates stay and every
+structural gate refuses downstream: same-file edits on a duplicated path
+return `ambiguous_target` with both candidates, and references with
+duplicate eligible targets remain unresolved. Gates address one file, so a
+module duplicated ACROSS files is a separate record per file: reads show
+both, refs to the duplicated name still refuse to bind (zero-FP), and a
+structural op touches only the named file's record. This follows the
+duplicate-definition convention of the other packs.
 
 ### 2.1 Function body range
 
@@ -110,8 +121,36 @@ refuses dotted targets):
 5. **Dynamic calls** — `var.fun(args)` (dot left is a lowercase identifier
    that is not `__MODULE__`) and `fun.(args)` (anonymous function call) are
    `attribute_call` refs: stored, reported unresolved, never guessed.
-   Bare 0-arity no-paren calls are plain identifiers in the grammar: not
-   refs (documented recall gap).
+   A dot access with NO argument list and no do block is not dispatch:
+   `X.f(a).g` (dot left is a call), `var.field`, `&N.field` and
+   `@attr.field` are map/struct reads — NO ref, and the walk descends into
+   the left side so the inner call or attribute read is still extracted
+   (bugs 557e08d, 6b773e7); `X.f(a).g(b)` is dispatch and stays
+   `attribute_call`. Bare 0-arity no-paren calls are plain identifiers in the
+   grammar: not refs (documented recall gap).
+6. **Auto-import suppression (bug 5f38e6d, issue #22)** — a bare call or bare
+   capture of a name Elixir auto-imports into every module (`Kernel` +
+   `Kernel.SpecialForms` + the def-macros: `if`, `unless`, `case`, `cond`,
+   `with`, `try`, `receive`, `quote`, `super`, `to_string`, `is_nil`,
+   `is_binary`, `is_integer`, `elem`, `inspect`, `self`, `raise`, `struct`,
+   `defstruct`, …) is NOT emitted as a call ref — it can only dispatch to the
+   runtime, never to a repo symbol. Guard (zero-FP): if the enclosing module
+   DEFINES that plain name (local defs shadow auto-imports) the ref stays and
+   resolves exactly as before. The decision runs after the whole walk, so a
+   def below the call still counts.
+7. **External remote calls (bug 5f38e6d, issue #22)** — a qualified call or
+   remote capture whose RESOLVED module is a known Elixir stdlib / common-dep
+   top-level module (`Enum`, `String`, `DateTime`, `GenServer`, `Logger`,
+   `Jason`, …) or an Erlang atom (`:gen_statem`) is emitted with kind
+   `external_call`. The import site stays, so a repo that genuinely defines
+   that module still resolves — resolved wins over the external label. An
+   unresolved `external_call` is EXTERNAL, not a broken call: `status` counts
+   it in `external` (excluded from `unresolved`), `diagnostics` returns it in
+   a separate `external` list, and the index report's `unresolved` skips it.
+   Diagnostics print stored ref targets in name_path format
+   (`Ledger__FollowThrough/sheelf/1` → `Ledger.FollowThrough/sheelf/1`) via
+   the pack's `display_target_name`; storage stays dot-free (the frozen core
+   refuses dotted targets).
 
 Import SITES (real, for IMPORTS edges — `names` stay empty so they are
 inert for resolution): `alias <target>` (+ grouped expansion, one site per
@@ -239,6 +278,21 @@ and qualified dotted callers, but NOT `__MODULE__` occurrences (they are
 name-independent — their USES sites carry no matching identifier text and
 are skipped, by design).
 
+Module rename (bug 2504510): the walk emits ONE module ref per alias token
+in reference position — `alias Foo` (directive arg, absolute; `as: X` binds
+a name, never a ref), `use`/`import`/`require`/`@behaviour`/`@impl` args,
+`Foo.a(1)` and `&Foo.a/1` qualifiers, `%Foo{}` structs (incl. clause-head
+patterns), bare module values — targeting `mod:<dotfree name_path>` with a
+per-token virtual import site (`zhao/packs/elixir_modrefs`). Rule 0c is a
+no-op for the prefixed target; grouped `alias P.{A, B}` refs the prefix
+only. Dotted tokens rewrite only the segment the module's own `defmodule`
+writes, so a nested `Outer.Inner` rename keeps the `Outer.` prefix in
+cross-file `alias Outer.Inner`. For module renames the strict scan also
+covers EVERY indexed `.ex`/`.exs` file (`zhao/elixir_modrename`):
+whole-word occurrences of the name_path or its last segment that no site
+covers — unmappable module paths, rebound short uses, strings, comments —
+refuse as `unresolved_module_occurrence`, never a silent partial rename.
+
 ## 7. default_check
 
 `mix compile --warnings-as-errors`, run with `MIX_ENV=test` against a TEMP
@@ -261,6 +315,14 @@ validation is the engine's grammar reparse (`validate` / `diagnostics`).
    the Elixir node shapes (def-call name extraction, `@attr` unary
    operator, defmodule) and dispatch Elixir binding analysis; the
    `_DEF_TYPES` union gains the Elixir call forms.
+3. Module refs (bug 2504510): `reference_name_range` gains an optional pack
+   hook `reference_segment_range(node, old, own)` (getattr-dispatched like
+   `parse_path`; Python/TS/Go unchanged) selecting the rewritten segment of
+   a dotted alias token from the definition's own written name;
+   `_uncertainty` coverage becomes overlap-based (other packs' sites hold
+   `old`'s exact bytes, so overlap == equality there); `preview_rename`
+   merges the repo-wide Elixir module scan before the strict gate, and the
+   extraction stamp bumps to 4.
 
 ## 9. Acceptance cases (real corpus, path:line from the verified inventory)
 
@@ -279,8 +341,8 @@ mirrors these shapes hermetically; validation indexes the corpus itself.
 | `__MODULE__` | mirai_redux/store.ex:14-15, immune.ex:22 | `__MODULE__` refs resolve to the module symbol |
 | dynamic dispatch | mirai_redux/identity.ex:73-84 | `reader.stat` stays attribute_call, unresolved |
 | heredoc traps | mirai_redux/store.ex:30-32 | no refs from doc prose |
-| module atoms as values | mirai_redux/hot_load.ex:39 | `@stable_core [MiraiRedux.HotLoad, …]` emits no call refs |
-| Erlang + Kernel | mirai_redux/life.ex:62, executive/context.ex:49-54 | `:gen_statem.start_link`, `Kernel.++` unresolved, no crash |
+| module atoms as values | mirai_redux/hot_load.ex:39 | `@stable_core [MiraiRedux.HotLoad, …]` emits module refs, no call/arity refs (#2504510) |
+| Erlang + Kernel | mirai_redux/life.ex:62, executive/context.ex:49-54 | `:gen_statem.start_link`, `Kernel.++` marked `external_call`, no crash (§3.7) |
 
 Validation symbols (where/uses/impact): `MiraiRedux.HotLoad.load/2`,
 `MiraiRedux.Relay.Unsent.note/2`, `MiraiRedux.Executive.Turn`,
@@ -297,9 +359,21 @@ Validation symbols (where/uses/impact): `MiraiRedux.HotLoad.load/2`,
   attribute_call), unsupported_import (external module, no present
   candidate) — asserting zero-FP, resolved⇔USES, and bulk==incremental (the
   bulk case runs on import_binding and ambiguous_refusal).
-- A module reopened in-file is NOT an ambiguity: the reopened clauses merge
-  into the same function symbol (§2), so only a short name bound to two
-  DIFFERENT modules refuses (§4).
+- `tests/m3/test_elixir_diagnostics_noise.py` (bug 5f38e6d, issue #22) pins the
+  noise budget: auto-import bare calls are not emitted, stdlib/dep remote
+  calls are `external_call` and excluded from the unresolved counts
+  (status/diagnostics/index report), diagnostics print name_path target
+  names, a locally-shadowed Kernel name still resolves, and a misspelled
+  plain-local call stays unresolved.
+- `tests/m3/test_elixir_reopen.py` covers repeated module definitions,
+  block-local function and attribute ranges, ambiguous edits, and unresolved
+  `__MODULE__` references when the module path is duplicated (bug 7730be8).
+- `tests/m3/test_elixir_reopen_gates.py` pins the rest of the §2 decision
+  (bug c749e95): delete / insert_adjacent / batch on a reopened module path
+  refuse `ambiguous_target` with all block candidates; an adjacent insert
+  may not create a new duplicate module record (`collision`); the cross-file
+  reopen shows both records, keeps qualified refs unresolved (zero-FP) and
+  edits only the named file.
 - `tests/m1/test_pack_elixir.py`: pack-level contract tests (symbol
   extraction, refs, import sites, tolerant bad syntax) mirroring
   test_pack_python.py, plus the §9 trap cases.
@@ -322,3 +396,46 @@ references; `alias __MODULE__.Sub`; umbrella `apps/` layouts;
 macro-generated definitions (use Plug.Router / ExUnit.Case); `import M`
 binds nothing (its site keeps `names` empty), so a function imported from
 another module and called bare stays unresolved (corpus has none).
+
+## 12. Behaviour-callback dispatch synthesis (bug 7c53251)
+
+`GenServer.call(server, req)` carries no textual reference to the module
+that answers it, so raw static extraction gave every `handle_call/3` an
+empty caller layer (`mix xref` has no function-level runtime-dispatch view
+either). The walk now records dispatch sites in `visit_qualified` and emits
+synthetic call refs AFTER the walk (`DispatchSynth.emit`,
+`zhao/packs/elixir_dispatch.py`): dot-free target + `local:` virtual site,
+the bare-call encoding, so rule 2 resolves them like any own-module hop.
+
+Qualifier (alias-expanded) selects the family — `GenServer`/`:gen_server`
+(server) and `GenStateMachine`/`:gen_statem` (statem). Callback mapping:
+`call`→`handle_call/3` | `handle_event/4`+`handle_event_call/5`;
+`cast`→`handle_cast/2` | `handle_event/4`+`handle_event_cast/3`;
+`stop`→`terminate/2` | `terminate/3`; `start`/`start_link`/`start_spawn`→
+`init/1` (the MODULE argument: server family position 0, gen_statem name-
+first forms positions 0/1). `gen_statem.reply`/`send` answer pending
+events, not dispatch entries.
+
+Receiver rules (zero fabrication):
+
+- `__MODULE__` or an alias expanding to the enclosing module proves
+  self-dispatch — synthesized with no directive required;
+- variables, calls, `{:via/:global, ...}` tuples and piped receivers are
+  opaque: synthesized only when the enclosing module carries the family's
+  `use`/`@behaviour` marker anywhere in the module body (the API-module
+  convention that its client fns call their own server);
+- a syntactically FOREIGN receiver module (`GenServer.call(Store, x)` from
+  another module) is refused: the ordinary `Store__...` ref stays
+  unresolved and honest — no cross-file attribution without the target's
+  own markers (recall gap §11 applies);
+- every emitted target must exist as a module symbol (no unresolved-ref
+  noise in `diagnostics`); multi-candidate gen_statem targets are emitted
+  only for the defined ones.
+
+`handle_info/2` gets NO synthetic callers: senders address pids
+(`send(pid, msg)`, `pid ! msg`), never a statically named module — the
+verified corpus contains no `Mod ! msg` form. Renames are untouched: the
+synthetic ref's range is the `GenServer.call(...)` node, whose referenced
+identifier (`call`) never matches the callback's old name, so it is neither
+a rewrite site nor an uncertainty occurrence. `ELIXIR_EXTRACT_STAMP` 5
+re-extracts pre-fix Elixir files. Pins: `tests/m1/test_elixir_gen_dispatch.py`.

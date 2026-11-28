@@ -26,7 +26,7 @@ code; Zhao speaks tree.
 Zhao is an **engine, not a harness**: one MCP server does the heavy lifting;
 thin per-harness adapters connect it to any agent. See [product.md](docs/product.md).
 
-Status: **M3 complete** — 17-tool MCP surface, cross-file rename, byte-faithful
+Status: **M3 complete** — 18-tool MCP surface, cross-file rename, byte-faithful
 writes. See [progress.md](docs/progress.md). Python 3.14+ (pinned), supply-chain-hardened.
 
 ## Design documents
@@ -55,7 +55,20 @@ uv run zhao-mcp        # serve the tool surface over MCP (stdio)
 
 State lives in `ZHAO_STATE_DIR` when set; `GLYPHON_STATE_DIR` is still honoured
 for pre-rebrand installations. See the
-[OpenCode adapter](adapters/opencode/README.md) for registration.
+[OpenCode adapter](adapters/opencode/README.md) and the
+[Claude Code plugin](adapters/claude-code/README.md) for registration.
+
+Prepare the Docker images for container checks with this command.
+
+```sh
+uv run zhao images refresh
+```
+
+Refresh pulls the packs' `:latest` images or rebuilds derived images and
+prints the old and new digests. Use the read-only MCP `check` tool on tracked
+files or an explicit file list. For edits, set `apply: true` and `check: true`
+to require a successful check before writing. Checks use local images and
+isolated, read-only source snapshots. See the [check tool contract](docs/tool-surface.md#2-read-tools).
 
 ## License
 

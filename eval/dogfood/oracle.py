@@ -12,6 +12,7 @@ Only Python files are scored (all dogfood tasks target .py files).
 
 from __future__ import annotations
 
+import os
 import textwrap
 
 import tree_sitter
@@ -80,6 +81,16 @@ def body_bytes(source: bytes, name_path: str) -> bytes:
     return source[node.start_byte : node.end_byte]
 
 
+def _dedent_keeping_blank(normalized: str) -> list[str]:
+    """Port of write.py:_dedent_keeping_blank: common margin over non-blank
+    lines; a whitespace-only line keeps its characters past the margin."""
+    lines = normalized.split("\n")
+    margin = os.path.commonprefix(
+        [line[: len(line) - len(line.lstrip(" \t"))] for line in lines if line.strip()]
+    )
+    return [line[len(margin):] if line.startswith(margin) else "" for line in lines]
+
+
 def splice(source: bytes, start: int, end: int, code: str, indent: str = "    ") -> bytes:
     """Byte-exact port of the production splice (write.py:_splice / spike
     edit.replace_body): dominant line ending, dedent + re-indent, first line
@@ -89,7 +100,14 @@ def splice(source: bytes, start: int, end: int, code: str, indent: str = "    ")
     ending = "\r\n" if crlf > lf_only else "\n"
 
     normalized = code.replace("\r\n", "\n").replace("\r", "\n")
-    lines = textwrap.dedent(normalized).split("\n")
+    # Exact indexed body text is the identity; other text is dedented relative
+    # code. Both rules synced with write.py:_splice (bug 914582b).
+    # Raw bytes, NOT normalized: a CR->LF edit inside a string literal is a
+    # real change (Codex r3). Byte-identical text is the identity even where
+    # the relative rule would have re-indented a multi-line string literal.
+    if code.encode("utf-8") == source[start:end]:
+        return source
+    lines = _dedent_keeping_blank(normalized)
 
     line_start = source.rfind(b"\n", 0, start) + 1
     prefix_ws = source[line_start:start]
@@ -253,7 +271,12 @@ def insert_adjacent(
         indent_ws = b""
     prefix = indent_ws.decode("utf-8")
     lines = normalized.split("\n")[:-1]
-    body = ("\n".join(prefix + ln for ln in lines) + "\n").encode("utf-8")
+    # Empty inserted lines keep ZERO trailing whitespace (bug 2b74ace);
+    # synced byte-for-byte with write_ops._insert_adjacent_on (the agreement
+    # test pins it, mirroring the splice port's bug 0104751 rule).
+    body = (
+        "\n".join(prefix + ln if ln else "" for ln in lines) + "\n"
+    ).encode("utf-8")
     if eol == b"\r\n":
         body = body.replace(b"\n", b"\r\n")
     if position == "before":
@@ -276,12 +299,14 @@ def delete_definition(source: bytes, name_path: str) -> bytes:
     stop = nl + 1 if nl != -1 else len(source)
     line_start = source.rfind(b"\n", 0, start) + 1
     n = len(eol)
+    # Whole lines only (bug c61c8fc): line start, not the token column.
+    start = line_start
     if (
         line_start >= 2 * n
         and source[line_start - n : line_start] == eol
         and source[line_start - 2 * n : line_start - n] == eol
     ):
-        start -= n
+        start = line_start - n
     return source[:start] + source[stop:]
 
 

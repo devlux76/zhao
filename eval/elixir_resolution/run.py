@@ -62,9 +62,7 @@ def _index_corpus(repo: Path, state_dir: Path, per_file: bool = False):
     """Activate + index a corpus, returning (Repo, IndexReport).
 
     ``per_file`` pre-seeds one dummy File row so ``index_repo`` takes the
-    per-file transactional path instead of the bulk CSV COPY — the
-    workaround for bug 41a8f6f (COPY mis-parses quote-bearing ref targets
-    that a mixed-language corpus may carry, e.g. Python scripts). The two
+    per-file transactional path instead of the bulk CSV COPY. The two
     paths are shape-identical for the Elixir pack (conformance suite
     ``test_pack_bulk_equals_incremental``).
     """
@@ -412,8 +410,7 @@ def main() -> int:
     ap.add_argument(
         "--per-file",
         action="store_true",
-        help="index via the per-file transactional path (bug 41a8f6f "
-        "workaround for quote-bearing ref targets in mixed-language corpora)",
+        help="index via the per-file transactional path",
     )
     args = ap.parse_args()
 

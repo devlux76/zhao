@@ -28,8 +28,14 @@ from zhao.packs import (
     canonical_target,
     remember_source,
 )
+from zhao.packs.checks import PYTHON_CHECK, CheckSpec
 from zhao.packs.python_resolve import module_candidates as _py_module_candidates
 from zhao.packs.python_resolve import reexport_ids
+from zhao.packs.rename import (
+    python_definition_name_range,
+    python_rename_import_sites,
+    reference_name,
+)
 
 _PARSER = Parser(Language(tree_sitter_python.language()))
 
@@ -44,6 +50,18 @@ def _text(node: Node) -> str:
 class PythonPack:
     language_id = "python"
     extensions = (".py",)
+    rename_import_sites = staticmethod(python_rename_import_sites)
+
+    def check_spec(self) -> CheckSpec:
+        return PYTHON_CHECK
+
+    def definition_name_range(self, tree: Tree, byte: int) -> tuple[int, int] | None:
+        return python_definition_name_range(tree, byte, _DEF_TYPES)
+
+    def reference_name_node(self, node: Node) -> Node | None:
+        return reference_name(
+            node, {"call": ("function",)}, {"attribute": "attribute"}, ("identifier",)
+        )
 
     def parse(self, source: bytes) -> Tree:
         remember_source(source)

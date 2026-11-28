@@ -154,9 +154,9 @@ def bulk_load(store: Path, n: int, seed: int) -> dict:
     timed(f"files ({len(files)})", p, f"COPY File FROM '{p}' (HEADER=true)")
     p = write_csv("symbol",
                   ["id", "file", "name_path", "kind", "start_byte", "end_byte",
-                   "body_start", "body_end", "sig_hash"],
+                   "body_start", "body_end", "sig_hash", "body_status"],
                   ([r["id"], r["file"], r["name_path"], r["kind"], r["sb"], r["eb"],
-                    r["bs"], r["be"], r["sig"]] for r in symbols))
+                    r["bs"], r["be"], r["sig"], "ok"] for r in symbols))
     timed(f"symbols ({len(symbols)})", p, f"COPY Symbol FROM '{p}' (HEADER=true)")
     p = write_csv("ref",
                   ["id", "file", "target_name", "kind", "start_byte", "end_byte", "resolved"],
@@ -203,6 +203,9 @@ def verify(bulk_store: Path, indexed_dir: Path, n: int, seed: int) -> bool:
     gi = Graph(db=ladybug.Database(indexed_dir / "store-cold"), conn=None)
     gi.conn = ladybug.Connection(gi.db)
     gi.conn.execute("CALL threads=1")
+    # The cached indexer store may predate a schema change (e.g. body_status):
+    # migrate it exactly as activation would before querying it.
+    init_schema(gi)
     ok = True
     for label, q in (
         ("files", "MATCH (f:File) RETURN count(f)"),

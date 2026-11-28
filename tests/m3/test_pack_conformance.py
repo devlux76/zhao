@@ -155,7 +155,8 @@ def _scenarios(lang: str) -> dict:
                 },
                 {("app.ex", "Helper__double/1", "helper.ex", "Helper/double/1"),
                  ("app.ex", "App/caller/1", "app.ex", "App/caller/1"),
-                 ("helper.ex", "Helper/double/1", "helper.ex", "Helper/double/1")},
+                 ("helper.ex", "Helper/double/1", "helper.ex", "Helper/double/1"),
+                 ("app.ex", "mod:Helper", "helper.ex", "Helper")},  # module ref
             ),
             "default_arity": (
                 {
@@ -174,7 +175,8 @@ def _scenarios(lang: str) -> dict:
                 },
                 {("app.ex", "Helper__triple/1", "helper.ex", "Helper/triple/2"),
                  ("app.ex", "App/caller/1", "app.ex", "App/caller/1"),
-                 ("helper.ex", "Helper/triple/2", "helper.ex", "Helper/triple/2")},
+                 ("helper.ex", "Helper/triple/2", "helper.ex", "Helper/triple/2"),
+                 ("app.ex", "mod:Helper", "helper.ex", "Helper")},  # module ref
             ),
             "arity_refusal": (
                 {
@@ -193,7 +195,8 @@ def _scenarios(lang: str) -> dict:
                 },
                 # call arity 1 != declared arity 2 and no default: refuse.
                 {("app.ex", "App/caller/1", "app.ex", "App/caller/1"),
-                 ("helper.ex", "Helper/triple/2", "helper.ex", "Helper/triple/2")},
+                 ("helper.ex", "Helper/triple/2", "helper.ex", "Helper/triple/2"),
+                 ("app.ex", "mod:Helper", "helper.ex", "Helper")},  # module ref
             ),
             "ambiguous_refusal": (
                 {
@@ -213,9 +216,19 @@ def _scenarios(lang: str) -> dict:
                     ),
                 },
                 # the short name Helper binds TWO different modules: every
-                # Helper-qualified call refuses (zero-FP); heads resolve.
+                # Helper-qualified call refuses (zero-FP); heads resolve. The
+                # directive ARGUMENTS name absolute modules (bug 2504510):
+                # alias Helper refs Helper; Other.Helper has no conventional
+                # candidate (other/helper.ex absent) but IS indexed from
+                # other_helper.ex, so its head and the alias ref resolve
+                # (bug 9fae8d0).
                 {("app.ex", "App/caller/1", "app.ex", "App/caller/1"),
-                 ("helper.ex", "Helper/double/1", "helper.ex", "Helper/double/1")},
+                 ("helper.ex", "Helper/double/1", "helper.ex", "Helper/double/1"),
+                 ("app.ex", "mod:Helper", "helper.ex", "Helper"),
+                 ("other_helper.ex", "Other__Helper/double/1",
+                  "other_helper.ex", "Other.Helper/double/1"),
+                 ("app.ex", "mod:Other__Helper", "other_helper.ex",
+                  "Other.Helper")},
             ),
             "unsupported_import": (
                 {
@@ -226,6 +239,7 @@ def _scenarios(lang: str) -> dict:
                     ),
                 },
                 # external top-level module, no present candidate: unmappable
+                # -> kind external_call (bug 5f38e6d), the external bucket
                 {("app.ex", "App/caller/1", "app.ex", "App/caller/1")},
             ),
         }
@@ -370,11 +384,12 @@ def test_pack_module_candidates_generation(lang):
         assert pack.module_candidates("app.go", "fmt") == []  # no stdlib guessing
     elif lang == "elixir":
         assert pack.module_candidates("app.ex", "Helper") == [
-            "helper.ex", "lib/helper.ex", "test/support/helper.ex",
+            "helper.ex", "helper.exs", "lib/helper.ex", "lib/helper.exs",
+            "test/support/helper.ex", "test/support/helper.exs",
         ]
         assert pack.module_candidates("app.ex", ":gen_statem") == []  # erlang atom
-        assert "lib/mirai_redux/executive/context.ex" in pack.module_candidates(
-            "lib/exec.ex", "MiraiRedux.Executive.Context"
+        assert "lib/demo/executive/context.ex" in pack.module_candidates(
+            "lib/exec.ex", "Demo.Executive.Context"
         )
     else:
         assert pack.module_candidates("app.ts", "./util") == [

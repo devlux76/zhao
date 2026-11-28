@@ -1,0 +1,9 @@
+{
+  "mcpServers": {
+    "zhao": {
+      "type": "stdio",
+      "command": "zhao-mcp",
+      "args": []
+    }
+  }
+}

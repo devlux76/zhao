@@ -1,0 +1,7 @@
+{
+  "name": "zhao",
+  "version": "0.0.0",
+  "description": "Navigate code by symbol and preview, apply, and undo structural edits with Zhao.",
+  "skills": "./skills",
+  "mcpServers": "./.mcp.json"
+}

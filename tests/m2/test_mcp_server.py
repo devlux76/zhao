@@ -94,6 +94,46 @@ def test_tools_list_exact_set_and_descriptions(mcp_env):
             rb = next(t for t in res.tools if t.name == "replace_body")
             desc = rb.description.lower()
             assert "preview" in desc and "apply" in desc
+            check = next(t for t in res.tools if t.name == "check")
+            assert check.annotations.read_only_hint is True
+
+    run(body())
+
+
+READ_TOOLS = {
+    "check", "status", "outline", "inspect", "where", "uses",
+    "impact", "search", "diagnostics",
+}
+
+
+def test_only_read_tools_claim_read_only(mcp_env):
+    """bug:e6ac1f6 — Codex exec (approval_policy=never) runs a tool unprompted
+    only if it is readOnlyHint or the client grants it per tool. Read tools say
+    so; activate_repo/reindex (may fetch FTS, delete index rows) and file
+    writers claim nothing, so clients still ask unless configured."""
+
+    async def body():
+        async with connected(mcp_env.params) as (session, _):
+            tools = {t.name: t for t in (await session.list_tools()).tools}
+            for name in READ_TOOLS:
+                assert tools[name].annotations.read_only_hint is True, name
+            for name in EXPECTED_TOOLS - READ_TOOLS:
+                a = tools[name].annotations
+                assert a is None or (
+                    a.read_only_hint is not True and a.destructive_hint is not False
+                ), name
+
+    run(body())
+
+
+def test_check_can_be_called_without_an_active_repo(mcp_env, tmp_path):
+    async def body():
+        async with connected(mcp_env.params) as (session, _):
+            result = await ok(session, "check", {
+                "repo_path": str(tmp_path), "files": ["../outside.py"],
+            })
+            assert result["ok"] is False and "invalid check path" in result["error"]
+            assert result["checks"] == []
 
     run(body())
 
@@ -105,7 +145,9 @@ def test_activate_repo_returns_counts(mcp_env):
     async def body():
         async with connected(mcp_env.params) as (session, _):
             p = await activate(session, mcp_env.root)
-            assert set(p) == {"repo", "files", "symbols", "refs", "unresolved", "stale"}
+            assert set(p) == {
+                "repo", "files", "symbols", "refs", "unresolved", "external", "stale",
+            }
             assert Path(p["repo"]) == mcp_env.root
             assert p["files"] > 0
             assert (p["files"], p["symbols"], p["refs"], p["unresolved"]) == (6, 12, 6, 3)

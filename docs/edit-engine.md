@@ -20,7 +20,7 @@ candidates (I2).
 
 ```
 resolve(target, repo):
-  file ← load(path); ensure_indexed(file)        # hash check, re-index if stale (I6)
+  file ← load(path); compare hash with index    # stale_revision on mismatch (I6)
   tree ← parser_pool.parse(file)                 # cached per (path, revision)
   if handle:
       (rev, node_id) ← decode(handle)
@@ -35,8 +35,10 @@ resolve(target, repo):
   return Resolved(node, file, revision)
 ```
 
-Graph byte ranges are cross-checked against the live tree; mismatch ⇒ re-index
-and retry once, then report.
+Structural previews pair indexed ranges with their source hash and return
+`stale_revision` when disk bytes differ, including when the caller omits a
+revision pin. Run `reindex` and read the target again before retrying. Previews
+are read-only. Literal `text_edit` locates its match directly in the live bytes.
 
 ## 3. Reconciliation across edits
 
@@ -76,11 +78,11 @@ stage(edits, pins):
     dry_run ⇒ return {batch_id, diff, report, affected}
     report.failed ⇒ return {batch_id, report}    # nothing staged
 apply(batch):
+    if requested container check of staged bytes fails: return check_failed
     acquire write lock; re-verify pre-image hashes (else stale_revision)
-    write-ahead journal {batch_id, pre-images, splice log}
+    write-ahead journal {batch_id, pre-images, splice log, check image digests}
     per file: tmp → fsync → atomic rename
     release lock; re-index; mint handles
-    check gate (if configured) ⇒ {status, output}
     return {applied: true, check, new_revisions}
 ```
 
@@ -96,9 +98,10 @@ apply(batch):
 Per touched file: (1) full reparse ⇒ `syntax_rejected` on failure; (2) ERROR/
 MISSING scan ⇒ located ranges + nearest named ancestor; (3) structural checks
 (name-path uniqueness, rename collision); (4) scope checks (rename/delete) ⇒
-`scope_uncertain` list, strict refuses; (5) check gate post-apply ⇒
-`check_failed` + output, edits stay applied, undo offered. Dry-run and apply run
-identical validation — the preview is a promise.
+`scope_uncertain` list, strict refuses. Dry-run and apply run the same
+in-process validation. When requested on apply, the container gate checks the
+proposed source snapshot before writing. Failure returns `check_failed` with
+the check result and leaves the worktree and journal untouched.
 
 ## 7. Cross-file rename
 

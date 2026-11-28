@@ -12,7 +12,7 @@ from pathlib import Path
 
 from zhao.graph import Graph, _rows, init_schema, name_path_map, open_graph
 from zhao.indexer import stale_files
-from zhao.packs import pack_for_path
+from zhao.packs import EXTERNAL_REF_KIND, pack_for_path
 from zhao.state import repo_store_dir
 
 
@@ -80,7 +80,7 @@ def activate_repo(repo: Path, state_dir: Path | None = None) -> Repo:
 
 _SYMBOL_COLS = (
     "s.id, s.file, s.name_path, s.kind, s.start_byte, s.end_byte, "
-    "s.body_start, s.body_end, s.sig_hash"
+    "s.body_start, s.body_end, s.sig_hash, s.body_status"
 )
 
 
@@ -95,18 +95,32 @@ def _symbol_dict(row: list) -> dict:
         "body_start": row[6],
         "body_end": row[7],
         "sig_hash": row[8],
+        "body_status": row[9],
     }
 
 
 def status(repo: Repo) -> dict:
-    """{files, symbols, refs, unresolved, stale: [paths]}."""
+    """{files, symbols, refs, unresolved, external, stale: [paths]}.
+
+    bug 5f38e6d: refs with kind ``external_call`` (Elixir stdlib/dependency
+    remote calls) that never resolved are the EXTERNAL bucket, not broken
+    calls, and are excluded from ``unresolved``."""
     g = repo.graph
     return {
         "files": _rows(g, "MATCH (f:File) RETURN count(f)")[0][0],
         "symbols": _rows(g, "MATCH (s:Symbol) RETURN count(s)")[0][0],
         "refs": _rows(g, "MATCH (r:Ref) RETURN count(r)")[0][0],
         "unresolved": _rows(
-            g, "MATCH (r:Ref) WHERE r.resolved = false RETURN count(r)"
+            g,
+            "MATCH (r:Ref) WHERE r.resolved = false AND r.kind <> $ext "
+            "RETURN count(r)",
+            {"ext": EXTERNAL_REF_KIND},
+        )[0][0],
+        "external": _rows(
+            g,
+            "MATCH (r:Ref) WHERE r.resolved = false AND r.kind = $ext "
+            "RETURN count(r)",
+            {"ext": EXTERNAL_REF_KIND},
         )[0][0],
         "stale": stale_files(repo.root, g),
     }
@@ -120,6 +134,19 @@ def outline(repo: Repo, file: str) -> list[dict]:
         {"f": file},
     )
     return [_symbol_dict(r) for r in rows]
+
+
+def indexed_outline(repo: Repo, file: str) -> tuple[str | None, list[dict]]:
+    """Read the revision and its symbol ranges from the same index snapshot."""
+    rows = _rows(
+        repo.graph,
+        f"MATCH (f:File {{path: $f}}) OPTIONAL MATCH (f)-[:DEFINES]->(s:Symbol) "
+        f"RETURN f.sha256, {_SYMBOL_COLS} ORDER BY s.start_byte",
+        {"f": file},
+    )
+    if not rows:
+        return None, []
+    return rows[0][0], [_symbol_dict(r[1:]) for r in rows if r[1] is not None]
 
 
 def inspect_symbol(repo: Repo, name_path: str, file: str | None = None) -> dict | None:
@@ -147,24 +174,65 @@ def inspect_symbol(repo: Repo, name_path: str, file: str | None = None) -> dict 
     return _symbol_dict(rows[0])
 
 
+def _bare_tail(name_path: str, name: str) -> bool:
+    """Does bare ``name`` target ``name_path`` beyond its last ``/``-segment?
+
+    Two shapes (bug 4558b2a): a trailing arity segment — ``Mod/name/arity``,
+    where the identifier is the second-to-last segment and the last one is
+    all digits (the same convention rename uses, src/zhao/rename.py; other
+    packs' identifiers cannot be all digits, so their behavior is unchanged)
+    — and a dotted module tail — ``A.B.FollowThrough`` matches the bare
+    ``FollowThrough``.
+    """
+    if name_path.endswith("/" + name) or name_path.endswith("." + name):
+        return True
+    parts = name_path.split("/")
+    return len(parts) >= 2 and parts[-2] == name and parts[-1].isdigit()
+
+
 def _matching_symbols(repo: Repo, name: str) -> list[list]:
-    """Exact name_path OR last-segment match across files."""
-    return _rows(
+    """Exact name_path OR last-segment match across files.
+
+    A bare function name also matches every ``Mod/name/<arity>`` symbol and a
+    bare module tail matches dotted modules (``_bare_tail``). Exact name_path
+    hits rank first; the rest keep (file, start_byte) order.
+    """
+    rows = _rows(
         repo.graph,
-        f"MATCH (s:Symbol) WHERE s.name_path = $n OR s.name_path ENDS WITH $suffix "
+        f"MATCH (s:Symbol) WHERE s.name_path = $n "
+        f"OR s.name_path ENDS WITH $slash OR s.name_path ENDS WITH $dot "
+        f"OR s.name_path CONTAINS $mid OR s.name_path STARTS WITH $head "
         f"RETURN {_SYMBOL_COLS} ORDER BY s.file, s.start_byte",
-        {"n": name, "suffix": "/" + name},
+        {
+            "n": name,
+            "slash": "/" + name,
+            "dot": "." + name,
+            "mid": "/" + name + "/",
+            "head": name + "/",
+        },
     )
+    exact = [r for r in rows if r[2] == name]
+    loose = [r for r in rows if r[2] != name and _bare_tail(r[2], name)]
+    return exact + loose
 
 
 def where(repo: Repo, name: str) -> list[dict]:
-    """Exact name_path OR last-segment match across files."""
+    """Exact name_path, last-segment, bare name (every arity) or module tail."""
     return [_symbol_dict(r) for r in _matching_symbols(repo, name)]
 
 
-def uses(repo: Repo, name_path: str) -> list[dict]:
-    """Resolved refs targeting the symbol: {file, in_symbol, start_byte, end_byte}."""
-    ids = [r[0] for r in _matching_symbols(repo, name_path)]
+def uses(repo: Repo, name_path: str, *, file: str | None = None) -> list[dict]:
+    """Resolved refs. With a file, require a unique exact name_path in it."""
+    if file is None:
+        ids = [r[0] for r in _matching_symbols(repo, name_path)]
+    else:
+        ids = [r[0] for r in _rows(
+            repo.graph,
+            "MATCH (s:Symbol {file: $f, name_path: $n}) RETURN s.id",
+            {"f": file, "n": name_path},
+        )]
+        if len(ids) != 1:
+            return []
     if not ids:
         return []
     rows = _rows(
@@ -296,7 +364,13 @@ def search(repo: Repo, query: str) -> list[dict]:
 
 
 def diagnostics(repo: Repo, file: str) -> dict:
-    """{parse_errors: [ranges via live reparse], unresolved: [ref records]}."""
+    """{parse_errors: [ranges via live reparse], unresolved: [ref records],
+    external: [ref records]}.
+
+    bug 5f38e6d: unresolved refs of kind ``external_call`` (Elixir stdlib/dep
+    remote calls) are reported in the separate ``external`` list, and the
+    stored dot-free ``target_name`` is printed in name_path format (dots)
+    through the language pack's optional ``display_target_name``."""
     parse_errors: list[dict] = []
     pack = pack_for_path(file)
     p = repo.root / file
@@ -323,15 +397,18 @@ def diagnostics(repo: Repo, file: str) -> dict:
         "RETURN r.target_name, r.kind, r.start_byte, r.end_byte, enc.name_path",
         {"f": file},
     )
-    unresolved = [
-        {
+    display = getattr(pack, "display_target_name", None) if pack is not None else None
+    unresolved: list[dict] = []
+    external: list[dict] = []
+    for tn, kind, sb, eb, enc in rows:
+        rec = {
             "file": file,
-            "target_name": tn,
+            "target_name": display(tn) if display is not None else tn,
             "kind": kind,
             "start_byte": sb,
             "end_byte": eb,
             "in_symbol": enc,
         }
-        for tn, kind, sb, eb, enc in rows
-    ]
-    return {"parse_errors": parse_errors, "unresolved": unresolved}
+        (external if kind == EXTERNAL_REF_KIND else unresolved).append(rec)
+    return {"parse_errors": parse_errors, "unresolved": unresolved,
+            "external": external}

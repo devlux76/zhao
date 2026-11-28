@@ -1,0 +1,16 @@
+{
+  "mcpServers": {
+    "zhao": {
+      "command": "zhao-mcp",
+      "startup_timeout_sec": 30,
+      "tools": {
+        "activate_repo": {
+          "approval_mode": "approve"
+        },
+        "reindex": {
+          "approval_mode": "approve"
+        }
+      }
+    }
+  }
+}

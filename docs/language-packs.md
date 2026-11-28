@@ -12,21 +12,48 @@ class LanguagePack(Protocol):
     def symbol_queries(self) -> str: ...        # tree-sitter query: definitions + body fields
     def ref_queries(self) -> str: ...           # tree-sitter query: references + kinds
     def scope_model(self) -> ScopeModel: ...    # name resolution rules
+    def analyze(self, tree: Tree) -> Analysis: ...  # bindings, imports, exports
+    def definition_name_range(self, tree: Tree, byte: int) -> tuple[int, int] | None: ...
+    def rename_import_sites(self, tree: Tree) -> Iterable[RenameImportSite]: ...
     def resolve_import(self, ref, repo) -> list[SymbolId]: ...
     def indent_unit(self, source: bytes) -> str: ...
-    def default_check(self) -> str | None: ...  # e.g. "pytest -x -q", "tsc --noEmit"
+    def check_spec(self) -> CheckSpec | None: ...
     def rename_rules(self) -> RenameRules: ...  # safe-rename policy, shadowing
 ```
 
 tree-sitter is the source of truth for structure and addressing. The scope
 model resolves references; everything uncertain is reported, never guessed (I2).
+Rename asks the pack's `reference_name_node(node)` hook for the identifier naming the referenced symbol in a USES edge's exact AST node (or None); core checks its text and returns its span.
+Rename asks the pack for the definition identifier span at the stored
+definition start and for editable import source-name sites. It checks
+caller-scope collisions using the module bindings from `analyze(tree).bindings`.
+
+### Container checks
+
+`check_spec()` declares the `:latest` image, the command as an argv tuple,
+and the file extensions the check accepts. A pack without a check returns
+`None`. An optional `build` holds a Dockerfile for an image named
+`zhao-check-<name>:latest`. An optional `parse_diagnostics(output)` adapter
+maps bounded stdout and stderr to repository-relative paths and one-based
+lines and columns.
+
+The runner sets the working directory to the read-only snapshot at `/src`.
+The command receives NUL-separated absolute snapshot paths on stdin and can
+write temporary files under `/tmp`. File checks get only their selected files.
+A spec with `whole_project=True` also gets regular files from the tracked
+working tree, including configuration, with the proposed changes overlaid.
+Checks run without network access and use the locally resolved image digest.
 
 ## 2. v1 packs
 
 - **Python** — LEGB scope; import-graph resolution; decorators outside body
-  range; docstrings inside body are content. Default check `pytest -x -q`.
+  range; docstrings inside body are content. The container check runs
+  `py_compile` with bytecode output under `/tmp`.
 - **TypeScript / JavaScript** — one pack, two grammars; block scope; module
-  resolution; re-exports flagged. Default check `tsc --noEmit`.
+  resolution; re-exports flagged. Bun parses and transpiles selected files
+  individually, without resolving imports.
+- **Go** — container syntax check with `gofmt -l -e`.
+- **Elixir** — container syntax check with `Code.string_to_quoted`.
 
 Scope model v1 is conservative: same-file lexical scope + import-graph
 resolution. Anything uncertain is surfaced (`resolved: false`, or

@@ -13,7 +13,7 @@ is only reindexed once, after the whole batch lands). Single-op previews
 feed the cores the on-disk bytes + the stored outline.
 
 New error codes: collision, has_callers (callers attached), ambiguous_match
-(occurrence offsets attached), batch_conflict. This module is re-exported
+(occurrence offsets attached), batch_conflict, empty_batch. This module is re-exported
 through zhao.write (the public import surface).
 
 m3.md §3.6: every preview binds the source bytes it read (source_revision),
@@ -29,23 +29,26 @@ from __future__ import annotations
 import textwrap
 import uuid
 
+from zhao import container_check
 from zhao.indexer import index_repo
 from zhao.journal import Journal, atomic_write, open_repo_journal, record
 from zhao.packs import pack_for_path, parse_source
-from zhao.read import Repo, outline, uses
+from zhao.read import Repo, indexed_outline, uses
 from zhao.write import (
     ApplyResult,
     SpliceResult,
-    Validation,
     _apply_failure,
+    _body_refusal,
     _bytes_changed,
     _candidates,
     _indexed_file,
     _preview_stale,
+    _read_pre_image,
     _refusal,
     _sha,
     _splice,
     _store_file,
+    _structural_gate,
     _unified_diff,
     file_revision,
     validate,
@@ -76,32 +79,10 @@ def _live_symbols(path: str, source: bytes) -> list[dict]:
             "end_byte": s.end_byte,
             "body_start": s.body_start,
             "body_end": s.body_end,
+            "body_status": s.body_status,
         }
         for s in syms
     ]
-
-
-def _structural_gate(
-    path: str,
-    source: bytes,
-    symbols: list[dict],
-    name_path: str,
-    revision: str | None,
-) -> tuple[dict | None, SpliceResult | None]:
-    """Shared resolve + revision gate (replace_body's frozen gate order).
-
-    Returns (symbol, None) on success or (None, refusal). Structural tools
-    attach re-resolved candidates to ambiguous_target / stale_revision (I3).
-    """
-    matches = [s for s in symbols if s["name_path"] == name_path]
-    if not matches:
-        return None, _refusal(source, "unknown_target")
-    candidates = _candidates(path, matches)
-    if len(matches) > 1:
-        return None, _refusal(source, "ambiguous_target", candidates=candidates)
-    if revision is not None and revision != _sha(source):
-        return None, _refusal(source, "stale_revision", candidates=candidates)
-    return matches[0], None
 
 
 def _finish(path: str, source: bytes, new_source: bytes) -> SpliceResult:
@@ -119,21 +100,24 @@ def _finish(path: str, source: bytes, new_source: bytes) -> SpliceResult:
     )
 
 
-def _commit(repo: Repo, path: str, preview: SpliceResult) -> ApplyResult:
-    """Journal-first apply: ONE entry, ONE atomic write, ONE reindex.
-
-    Re-verifies disk against the preview's exact source immediately before
-    journaling (m3.md §3.6): a race refusal mutates neither file nor journal
-    and carries the preview's attachments unchanged.
-    """
+def _commit(repo: Repo, path: str, preview: SpliceResult, check: bool) -> ApplyResult:
+    """Check the proposal, re-verify disk, then journal, write, and reindex."""
+    contents = {path: preview.new_source}
+    checked = container_check.check_repo(repo.root, contents, contents) if check else None
+    if checked is not None and not checked.ok:
+        return _apply_failure(preview, "check_failed", checked)
     target = repo.root / path
-    pre_image = target.read_bytes()
-    if _preview_stale(preview, pre_image):
-        return _apply_failure(preview, "stale_revision")
+    pre_image = _read_pre_image(target)
+    if pre_image is None or _preview_stale(preview, pre_image):
+        return _apply_failure(preview, "stale_revision", checked)
+    if preview.new_source == pre_image:  # byte-identical: nothing to journal
+        return ApplyResult(applied=True, new_revision=_sha(pre_image),
+                           validation=preview.validation, check=checked)
     batch_id = uuid.uuid4().hex
     j: Journal = open_repo_journal(_store_file(repo))
     try:
-        record(j, batch_id, path, pre_image, _sha(pre_image), _sha(preview.new_source))
+        record(j, batch_id, path, pre_image, _sha(pre_image), _sha(preview.new_source),
+               check_digests=checked.digests if checked else None)
         atomic_write(target, preview.new_source)
         index_repo(repo.root, repo.graph)
     finally:
@@ -145,6 +129,7 @@ def _commit(repo: Repo, path: str, preview: SpliceResult) -> ApplyResult:
         validation=preview.validation,
         diff=preview.diff,
         bytes_changed=preview.bytes_changed,
+        check=checked,
     )
 
 
@@ -164,18 +149,22 @@ def _replace_body_on(
     sym, refusal = _structural_gate(path, source, symbols, name_path, revision)
     if refusal is not None:
         return refusal
+    refusal = _body_refusal(path, source, sym)
+    if refusal is not None:
+        return refusal
     new_source = _splice(source, sym["body_start"], sym["body_end"], code, indent)
     return _finish(path, source, new_source)
 
 
 def _insert_adjacent_on(
     path: str,
-    source: bytes,
+    source: bytes | None,
     symbols: list[dict],
     name_path: str,
     position: str,
     code: str,
     revision: str | None,
+    indexed_revision: str | None = None,
 ) -> SpliceResult:
     """Insert a FULL definition before/after the target at the same scope.
 
@@ -184,7 +173,7 @@ def _insert_adjacent_on(
     `double` does not collide with `Calc/double`. Neighbors are never
     rewritten; the insertion only adds bytes (spacing polish is M3.5).
     """
-    sym, refusal = _structural_gate(path, source, symbols, name_path, revision)
+    sym, refusal = _structural_gate(path, source, symbols, name_path, revision, indexed_revision)
     if refusal is not None:
         return refusal
     if position not in ("before", "after"):
@@ -195,7 +184,15 @@ def _insert_adjacent_on(
     new_syms, _refs, _imports = pack.extract(parse_source(pack, path, code_bytes), code_bytes)
     if not new_syms:
         return _refusal(source, "unknown_target")  # no definition found in code
-    scope = name_path.rsplit("/", 1)[0] if "/" in name_path else ""
+    # Target scope for the collision gate. Generic name_paths nest one
+    # ``/``-segment deep (Calc/double); Elixir appends the ARITY, so its
+    # pack answers the scope directly (bug 0386dbb): a sibling of
+    # Mod/fun/arity shares the MODULE scope, not ``Mod/fun``.
+    scope_of = getattr(pack, "sibling_scope", None)
+    if scope_of is not None:
+        scope = scope_of(name_path)
+    else:
+        scope = name_path.rsplit("/", 1)[0] if "/" in name_path else ""
     existing = {s["name_path"] for s in symbols}
     for ns in new_syms:
         full = f"{scope}/{ns.name_path}" if scope else ns.name_path
@@ -212,7 +209,13 @@ def _insert_adjacent_on(
         indent_ws = b""
     prefix = indent_ws.decode("utf-8")
     lines = normalized.split("\n")[:-1]
-    body = ("\n".join(prefix + ln for ln in lines) + "\n").encode("utf-8")
+    # Continuation lines take the target's own-line indentation — EXCEPT
+    # empty lines, which keep ZERO trailing whitespace (bug 2b74ace, same
+    # rule as _splice's bug 0104751 fix; eval/dogfood/oracle.py
+    # insert_adjacent is synced to this exact rule).
+    body = (
+        "\n".join(prefix + ln if ln else "" for ln in lines) + "\n"
+    ).encode("utf-8")
     if eol == b"\r\n":
         body = body.replace(b"\n", b"\r\n")
 
@@ -229,16 +232,17 @@ def _insert_adjacent_on(
 def _delete_on(
     repo: Repo,
     path: str,
-    source: bytes,
+    source: bytes | None,
     symbols: list[dict],
     name_path: str,
     revision: str | None,
+    indexed_revision: str | None = None,
 ) -> SpliceResult:
     """Remove a whole definition; resolved callers ⇒ has_callers + list."""
-    sym, refusal = _structural_gate(path, source, symbols, name_path, revision)
+    sym, refusal = _structural_gate(path, source, symbols, name_path, revision, indexed_revision)
     if refusal is not None:
         return refusal
-    callers = uses(repo, name_path)
+    callers = uses(repo, name_path, file=path)
     if callers:
         return _refusal(source, "has_callers", callers=callers)
 
@@ -248,13 +252,18 @@ def _delete_on(
     stop = nl + 1 if nl != -1 else len(source)  # consume the def's own newline
     line_start = source.rfind(b"\n", 0, start) + 1
     n = len(eol)
+    # Whole lines only (bug c61c8fc): splice from the def's LINE start, never
+    # from the token column — an indented def otherwise leaves its first
+    # indent characters behind (a space-only line mid-file, or a leading
+    # space glued onto whatever follows the def's last line).
+    start = line_start
     # Consume one preceding blank line so the neighbor gap stays verbatim.
     if (
         line_start >= 2 * n
         and source[line_start - n : line_start] == eol
         and source[line_start - 2 * n : line_start - n] == eol
     ):
-        start -= n
+        start = line_start - n
     return _finish(path, source, source[:start] + source[stop:])
 
 
@@ -299,11 +308,12 @@ def preview_insert_adjacent(
     revision: str | None = None,
 ) -> SpliceResult:
     """Preview an adjacent full-definition insert; never mutates anything."""
-    if not _indexed_file(repo, path):
+    indexed_revision, symbols = indexed_outline(repo, path)
+    if indexed_revision is None:
         return _refusal(b"", "unindexed_file")
-    source = (repo.root / path).read_bytes()
+    source = _read_pre_image(repo.root / path)
     return _insert_adjacent_on(
-        path, source, outline(repo, path), name_path, position, code, revision
+        path, source, symbols, name_path, position, code, revision, indexed_revision
     )
 
 
@@ -313,33 +323,32 @@ def apply_insert_adjacent(
     name_path: str,
     position: str,
     code: str,
-    revision: str | None = None,
+    revision: str | None = None, *, check: bool = False,
 ) -> ApplyResult:
-    """Preview first; on success journal, atomic write, reindex."""
     preview = preview_insert_adjacent(repo, path, name_path, position, code, revision)
     if not preview.ok:
         return _apply_failure(preview)
-    return _commit(repo, path, preview)
+    return _commit(repo, path, preview, check)
 
 
 def preview_delete(
     repo: Repo, path: str, name_path: str, revision: str | None = None
 ) -> SpliceResult:
     """Preview removing a definition; never mutates anything."""
-    if not _indexed_file(repo, path):
+    indexed_revision, symbols = indexed_outline(repo, path)
+    if indexed_revision is None:
         return _refusal(b"", "unindexed_file")
-    source = (repo.root / path).read_bytes()
-    return _delete_on(repo, path, source, outline(repo, path), name_path, revision)
+    source = _read_pre_image(repo.root / path)
+    return _delete_on(repo, path, source, symbols, name_path, revision, indexed_revision)
 
 
 def apply_delete(
-    repo: Repo, path: str, name_path: str, revision: str | None = None
+    repo: Repo, path: str, name_path: str, revision: str | None = None, *, check: bool = False
 ) -> ApplyResult:
-    """Preview first; on success journal, atomic write, reindex."""
     preview = preview_delete(repo, path, name_path, revision)
     if not preview.ok:
         return _apply_failure(preview)
-    return _commit(repo, path, preview)
+    return _commit(repo, path, preview, check)
 
 
 def preview_text_edit(
@@ -353,13 +362,12 @@ def preview_text_edit(
 
 
 def apply_text_edit(
-    repo: Repo, path: str, find: str, replace: str, revision: str | None = None
+    repo: Repo, path: str, find: str, replace: str, revision: str | None = None, *, check: bool = False
 ) -> ApplyResult:
-    """Preview first; on success journal, atomic write, reindex."""
     preview = preview_text_edit(repo, path, find, replace, revision)
     if not preview.ok:
         return _apply_failure(preview)
-    return _commit(repo, path, preview)
+    return _commit(repo, path, preview, check)
 
 
 # --- batch transaction (m3.md §3.2: all-or-nothing, ONE journal entry) -------
@@ -427,11 +435,14 @@ def preview_batch(
     the pre-batch bytes (zero mutation). Success carries the cumulative
     diff/byte count from the ORIGINAL bytes to the final intermediate.
     """
-    if not _indexed_file(repo, path):
+    if not ops:
+        return _refusal(b"", "empty_batch")
+    indexed_revision, symbols = indexed_outline(repo, path)
+    if indexed_revision is None:
         return _refusal(b"", "unindexed_file")
-    original = (repo.root / path).read_bytes()
-    symbols = outline(repo, path)
-    if revision is not None and revision != _sha(original):
+    original = _read_pre_image(repo.root / path)
+    source_revision = _sha(original) if original is not None else None
+    if indexed_revision != source_revision or revision not in (None, source_revision):
         targets: list[dict] = []
         seen: set[tuple] = set()
         for op in ops:
@@ -442,13 +453,12 @@ def preview_batch(
                 if s["name_path"] == op.get("name_path") and key not in seen:
                     seen.add(key)
                     targets.append(s)
-        return _refusal(original, "stale_revision", candidates=_candidates(path, targets))
+        return _refusal(original or b"", "stale_revision", candidates=_candidates(path, targets))
     conflict = _batch_conflict(path, original, symbols, ops)
     if conflict is not None:
         return conflict
 
     source = original
-    last: SpliceResult | None = None
     for op in ops:
         result = _run_op(repo, path, source, symbols, op)
         if not result.ok:
@@ -465,30 +475,24 @@ def preview_batch(
             )
         source = result.new_source
         symbols = _live_symbols(path, source)  # re-resolve at shifted ranges
-        last = result
-    if last is None:  # empty batch: identity, nothing to validate
-        return SpliceResult(
-            True, original, Validation(True, []), None, [], "", 0,
-            source_revision=_sha(original),
-        )
     return SpliceResult(
         ok=True,
         new_source=source,
-        validation=last.validation,
+        validation=result.validation,
         error_code=None,
         candidates=[],
         diff=_unified_diff(path, original, source),
         bytes_changed=_bytes_changed(original, source),
-        source_revision=_sha(original),  # disk bytes the preview actually used
+        source_revision=source_revision,  # disk bytes the preview actually used
     )
 
 
 def apply_batch(
-    repo: Repo, path: str, ops: list[dict], revision: str | None = None
+    repo: Repo, path: str, ops: list[dict], revision: str | None = None, *, check: bool = False
 ) -> ApplyResult:
     """All-or-nothing: ONE journal entry (pre-batch image), ONE atomic write,
     ONE reindex. Existing per-file undo_last restores the whole pre-batch."""
     preview = preview_batch(repo, path, ops, revision)
     if not preview.ok:
         return _apply_failure(preview)
-    return _commit(repo, path, preview)
+    return _commit(repo, path, preview, check)

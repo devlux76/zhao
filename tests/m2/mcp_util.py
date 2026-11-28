@@ -22,11 +22,11 @@ EXPECTED_TOOLS = {
     # M3.4 additive surface extension (m3.md §3.4; surface:1 unchanged —
     # additive tools are non-breaking). Expectation updated by orchestrator
     # decision when M3.4 landed; the exact-set assertion rigor is unchanged.
-    "insert_adjacent", "delete", "text_edit", "apply_batch", "rename",
+    "insert_adjacent", "delete", "text_edit", "apply_batch", "rename", "check",
 }
 SYMBOL_KEYS = {
     "id", "file", "name_path", "kind", "start_byte", "end_byte",
-    "body_start", "body_end", "sig_hash",
+    "body_start", "body_end", "sig_hash", "body_status",
 }
 
 

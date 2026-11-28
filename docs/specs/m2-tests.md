@@ -67,7 +67,7 @@ Drive the real server over stdio with the mcp SDK client (subprocess
 
 | Case | Then |
 |---|---|
-| snippet valid | opencode.json.snippet parses as JSON; has mcp local command entry for zhao-mcp |
+| config valid | opencode.json parses as JSON; has mcp local command entry for zhao-mcp |
 | guidance present | guidance.md covers loop, refusals, preview-first, undo |
 
 ## 6. Dogfooding (M2.3, eval/dogfood/) — run after M2.1/M2.2 green

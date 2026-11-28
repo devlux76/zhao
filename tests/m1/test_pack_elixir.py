@@ -50,11 +50,10 @@ def test_symbols_multiclause_merges_to_one_symbol():
         b"defp normalize(v) when is_integer(v), do: {:ok, v}\n"
         b"  defp normalize(_), do: {:error, :bad}"
     )
-    # body: first clause body start to last clause body end (the intermediate
-    # clause head is inside the span — replace_body rewrites the implementation)
-    assert HELPER_EX[norm.body_start : norm.body_end] == (
-        b"{:ok, v}\n  defp normalize(_), do: {:error, :bad}"
-    )
+    # body offsets stay real bytes (the first clause's body); the merged symbol
+    # has no single splice-able body, so its status is ambiguous (bug 914582b)
+    assert HELPER_EX[norm.body_start : norm.body_end] == b"{:ok, v}"
+    assert norm.body_status == "ambiguous"
 
 
 def test_symbols_body_ranges():
@@ -172,8 +171,9 @@ def test_refs_qualified_encoding():
     assert "Helper__double/1" in by_target  # alias-qualified
     assert "Helper__apply_twice/1" in by_target
     assert "App__run/1" in by_target  # fully-qualified (dots encoded away)
-    assert ":gen_statem__call/1" in by_target  # erlang atom module (arity 1)
-    assert "GenServer__start_link/1" in by_target  # unbound top-level module
+    # bug 5f38e6d: stdlib/dep/Erlang remote calls are marked external
+    external = {r.target_name for r in refs if r.kind == "external_call"}
+    assert {":gen_statem__call/1", "GenServer__start_link/1"} <= external
 
     qualified = by_target["Helper__double/1"]
     assert APP_EX[qualified.start_byte : qualified.end_byte] == b"Helper.double(x)"
@@ -198,8 +198,9 @@ def test_refs_captures():
     )
     _, refs, _ = _extract(source)
     targets = {r.target_name for r in refs if r.kind == "call"}
-    # variable captures are not refs; the def head is (clause-head ref)
-    assert targets == {"M/f/0", "Mod__fun/2", "M/other/1"}
+    # variable captures are not refs; the def head is (clause-head ref);
+    # the capture qualifier is a module ref (bug 2504510)
+    assert targets == {"M/f/0", "Mod__fun/2", "M/other/1", "mod:Mod"}
 
 
 def test_refs_attribute_reads():
@@ -234,10 +235,18 @@ def test_refs_module_atoms_as_values_are_not_calls():
         b"end\n"
     )
     _, refs, _ = _extract(source)
-    # alias VALUES (list elements, Map.get's 3rd argument) are not refs; the
-    # Map.get call itself and the clause head are
-    assert {r.target_name for r in refs} == {"M/g/1", "Map__get/3"}
-    assert all("MiraiRedux" not in r.target_name for r in refs)
+    # alias VALUES (list elements, Map.get's 3rd argument) are MODULE refs,
+    # never call/arity refs (bug 2504510); the Map.get call and clause head
+    # are the only function-level refs
+    assert {r.target_name for r in refs} == {
+        "M/g/1", "Map__get/3",
+        "mod:MiraiRedux__HotLoad", "mod:MiraiRedux__Tools",
+        "mod:MiraiRedux__Store", "mod:Map",
+    }
+    assert not [
+        r for r in refs
+        if "MiraiRedux" in r.target_name and not r.target_name.startswith("mod:")
+    ]
 
 
 def test_refs_dynamic_dispatch_is_attribute_call():
@@ -257,6 +266,36 @@ def test_refs_dynamic_dispatch_is_attribute_call():
     assert [r.target_name for r in refs] == ["M/h/1"]
 
 
+def test_refs_remote_call_followed_by_field_access():
+    # bug 557e08d: Mod.f(x).field — the field access is parsed as a call whose
+    # dot-target has a CALL on the left. The inner remote call must still be
+    # extracted; the trailing .field is map access, not an unresolved ref.
+    source = (
+        b"defmodule M do\n"
+        b"  alias MiraiRedux.Immune\n"
+        b"  def gate(message) do\n"
+        b"    MiraiRedux.Immune.taste(message).whisper\n"
+        b"    Immune.taste(message).whisper\n"
+        b"    Mod.f(x).g.h\n"
+        b"  end\n"
+        b"end\n"
+    )
+    _, refs, _ = _extract(source)
+    calls = {r.target_name for r in refs if r.kind == "call"}
+    assert "MiraiRedux__Immune__taste/1" in calls
+    assert "Immune__taste/1" in calls
+    assert "Mod__f/1" in calls
+    # no attribute_call refs: .whisper / .g / .h are field accesses
+    assert [r for r in refs if r.kind == "attribute_call"] == []
+    # the inner call keeps its OWN span (uses sites must not cover the field)
+    hit = [r for r in refs if r.target_name == "MiraiRedux__Immune__taste/1"][0]
+    assert source[hit.start_byte : hit.end_byte] == (
+        b"MiraiRedux.Immune.taste(message)"
+    )
+    hit = [r for r in refs if r.target_name == "Mod__f/1"][0]
+    assert source[hit.start_byte : hit.end_byte] == b"Mod.f(x)"
+
+
 def test_refs_pipes_and_do_blocks_count_arity():
     source = (
         b"defmodule M do\n"
@@ -269,8 +308,13 @@ def test_refs_pipes_and_do_blocks_count_arity():
     _, refs, _ = _extract(source)
     targets = {r.target_name for r in refs if r.kind == "call"}
     # pipe injects the piped value: map/1 explicit -> map/2; ++/1 -> ++/2;
-    # f/1 is the clause head
-    assert targets == {"M/f/1", "Enum__map/2", "Kernel__++/2", "String__upcase/1"}
+    # f/1 is the clause head; qualifiers are module refs (bug 2504510).
+    # bug 5f38e6d: the stdlib remote calls, the remote capture AND their
+    # qualifier module refs are marked external_call (never broken-call noise).
+    assert targets == {"M/f/1"}
+    external = {r.target_name for r in refs if r.kind == "external_call"}
+    assert external == {"Enum__map/2", "Kernel__++/2", "String__upcase/1",
+                        "mod:Enum", "mod:String", "mod:Kernel"}
 
     source = (
         b'defmodule M do\n'
@@ -367,20 +411,27 @@ def test_analyze_import_sites_include_virtual_hops():
 
 
 def test_module_candidates_generation():
+    # bug 9fae8d0: convention candidates carry BOTH extensions (.ex/.exs per
+    # tail, ext innermost) — still fallback-only; the index wins when it has
+    # the defmodule (see tests/m3/test_elixir_resolution.py).
     pack = get_pack("elixir")
     assert pack.module_candidates("app.ex", "Helper") == [
-        "helper.ex", "lib/helper.ex", "test/support/helper.ex",
+        "helper.ex", "helper.exs", "lib/helper.ex", "lib/helper.exs",
+        "test/support/helper.ex", "test/support/helper.exs",
     ]
-    assert pack.module_candidates("lib/exec.ex", "MiraiRedux.Executive.Context") == [
-        "lib/mirai_redux/executive/context.ex",
+    stems = [
+        "lib/demo/executive/context.ex",
         "lib/executive/context.ex",
         "lib/context.ex",
-        "mirai_redux/executive/context.ex",
+        "demo/executive/context.ex",
         "executive/context.ex",
         "context.ex",
-        "test/support/mirai_redux/executive/context.ex",
+        "test/support/demo/executive/context.ex",
         "test/support/executive/context.ex",
         "test/support/context.ex",
+    ]
+    assert pack.module_candidates("lib/exec.ex", "Demo.Executive.Context") == [
+        candidate for path in stems for candidate in (path, path + "s")
     ]
     assert pack.module_candidates("app.ex", ":gen_statem") == []
 
@@ -390,6 +441,7 @@ def test_map_module_exactly_one_selection():
     assert (
         pack.map_module("app.ex", "Helper", lambda c: c == "helper.ex") == "helper.ex"
     )
+    assert pack.map_module("app.exs", "Helper", lambda c: c == "helper.exs") == "helper.exs"
     # two present candidates => exactly-one refuses (zero-FP)
     assert (
         pack.map_module("app.ex", "Helper", lambda c: c in ("helper.ex", "lib/helper.ex"))

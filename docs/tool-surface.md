@@ -33,7 +33,7 @@ over MCP stdio and streamable-HTTP. Mechanics: [edit-engine.md](edit-engine.md).
 | `overlap_conflict` | batch splices overlap | split/re-plan |
 | `syntax_rejected` | result fails parse; ERROR nodes located | fix snippet |
 | `scope_uncertain` | rename resolution incomplete | review sites |
-| `check_failed` | applied, check gate failed | read output; undo/fix |
+| `check_failed` | container check refused the proposed edit | inspect the `check` result and retry |
 | `unindexed_file` | parser failed on file | fall back to text_edit |
 | `embedding_contract` | endpoint wrong model/version | fix endpoint ([embeddings.md](embeddings.md)) |
 | `budget_exceeded` | response capped | continue with cursor |
@@ -54,6 +54,12 @@ over MCP stdio and streamable-HTTP. Mechanics: [edit-engine.md](edit-engine.md).
 - **`trail`** *(M4)* `{task, budget}` → ranked reading list (definitions + design
   sections), graph proximity + identifier overlap; optional embedding rerank.
 - **`diagnostics`** `{path}` → parse status, error nodes, last check.
+- **`check`** `{repo_path, files?}` → `{ok, checks, error}`. Each check reports
+  `image`, `digest`, `exit_code`, bounded `stdout` and `stderr`, and
+  `diagnostics` with repository-relative paths and one-based lines. Omit
+  `files` to check tracked files in the working tree. Explicit file paths are
+  relative to `repo_path`. The tool is read-only and can run before activation.
+  If an image is missing, run `zhao images refresh` on the Docker host.
 
 ## 3. Write tools
 
@@ -64,7 +70,12 @@ All return a batch preview by default:
   "diff": "…", "affected": [ {"path":"…","splices":1,"bytes_changed":214} ],
   "warnings": [] }
 ```
-With `apply: true`: same shape + `"applied": true` + `check` block if configured.
+With `apply: true`, edit tools accept `check: true` to run the same container
+checks on the proposed bytes before writing. A failed check returns
+`check_failed` with a top-level `check` result and leaves the worktree and
+journal untouched. A successful checked apply includes the `check` result and
+records its image digests in the undo journal. Preview runs the usual
+in-process validation.
 
 - **`replace_body`** `{target, code, include_signature=false, apply}` → replace
   body (or whole definition); re-indented to context; decorators/signature

@@ -2,8 +2,7 @@
 
 Covers: bulk cold path (COPY) on an EMPTY graph with shape identity vs the
 per-file transactional path; per-file path kept for non-empty graphs;
-mtime/size skip (content hash stays the correctness anchor, stale_files stays
-hash-based); File.size storage + old-store migration; impact name_path map
+content hash skip; File.size storage + old-store migration; impact name_path map
 invalidation on writes.
 
 Hermetic: tmp_path repos/stores only; no network. Existing frozen tests are
@@ -13,7 +12,6 @@ untouched; this file only ADDS cases.
 import hashlib
 import os
 import subprocess
-from pathlib import Path
 
 import pytest
 
@@ -253,7 +251,7 @@ def test_mixed_state_keeps_per_file(proj, store_path, monkeypatch):
     ) == [["pkg/core.py", "helper"]]
 
 
-# --- File.size + mtime/size skip --------------------------------------------
+# --- File.size + content hash skip -----------------------------------------
 
 
 def test_file_size_stored_bulk_and_perfile(proj, tmp_path):
@@ -267,20 +265,16 @@ def test_file_size_stored_bulk_and_perfile(proj, tmp_path):
             assert stored[rel] == (proj / rel).stat().st_size
 
 
-def test_skip_does_not_reread_unchanged_files(proj, store_path, monkeypatch):
+def test_skip_does_not_reparse_unchanged_files(proj, store_path, monkeypatch):
     g = _open(store_path)
     index_repo(proj, g)
-    reads = []
-    orig_read = Path.read_bytes
 
-    def counting_read(self):
-        reads.append(str(self))
-        return orig_read(self)
+    def unexpected_parse(*args):
+        pytest.fail("unchanged source was reparsed")
 
-    monkeypatch.setattr(Path, "read_bytes", counting_read)
+    monkeypatch.setattr("zhao.indexer.parse_source", unexpected_parse)
     report = index_repo(proj, g)
     assert report.indexed == 0 and report.skipped == 4
-    assert reads == []  # mtime AND size match ⇒ no content read, no hash
 
 
 def test_mtime_change_same_content_still_skips(proj, store_path):
@@ -293,10 +287,7 @@ def test_mtime_change_same_content_still_skips(proj, store_path):
     assert report.skipped == 4
 
 
-def test_same_mtime_size_content_change_is_stale(proj, store_path, fixture_sources):
-    """Sanctioned mtime/size-skip tradeoff (m1.4 §2.3): a same-size edit with
-    restored mtime is skipped by index_repo, but stale_files (hash-based, I6)
-    still detects it — the content hash remains the correctness anchor."""
+def test_same_mtime_size_content_change_is_reindexed(proj, store_path, fixture_sources):
     g = _open(store_path)
     index_repo(proj, g)
     p = proj / "app.py"
@@ -306,9 +297,10 @@ def test_same_mtime_size_content_change_is_stale(proj, store_path, fixture_sourc
     assert len(forged) == len(data)
     p.write_bytes(forged)
     os.utime(p, ns=(st.st_atime_ns, st.st_mtime_ns))  # restore mtime_ns
+    assert stale_files(proj, g) == ["app.py"]
     report = index_repo(proj, g)
-    assert report.indexed == 0  # mtime+size match ⇒ skip without hashing
-    assert stale_files(proj, g) == ["app.py"]  # I6 signal stays hash-based
+    assert report.indexed == 1 and report.skipped == 3
+    assert stale_files(proj, g) == []
 
 
 def test_content_change_reindexes_and_updates_size(proj, store_path, fixture_sources):
@@ -397,3 +389,96 @@ def test_impact_map_invalidated_on_writes(proj, store_path):
         syms, refs, imports, lambda f, r: resolve_ref(g, f, r),
     )
     assert where(ro, "helper") != []
+
+
+# --- bulk MapResolver module->file memoization (issue #31) --------------------
+
+
+class _CountingPack:
+    """Fake pack whose map_module is pure over (file, module, the fixed File
+    set) — the exact property the memo relies on — and counts its evaluations
+    so the tests can assert memo behavior, not timing."""
+
+    language_id = "counting"
+
+    def __init__(self):
+        self.calls: list[tuple[str, str]] = []
+
+    def map_module(self, file, module, exists):
+        self.calls.append((file, module))
+        return f"{module}.ex" if exists(f"{module}.ex") else None
+
+
+def test_bulk_map_module_memoized_per_run(monkeypatch):
+    """A cold run probes the same (file, module) pairs ~10x per ref (rule-2
+    mapper + IMPORTS staging + the verify re-resolve); file_paths is frozen for
+    the MapResolver's lifetime, so every pair must be computed ONCE — negative
+    and refuse-to-guess results included (bug 35322e8)."""
+    from zhao import resolve as resolve_mod
+    from zhao.packs import _REGISTRY
+
+    pack = _CountingPack()
+    monkeypatch.setitem(_REGISTRY, "counting", pack)
+    r = resolve_mod.MapResolver(
+        {"a.ex": ("counting", "d1"), "b.ex": ("counting", "d2"),
+         "Mod.ex": ("counting", "d3")},
+        {},
+        {},
+    )
+    assert r.map_module("a.ex", "Mod") == "Mod.ex"
+    assert r.map_module("a.ex", "Mod") == "Mod.ex"
+    assert pack.calls == [("a.ex", "Mod")]
+    assert r.map_module("a.ex", "Gone") is None  # misses memoize too
+    assert r.map_module("a.ex", "Gone") is None
+    assert r.map_module("b.ex", "Mod") == "Mod.ex"  # a new key computes fresh
+    assert pack.calls == [("a.ex", "Mod"), ("a.ex", "Gone"), ("b.ex", "Mod")]
+    assert r.map_module("nope.ex", "Mod") is None  # unknown file: no probe
+    assert len(pack.calls) == 3
+
+
+def test_bulk_map_module_memo_is_per_instance(monkeypatch):
+    """The memo lives on the resolver, never in module-global state: a new bulk
+    run (a new MapResolver over a different File set) must answer from the
+    CURRENT files, not a previous run's cached None (bug 35322e8)."""
+    from zhao import resolve as resolve_mod
+    from zhao.packs import _REGISTRY
+
+    pack = _CountingPack()
+    monkeypatch.setitem(_REGISTRY, "counting", pack)
+    r1 = resolve_mod.MapResolver({"a.ex": ("counting", "d1")}, {}, {})
+    assert r1.map_module("a.ex", "Ghost") is None
+    r2 = resolve_mod.MapResolver(
+        {"a.ex": ("counting", "d1"), "Ghost.ex": ("counting", "d2")}, {}, {}
+    )
+    assert r2.map_module("a.ex", "Ghost") == "Ghost.ex"
+
+
+def test_bulk_map_module_memo_identical_to_uncached():
+    """Behavioral equivalence on the REAL Elixir pack: the memoized bulk mapper
+    returns exactly what the uncached pack probe returns for every candidate
+    class — single hit, exactly-one refusal (two present), no hit, and an
+    Erlang atom module that never maps (bug 35322e8)."""
+    from zhao.resolve import MapResolver
+    from zhao.packs import get_pack
+
+    meta = {
+        f: ("elixir", "d")
+        for f in (
+            "app.ex", "lib/app.ex", "lib/mirai_redux/app.ex",
+            "helper.ex", "lib/helper.ex",
+            "lib/mirai_redux/executive/context.ex",
+        )
+    }
+    r = MapResolver(meta, {}, {})
+    pack = get_pack("elixir")
+    exists = lambda c: c in meta  # noqa: E731  mirrors MapResolver.file_paths
+    for f in ("app.ex", "lib/app.ex", "lib/mirai_redux/app.ex"):
+        for m in (
+            "Helper",  # helper.ex AND lib/helper.ex present -> exactly-one None
+            "MiraiRedux.Executive.Context",  # single present candidate
+            "Nope.Missing",  # present nowhere
+            ":gen_statem",  # erlang atom module never maps
+        ):
+            want = pack.map_module(f, m, exists)
+            assert r.map_module(f, m) == want, (f, m)
+            assert r.map_module(f, m) == want  # memo serves the same answer

@@ -85,10 +85,6 @@ Repo-local `zhao.toml` (committed by the user):
 [languages]
 include = ["python", "typescript"]
 
-[check]
-command = "pytest -x -q"        # check gate; empty = syntax-only
-timeout_s = 300
-
 [index]
 respect_gitignore = true
 extra_ignore = ["vendor/**"]
@@ -115,8 +111,8 @@ are experimental upstream; we do not rely on them ([storage.md](storage.md)).
 
 - Parser crash on a file ⇒ file marked `unindexed`, reported explicitly; rest
   of repo usable; `text_edit` escape hatch available.
-- Check gate failure ⇒ edits stay applied (syntax passed), report `check_failed`
-  with output; `undo` reverts.
+- An explicitly requested container check gates a proposed edit before it is
+  written. Failure reports `check_failed` with the check result.
 - Stale revision ⇒ reject with current revision + re-resolved candidates (I3).
 - Ambiguous address ⇒ reject with candidate list (I2).
 - Embedding endpoint wrong model/version ⇒ refuse with clear error, never

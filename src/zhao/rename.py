@@ -5,6 +5,9 @@ graph — never text search. Import sites are the SOURCE name of a resolving
 binding (aliases untouched). Scope uncertainties (dynamic dispatch, getattr,
 re-exports, shadowing) are collected over AFFECTED files only: strict (default)
 refuses with the list, non-strict applies provable sites and carries warnings.
+Elixir MODULE renames widen the scan to every indexed .ex/.exs file
+(zhao.elixir_modrename, bug 2504510): an unresolvable module reference must
+refuse, never report a silent partial rename.
 
 The multi-file commit journals one pre-image per file under ONE batch_id,
 writes each file atomically, re-verifies disk immediately before each write,
@@ -19,24 +22,27 @@ import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from zhao import container_check
+from zhao.elixir_modrename import is_elixir_module, module_uncertainty
 from zhao.graph import _rows
 from zhao.indexer import index_repo  # top-level binding (spy convention, pinned)
 from zhao.journal import Journal, atomic_write, open_repo_journal, record
-from zhao.packs import ExtractedRef
-from zhao.read import Repo, outline
+from zhao.packs import CALL_REF_KIND, ExtractedRef, pack_for_path, parse_source
+from zhao.read import Repo, indexed_outline, outline
 from zhao.rename_sites import (
     ImportBinding,
     definition_range,
     enclosing_symbol,
     import_bindings,
     module_bound_names,
+    reference_name_range,
     whole_word_ranges,
 )
 from zhao.resolve import resolve_ref
 from zhao.write import (
     _bytes_changed,
     _candidates,
-    _indexed_file,
+    _read_pre_image,
     _sha,
     validate,
 )
@@ -60,6 +66,7 @@ class RenamePreview:
     diff: str = ""
     bytes_changed: int = 0
     candidates: list[dict] = field(default_factory=list)
+    source_revisions: dict[str, str] = field(default_factory=dict, repr=False)
 
 
 @dataclass(frozen=True)
@@ -76,6 +83,7 @@ class RenameApply:
     diff: str = ""
     bytes_changed: int = 0
     candidates: list[dict] = field(default_factory=list)
+    check: container_check.CheckResult | None = None
 
 
 def _preview_refusal(
@@ -91,23 +99,14 @@ def _preview_refusal(
     )
 
 
-def _apply_refusal(p: RenamePreview, code: str | None = None) -> RenameApply:
+def _apply_refusal(
+    p: RenamePreview, code: str | None = None, check: container_check.CheckResult | None = None
+) -> RenameApply:
     return RenameApply(
         applied=False, error_code=code or p.error_code, sites=p.sites,
         uncertainty=p.uncertainty, warnings=p.uncertainty, diff=p.diff,
-        bytes_changed=p.bytes_changed, candidates=p.candidates,
+        bytes_changed=p.bytes_changed, candidates=p.candidates, check=check,
     )
-
-
-def _file_source(repo: Repo, file: str, cache: dict[str, bytes]) -> bytes:
-    if file not in cache:
-        cache[file] = (repo.root / file).read_bytes()
-    return cache[file]
-
-
-def _stored_sha(g, file: str) -> str | None:
-    rows = _rows(g, "MATCH (f:File {path: $p}) RETURN f.sha256", {"p": file})
-    return rows[0][0] if rows else None
 
 
 def _reverse_importers(g, start: str) -> set[str]:
@@ -131,22 +130,6 @@ def _reverse_importers(g, start: str) -> set[str]:
     return seen
 
 
-def _ref_identifier_range(
-    source: bytes, start: int, end: int, old: bytes
-) -> tuple[int, int] | None:
-    """Identifier bytes of a resolved call ref inside the call expression.
-
-    For a plain identifier call tree-sitter starts the call node at the
-    function identifier, so ``[start, start + len(old)]`` is the site. The
-    bounded search within the ref range handles wrapped/dotted call shapes
-    without ever escaping the ref's own span.
-    """
-    if source[start : start + len(old)] == old:
-        return start, start + len(old)
-    idx = source.find(old, start, end)
-    return (idx, idx + len(old)) if idx != -1 else None
-
-
 def _binding_resolves(repo: Repo, b: ImportBinding, target_id: int) -> bool:
     """True iff a call to this binding's bound name resolves to the target.
 
@@ -156,10 +139,31 @@ def _binding_resolves(repo: Repo, b: ImportBinding, target_id: int) -> bool:
     exactly when the stored graph resolves it.
     """
     ref = ExtractedRef(
-        b.bound_name, "call", b.start_byte,
+        b.bound_name, CALL_REF_KIND, b.start_byte,
         b.start_byte + len(b.bound_name.encode("utf-8")), None,
     )
     return resolve_ref(repo.graph, b.file, ref) == target_id
+
+
+def _multi_target_token(g, file: str, sb: int, eb: int) -> bool:
+    """True when refs over ONE exact span resolve to 2+ distinct symbols.
+
+    Elixir ``defdelegate foo(x), to: Target`` (no ``as:``) names the delegate
+    AND calls ``Target.foo`` with the same token: the clause-head ref resolves
+    to ``Mod/foo/arity``, the delegate edge to ``Target/foo/arity`` (bug
+    6de908c). Rewriting that token for either rename silently breaks the other
+    side (renaming the target renames the facade function; renaming the
+    delegate retargets the call), so such a token is never a provable site.
+    Ordinary call refs span the whole call node and share it with nothing, so
+    the check cannot fire elsewhere.
+    """
+    rows = _rows(
+        g,
+        "MATCH (r:Ref)-[:USES]->(s:Symbol) WHERE r.file = $f "
+        "AND r.start_byte = $sb AND r.end_byte = $eb RETURN DISTINCT s.id",
+        {"f": file, "sb": sb, "eb": eb},
+    )
+    return len({r[0] for r in rows}) > 1
 
 
 def _splice_sites(source: bytes, sites: list[dict], new_name: str) -> bytes:
@@ -245,9 +249,9 @@ def _uncertainty(
     is NOT a provable site is uncertainty; re-export bindings are flagged too
     even though they are renamed under non-strict (m3.md §3.3 P2).
     """
-    by_file: dict[str, set[tuple[int, int]]] = {}
+    by_file: dict[str, list[tuple[int, int]]] = {}
     for s in sites:
-        by_file.setdefault(s["file"], set()).add((s["start_byte"], s["end_byte"]))
+        by_file.setdefault(s["file"], []).append((s["start_byte"], s["end_byte"]))
     reexports = {
         (b.file, b.start_byte, b.end_byte)
         for b in imports
@@ -257,7 +261,10 @@ def _uncertainty(
     for f in sorted(affected):
         syms = outlines.get(f, [])
         for sb, eb in whole_word_ranges(sources[f], old):
-            if (sb, eb) in by_file.get(f, set()):
+            # overlap counts: an Elixir segment site (``Inner`` of
+            # ``Outer.Inner``) covers the dotted occurrence it rewrites;
+            # sites elsewhere hold old's exact bytes, so equality is implied
+            if any(a < eb and sb < b for a, b in by_file.get(f, ())):
                 continue
             out.append({
                 "file": f, "in_symbol": enclosing_symbol(sb, syms),
@@ -281,21 +288,24 @@ def preview_rename(
     strict: bool = True,
 ) -> RenamePreview:
     """Resolve target + all affected sites, validate, gate; never mutates."""
-    if not _indexed_file(repo, path):
+    indexed_revision, syms = indexed_outline(repo, path)
+    if indexed_revision is None:
         return _preview_refusal("unindexed_file")
 
-    sources: dict[str, bytes] = {}
-    src = _file_source(repo, path, sources)
-    syms = outline(repo, path)
     matches = [s for s in syms if s["name_path"] == name_path]
+    candidates = _candidates(path, matches)
+    src = _read_pre_image(repo.root / path)
+    if src is None or _sha(src) != indexed_revision:
+        return _preview_refusal("stale_revision", candidates=candidates)
     if not matches:
         return _preview_refusal("unknown_target")
-    candidates = _candidates(path, matches)
     if len(matches) > 1:
         return _preview_refusal("ambiguous_target", candidates=candidates)
-    if revision is not None and revision != _sha(src):
+    if revision not in (None, indexed_revision):
         return _preview_refusal("stale_revision", candidates=candidates)
 
+    sources = {path: src}
+    source_revisions = {path: indexed_revision}
     sym = matches[0]
     old = _rename_identifier(name_path)
     old_b = old.encode("utf-8")
@@ -305,31 +315,38 @@ def preview_rename(
     # text search; never the broader last-segment match of read.uses).
     use_rows = _rows(repo.graph, _USES_QUERY, {"id": target_id})
     use_files = {r[0] for r in use_rows}
-    use_sites: list[dict] = []
-    for f, sb, eb, _tn, _enc in use_rows:
-        rng = _ref_identifier_range(_file_source(repo, f, sources), sb, eb, old_b)
-        if rng is not None:
-            use_sites.append({"file": f, "start_byte": rng[0], "end_byte": rng[1], "kind": "use"})
-
     # Resolving import bindings, including one-hop __init__ re-exporters.
     outlines: dict[str, list[dict]] = {path: syms}
     candidate_files = {path} | use_files | _reverse_importers(repo.graph, path)
     imports: list[ImportBinding] = []
     for f in sorted(candidate_files):
-        fsyms = syms if f == path else outline(repo, f)
-        outlines[f] = fsyms
-        for b in import_bindings(f, _file_source(repo, f, sources), fsyms):
+        if f != path:
+            stored, fsyms = indexed_outline(repo, f)
+            disk = _read_pre_image(repo.root / f)
+            if disk is None or stored != _sha(disk):
+                return _preview_refusal("stale_revision", candidates=candidates)
+            sources[f], outlines[f] = disk, fsyms
+            source_revisions[f] = stored
+        for b in import_bindings(f, sources[f], outlines[f]):
             if b.source_name == old and _binding_resolves(repo, b, target_id):
                 imports.append(b)
 
     affected = {path} | use_files | {b.file for b in imports}
-    # Stale gate: EVERY affected file must still match its stored sha256.
-    for f in sorted(affected):
-        stored = _stored_sha(repo.graph, f)
-        if stored is None or stored != _sha(sources[f]):
-            return _preview_refusal("stale_revision", candidates=candidates)
-
+    trees = {f: parse_source(pack_for_path(f), f, sources[f]) for f in use_files}
     ds, de = definition_range(src, path, sym, old)
+    own = src[ds:de]  # what the definition itself writes: segment choice, #2504510
+    use_sites: list[dict] = []
+    for f, sb, eb, _tn, _enc in use_rows:
+        rng = reference_name_range(pack_for_path(f), trees[f], sb, eb, old_b, own)
+        if rng is None:
+            continue
+        if _multi_target_token(repo.graph, f, sb, eb):
+            # defdelegate name token: rewriting it renames the facade
+            # function as well. Drop the site; _uncertainty's word scan
+            # flags the uncovered occurrence.
+            continue
+        use_sites.append({"file": f, "start_byte": rng[0], "end_byte": rng[1], "kind": "use"})
+
     site_map: dict[tuple[str, int, int], str] = {}
     for s in use_sites:
         site_map[(s["file"], s["start_byte"], s["end_byte"])] = "use"
@@ -357,6 +374,28 @@ def preview_rename(
         return _preview_refusal("collision", sites=sites, candidates=candidates)
 
     uncertainty = _uncertainty(sources, affected, sites, imports, outlines, old)
+    if _multi_target_token(repo.graph, path, ds, de):
+        # The definition token doubles as a resolved call to another symbol
+        # (``defdelegate foo(x), to: Target`` -> Target/foo/1, bug 6de908c):
+        # renaming the definition rewrites that call too and silently
+        # retargets the delegation — uncertainty, never a silent write.
+        uncertainty = sorted(
+            uncertainty + [{
+                "file": path, "in_symbol": enclosing_symbol(ds, syms),
+                "reason": "delegate_definition_token", "start_byte": ds, "end_byte": de,
+            }],
+            key=lambda u: (u["file"], u["start_byte"]),
+        )
+    if is_elixir_module(path, sym):
+        # bug 2504510: module references can exist in files resolution never
+        # reached — scan the whole Elixir corpus, never report a silent
+        # partial rename.
+        seen = {(u["file"], u["start_byte"]) for u in uncertainty}
+        uncertainty = sorted(
+            uncertainty + [u for u in module_uncertainty(repo, name_path, sites)
+                           if (u["file"], u["start_byte"]) not in seen],
+            key=lambda u: (u["file"], u["start_byte"]),
+        )
     if uncertainty and strict:
         return _preview_refusal(
             "scope_uncertain", sites=sites, uncertainty=uncertainty, candidates=candidates
@@ -367,6 +406,7 @@ def preview_rename(
         new_sources=new_sources, diff=_diff_all(sources, new_sources),
         bytes_changed=sum(_bytes_changed(sources[f], b) for f, b in new_sources.items()),
         candidates=[],
+        source_revisions={f: source_revisions[f] for f in new_sources},
     )
 
 
@@ -377,22 +417,28 @@ def apply_rename(
     new_name: str,
     revision: str | None = None,
     strict: bool = True,
+    *,
+    check: bool = False,
 ) -> RenameApply:
     """Preview, re-verify every file, then the all-or-nothing batch commit."""
     p = preview_rename(repo, path, name_path, new_name, revision, strict)
     if not p.ok:
         return _apply_refusal(p)
 
-    # Hardened re-check (m3.md §3.6): recompute the promisED new bytes from
-    # the CURRENT disk. Any change in the preview→commit window (including an
-    # affected file edited by someone else) refuses with ZERO mutation.
-    original = {f: (repo.root / f).read_bytes() for f in p.new_sources}
-    recomputed = {
-        f: _splice_sites(original[f], [s for s in p.sites if s["file"] == f], new_name)
-        for f in original
-    }
-    if recomputed != p.new_sources:
-        return _apply_refusal(p, "stale_revision")
+    original: dict[str, bytes] = {}
+    for f, digest in p.source_revisions.items():
+        disk = _read_pre_image(repo.root / f)
+        if disk is None or _sha(disk) != digest:
+            return _apply_refusal(p, "stale_revision")
+        original[f] = disk
+
+    checked = None
+    if check:
+        checked = container_check.check_repo(repo.root, p.new_sources, p.new_sources)
+        if not checked.ok:
+            return _apply_refusal(p, "check_failed", checked)
+        if any(_read_pre_image(repo.root / f) != pre for f, pre in original.items()):
+            return _apply_refusal(p, "stale_revision", checked)
 
     batch_id = uuid.uuid4().hex
     j: Journal = open_repo_journal(Path(repo.graph.db.database_path))
@@ -402,7 +448,8 @@ def apply_rename(
         for f in sorted(original):
             pre = original[f]
             pre_images[f] = pre
-            record(j, batch_id, f, pre, _sha(pre), _sha(p.new_sources[f]))
+            record(j, batch_id, f, pre, _sha(pre), _sha(p.new_sources[f]),
+                   check_digests=checked.digests if checked else None)
             atomic_write(repo.root / f, p.new_sources[f])
             written.append(f)
     except OSError:
@@ -416,7 +463,7 @@ def apply_rename(
         index_repo(repo.root, repo.graph)
         return RenameApply(applied=False, error_code="write_failed", sites=p.sites,
                            uncertainty=p.uncertainty, diff=p.diff,
-                           bytes_changed=p.bytes_changed, candidates=p.candidates)
+                           bytes_changed=p.bytes_changed, candidates=p.candidates, check=checked)
 
     index_repo(repo.root, repo.graph)  # ONE reindex for the whole batch
     j.conn.close()
@@ -425,5 +472,5 @@ def apply_rename(
         new_revisions={f: _sha(b) for f, b in p.new_sources.items()},
         error_code=None, sites=p.sites, warnings=p.uncertainty,
         uncertainty=p.uncertainty, diff=p.diff, bytes_changed=p.bytes_changed,
-        candidates=p.candidates,
+        candidates=p.candidates, check=checked,
     )

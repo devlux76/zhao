@@ -29,16 +29,18 @@ from __future__ import annotations
 
 import difflib
 import hashlib
-import textwrap
+import os
 import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from zhao import container_check
 from zhao.graph import _rows
 from zhao.indexer import index_repo
 from zhao.journal import Journal, atomic_write, open_repo_journal, record
-from zhao.packs import pack_for_path, parse_source
-from zhao.read import Repo, outline
+from zhao.journal import _read_image as _read_pre_image
+from zhao.packs import BODY_AMBIGUOUS, BODY_EMPTY, BODY_OK, pack_for_path, parse_source
+from zhao.read import Repo, indexed_outline
 
 
 @dataclass(frozen=True)
@@ -87,6 +89,7 @@ class ApplyResult:
     candidates: list[dict] = field(default_factory=list)
     callers: list[dict] = field(default_factory=list)
     occurrences: list[int] = field(default_factory=list)
+    check: container_check.CheckResult | None = None
 
 
 def _sha(data: bytes) -> str:
@@ -119,6 +122,33 @@ def _candidates(path: str, symbols: list[dict]) -> list[dict]:
     ]
 
 
+_BODY_REFUSALS = {BODY_EMPTY: "empty_body", BODY_AMBIGUOUS: "ambiguous_target"}
+
+
+def _body_refusal(path: str, source: bytes, sym: dict) -> SpliceResult | None:
+    """replace_body's body gate, on ``body_status`` only (bug 914582b review).
+    An empty do-block has nothing to splice into and a multi-clause function
+    has no single body; both refuse rather than splice over the def or a
+    sibling. A NULL status (Elixir row from before the column) is unknown and
+    refuses as stale until the file is re-extracted."""
+    status = sym.get("body_status")
+    if status == BODY_OK:
+        return None
+    code = _BODY_REFUSALS.get(status, "stale_revision")
+    return _refusal(source, code, candidates=_candidates(path, [sym]))
+
+
+def _dedent_keeping_blank(normalized: str) -> list[str]:
+    """``textwrap.dedent`` over the non-blank lines. A whitespace-only line
+    keeps its characters past the common margin (dedent blanked it, so an
+    unchanged body lost bytes); a truly empty line stays empty."""
+    lines = normalized.split("\n")
+    margin = os.path.commonprefix(
+        [line[: len(line) - len(line.lstrip(" \t"))] for line in lines if line.strip()]
+    )
+    return [line[len(margin):] if line.startswith(margin) else "" for line in lines]
+
+
 def _splice(source: bytes, start: int, end: int, new_body: str, indent: str) -> bytes:
     """Port of spike.edit.replace_body over a body byte range (I1 exact)."""
     crlf = source.count(b"\r\n")
@@ -126,7 +156,16 @@ def _splice(source: bytes, start: int, end: int, new_body: str, indent: str) -> 
     ending = "\r\n" if crlf > lf_only else "\n"
 
     normalized = new_body.replace("\r\n", "\n").replace("\r", "\n")
-    lines = textwrap.dedent(normalized).split("\n")
+    # Exact round trip: the body text as inspect returns it (the indexed slice,
+    # continuation lines already carry their absolute indentation) is the
+    # identity. Any other text is bare dedented code, spliced relative to the
+    # body column below. Checked before the relative rule so the two never mix.
+    # Raw bytes, NOT normalized: a CR->LF edit inside a string literal is a
+    # real change (Codex r3). Byte-identical text is the identity even where
+    # the relative rule would have re-indented a multi-line string literal.
+    if new_body.encode("utf-8") == source[start:end]:
+        return source
+    lines = _dedent_keeping_blank(normalized)
 
     # The body starts after its line's indentation; that indentation is
     # outside the splice and preserved by I1, so the first line inherits the
@@ -176,13 +215,44 @@ def _unified_diff(path: str, old: bytes, new: bytes) -> str:
 
 
 def _bytes_changed(old: bytes, new: bytes) -> int:
-    """Bytes rewritten/differing (not a length delta)."""
-    matcher = difflib.SequenceMatcher(a=old, b=new, autojunk=False)
-    return sum(
-        max(i2 - i1, j2 - j1)
-        for tag, i1, i2, j1, j2 in matcher.get_opcodes()
-        if tag != "equal"
-    )
+    """Bytes rewritten/differing (not a length delta).
+
+    Same value as a whole-file byte SequenceMatcher (sum over non-equal
+    opcodes of max(i2-i1, j2-j1)), but without its quadratic cost: strip the
+    common prefix and suffix, diff the middle by line, and run the byte-level
+    matcher only inside each replaced line block. Pure insert/delete blocks
+    count their byte length directly.
+    """
+    if old == new:
+        return 0
+    limit = min(len(old), len(new))
+    head = 0
+    while head < limit and old[head] == new[head]:
+        head += 1
+    tail = 0
+    while tail < limit - head and old[-1 - tail] == new[-1 - tail]:
+        tail += 1
+    old_mid = old[head : len(old) - tail]
+    new_mid = new[head : len(new) - tail]
+    old_lines = old_mid.splitlines(keepends=True)
+    new_lines = new_mid.splitlines(keepends=True)
+    line_matcher = difflib.SequenceMatcher(a=old_lines, b=new_lines, autojunk=False)
+    total = 0
+    for tag, i1, i2, j1, j2 in line_matcher.get_opcodes():
+        if tag == "equal":
+            continue
+        block_old = b"".join(old_lines[i1:i2])
+        block_new = b"".join(new_lines[j1:j2])
+        if not block_old or not block_new:
+            total += max(len(block_old), len(block_new))
+            continue
+        matcher = difflib.SequenceMatcher(a=block_old, b=block_new, autojunk=False)
+        total += sum(
+            max(bi2 - bi1, bj2 - bj1)
+            for btag, bi1, bi2, bj1, bj2 in matcher.get_opcodes()
+            if btag != "equal"
+        )
+    return total
 
 
 def _refusal(
@@ -207,6 +277,29 @@ def _refusal(
     )
 
 
+def _structural_gate(
+    path: str,
+    source: bytes | None,
+    symbols: list[dict],
+    name_path: str,
+    revision: str | None,
+    indexed_revision: str | None = None,
+) -> tuple[dict | None, SpliceResult | None]:
+    """Resolve and verify both the user's pin and the index's source hash."""
+    matches = [s for s in symbols if s["name_path"] == name_path]
+    source_revision = _sha(source) if source is not None else None
+    candidates = _candidates(path, matches)
+    if source_revision is None or indexed_revision not in (None, source_revision):
+        return None, _refusal(source or b"", "stale_revision", candidates=candidates)
+    if not matches:
+        return None, _refusal(source, "unknown_target")
+    if len(matches) > 1:
+        return None, _refusal(source, "ambiguous_target", candidates=candidates)
+    if revision not in (None, source_revision):
+        return None, _refusal(source, "stale_revision", candidates=candidates)
+    return matches[0], None
+
+
 def preview_replace_body(
     repo: Repo,
     path: str,
@@ -216,22 +309,17 @@ def preview_replace_body(
     indent: str = "    ",
 ) -> SpliceResult:
     """Resolve the target, splice ``code``, validate; never mutate anything."""
-    if not _indexed_file(repo, path):
+    indexed_revision, symbols = indexed_outline(repo, path)
+    if indexed_revision is None:
         return _refusal(b"", "unindexed_file")
+    source = _read_pre_image(repo.root / path)
+    sym, refusal = _structural_gate(path, source, symbols, name_path, revision, indexed_revision)
+    if refusal is not None:
+        return refusal
+    refusal = _body_refusal(path, source, sym)
+    if refusal is not None:
+        return refusal
 
-    target = repo.root / path
-    source = target.read_bytes()
-    source_revision = _sha(source)
-    matches = [s for s in outline(repo, path) if s["name_path"] == name_path]
-    if not matches:
-        return _refusal(source, "unknown_target")
-    candidates = _candidates(path, matches)
-    if len(matches) > 1:
-        return _refusal(source, "ambiguous_target", candidates=candidates)
-    if revision is not None and revision != source_revision:
-        return _refusal(source, "stale_revision", candidates=candidates)
-
-    sym = matches[0]
     new_source = _splice(source, sym["body_start"], sym["body_end"], code, indent)
     validation = validate(new_source, path)
     diff = _unified_diff(path, source, new_source)
@@ -245,7 +333,7 @@ def preview_replace_body(
             candidates=[],
             diff=diff,
             bytes_changed=changed,
-            source_revision=source_revision,
+            source_revision=indexed_revision,
         )
     return SpliceResult(
         ok=True,
@@ -255,7 +343,7 @@ def preview_replace_body(
         candidates=[],
         diff=diff,
         bytes_changed=changed,
-        source_revision=source_revision,
+        source_revision=indexed_revision,
     )
 
 
@@ -270,12 +358,13 @@ def _store_file(repo: Repo) -> Path:
 
 
 def _apply_failure(
-    result: SpliceResult, error_code: str | None = None
+    result: SpliceResult, error_code: str | None = None,
+    check: container_check.CheckResult | None = None,
 ) -> ApplyResult:
     """Structured refusal carrying the preview's attachments unchanged.
 
     ``error_code`` overrides the preview's own code for a gate that fails at
-    apply time (currently only the m3.md §3.6 stale-revision re-check).
+    apply time.
     """
     return ApplyResult(
         applied=False,
@@ -286,6 +375,7 @@ def _apply_failure(
         candidates=result.candidates,
         callers=result.callers,
         occurrences=result.occurrences,
+        check=check,
     )
 
 
@@ -306,6 +396,8 @@ def apply_replace_body(
     code: str,
     revision: str | None = None,
     indent: str = "    ",
+    *,
+    check: bool = False,
 ) -> ApplyResult:
     """Preview first; on success: journal, atomic write, reindex.
 
@@ -319,16 +411,31 @@ def apply_replace_body(
     if not preview.ok:
         return _apply_failure(preview)
 
+    contents = {path: preview.new_source}
+    checked = container_check.check_repo(repo.root, contents, contents) if check else None
+    if checked is not None and not checked.ok:
+        return _apply_failure(preview, "check_failed", checked)
+
     target = repo.root / path
-    pre_image = target.read_bytes()
-    if _preview_stale(preview, pre_image):
-        return _apply_failure(preview, "stale_revision")
+    pre_image = _read_pre_image(target)
+    if pre_image is None or _preview_stale(preview, pre_image):
+        return _apply_failure(preview, "stale_revision", checked)
     pre_revision = _sha(pre_image)
+    if preview.new_source == pre_image:  # byte-identical: nothing to journal
+        return ApplyResult(
+            applied=True,
+            new_revision=pre_revision,
+            validation=preview.validation,
+            diff="",
+            bytes_changed=0,
+            check=checked,
+        )
     post_revision = _sha(preview.new_source)
     batch_id = uuid.uuid4().hex
     j: Journal = open_repo_journal(_store_file(repo))
     try:
-        record(j, batch_id, path, pre_image, pre_revision, post_revision)
+        record(j, batch_id, path, pre_image, pre_revision, post_revision,
+               check_digests=checked.digests if checked else None)
         atomic_write(target, preview.new_source)
         # Incremental indexer: the graph is non-empty, so it takes its per-file
         # transactional path (only the written file + affected importers change).
@@ -343,6 +450,7 @@ def apply_replace_body(
         validation=preview.validation,
         diff=preview.diff,
         bytes_changed=preview.bytes_changed,
+        check=checked,
     )
 
 

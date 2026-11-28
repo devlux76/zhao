@@ -29,7 +29,10 @@ def test_glyphon_package_not_shadowing() -> None:
 def test_project_metadata_uses_zhao() -> None:
     meta = tomllib.loads((ROOT / "pyproject.toml").read_text())
     assert meta["project"]["name"] == "zhao"
-    assert meta["project"]["scripts"] == {"zhao-mcp": "zhao.mcp_server:main"}
+    assert meta["project"]["scripts"] == {
+        "zhao": "zhao.cli:main",
+        "zhao-mcp": "zhao.mcp_server:main",
+    }
     assert meta["tool"]["hatch"]["build"]["targets"]["wheel"]["packages"] == [
         "src/zhao"
     ]
@@ -72,10 +75,10 @@ def test_mcp_server_identity() -> None:
 
 
 def test_opencode_adapter_registers_zhao() -> None:
-    snippet = json.loads(
-        (ROOT / "adapters" / "opencode" / "opencode.json.snippet").read_text()
+    config = json.loads(
+        (ROOT / "adapters" / "opencode" / "opencode.json").read_text()
     )
-    servers = snippet["mcp"]["servers"]
+    servers = config["mcp"]["servers"]
     assert list(servers) == ["zhao"]
     assert servers["zhao"]["command"] == ["zhao-mcp"]
 

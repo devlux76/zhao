@@ -28,11 +28,14 @@ from dataclasses import dataclass
 
 from tree_sitter import Node
 
-from zhao.packs import ExtractedSymbol
+from zhao.packs import BODY_EMPTY, BODY_OK, ExtractedSymbol
 
-_DEF_KEYWORDS = ("def", "defp", "defmacro", "defmacrop")
+# do-block children that are not statements: keywords, comments and ``;``.
+_NON_STATEMENT = ("do", "end", "comment", ";")
+_DEF_KEYWORDS = ("def", "defp", "defmacro", "defmacrop", "defdelegate")
 _KINDS = {
     "def": "function",
+    "defdelegate": "function",
     "defp": "functionp",
     "defmacro": "macro",
     "defmacrop": "macrop",
@@ -87,6 +90,19 @@ def call_arity(call: Node) -> int:
     return n
 
 
+def is_field_read(dot_call: Node) -> bool:
+    """A dot-target call with NO argument list and no do block on a receiver
+    that is not an alias/atom is a map/struct READ, not dispatch: `var.field`,
+    `&N.field`, `@attr.field`, `f(x).field` (bugs 557e08d, 6b773e7). A bare
+    `Mod.fun` / `:mod.fun` on the left stays a zero-arity remote call.
+    """
+    if arguments(dot_call) is not None or do_block(dot_call) is not None:
+        return False
+    tgt = dot_call.child_by_field_name("target")
+    left = tgt.child_by_field_name("left") if tgt is not None else None
+    return left is not None and left.type not in ("alias", "atom")
+
+
 def head_of(def_call: Node):
     """(name node, head call | None, arity) of a def-family call.
 
@@ -111,20 +127,29 @@ def head_of(def_call: Node):
     return None, None, 0
 
 
-def clause_body_range(def_call: Node) -> tuple[int, int]:
-    """One clause's body: do-block contents between ``do``/``end``, or the
-    ``do:`` pair VALUE expression of a one-liner clause."""
+def clause_body_range(def_call: Node) -> tuple[int, int, str]:
+    """One clause's body as (start, end, body_status). Offsets are always real:
+    the first..last statement of a do-block, or the ``do:`` pair VALUE of a
+    one-liner clause. Comments and ``;`` separators outside the statements stay
+    outside the range. An empty do-block gets a zero-width range right after
+    its ``do`` keyword, status BODY_EMPTY; so does a clause with no body."""
     db = do_block(def_call)
-    if db is not None and len(db.children) >= 2:
-        return db.children[0].end_byte, db.children[-1].start_byte
+    if db is not None:
+        stmts = [c for c in db.children if c.type not in _NON_STATEMENT]
+        if stmts:
+            return stmts[0].start_byte, stmts[-1].end_byte, BODY_OK
+        do_kw = next((c for c in db.children if c.type == "do"), None)
+        at = do_kw.end_byte if do_kw is not None else db.start_byte
+        return at, at, BODY_EMPTY
     args = arguments(def_call)
     if args is not None:
         for ch in args.children:
             if ch.type == "keywords":
                 for pair in ch.children:
                     if pair.type == "pair" and pair.children:
-                        return pair.children[-1].start_byte, pair.children[-1].end_byte
-    return def_call.start_byte, def_call.end_byte
+                        return (pair.children[-1].start_byte,
+                                pair.children[-1].end_byte, BODY_OK)
+    return def_call.end_byte, def_call.end_byte, BODY_EMPTY
 
 
 def module_body_range(defmodule_call: Node) -> tuple[int, int]:
@@ -239,14 +264,42 @@ def qualified_target(qualifier: str, fname: str, arity: int) -> str:
     return qualifier.replace(".", "__") + "__" + f"{fname}/{arity}"
 
 
+def _dotfree(np: str) -> str:
+    """Dot-free form of a module-qualified name_path (identity for
+    single-segment modules). The frozen core refuses any ref target
+    containing ``.``; the local-hop site carries the REAL np in
+    source_names so target_ids' plain_ids lookup stays exact."""
+    return np.replace(".", "__")
+
+
+def resolve_qualifier(qual: str, aliases: dict[str, str],
+                      ambiguous: set[str]) -> str | None:
+    """The module a written alias qualifier stands for, or None to refuse:
+    a dotted qualifier is absolute; an ambiguous binding (two modules in
+    this module) refuses; an unbound single segment is a top-level module."""
+    if "." in qual:
+        return qual
+    if qual in ambiguous:
+        return None
+    return aliases.get(qual, qual)
+
+
 def find_at(root: Node, start_byte: int) -> Node | None:
-    """Outermost node starting exactly at ``start_byte`` (pre-order)."""
-    if root.start_byte == start_byte:
-        return root
+    """Outermost NON-ROOT node starting exactly at ``start_byte`` (pre-order).
+
+    The ``source`` root starts at byte 0, so self-matching returned the file
+    itself for the first top-level declaration — a defmodule at offset 0 was
+    shadowed, definition_name_range came back None, and the rename-site
+    fallback spliced over the ``def`` keyword (bug 0032af8). The walk starts
+    at the root's children; a child starting past the target cannot contain
+    it, so it and the rest are skipped."""
     for ch in root.children:
-        got = find_at(ch, start_byte)
-        if got is not None:
-            return got
+        if ch.start_byte == start_byte:
+            return ch
+        if ch.start_byte < start_byte:
+            got = find_at(ch, start_byte)
+            if got is not None:
+                return got
     return None
 
 
@@ -303,34 +356,30 @@ def snake(segment: str) -> str:
 def module_candidates(file: str, module: str) -> list[str]:
     """Conservative dotted-module -> repo-file candidates (spec §5).
 
-    No mix project knowledge: for ``A.B.C`` the snake_case tails
-    ``a/b/c.ex``, ``b/c.ex``, ``c.ex`` (leading-drop suffixes) under every
-    ancestor directory of the importing file plus the ``lib/`` and
-    ``test/support/`` bases. Erlang atom modules (``:m``) never map; the
-    core's exactly-one-present selection refuses ambiguity (I2) and the
-    name_path match in target_ids keeps single-segment probing FP-free."""
+    No mix project knowledge: for ``A.B.C`` the snake_case tails ``a/b/c``,
+    ``b/c``, ``c`` (leading-drop suffixes) with BOTH ``.ex`` and ``.exs``
+    (bug 9fae8d0: tests live in .exs) under every ancestor directory of
+    the importing file plus the ``lib/`` and ``test/support/`` bases.
+    Erlang atom modules (``:m``) never map; this list is only the FALLBACK
+    (bug 9fae8d0: the core consults the indexed defmodules first) and its
+    exactly-one-present selection refuses ambiguity (I2); the name_path
+    match in target_ids keeps single-segment probing FP-free."""
     if not module or module.startswith(":"):
         return []
     segs = module.split(".")
     if not all(segs):
         return []
-    tails = ["/".join(snake(s) for s in segs[k:]) + ".ex" for k in range(len(segs))]
+    parts = [snake(s) for s in segs]
+    tails = ["/".join(parts[k:]) for k in range(len(parts))]
     bases: list[str] = []
     d = posixpath.dirname(file)
     while d:
         bases.append(d)
         d = posixpath.dirname(d)
-    bases.append("")
-    bases += ["lib", "test/support"]
-    out: list[str] = []
-    seen: set[str] = set()
-    for base in bases:
-        for tail in tails:
-            cand = f"{base}/{tail}" if base else tail
-            if cand not in seen:
-                seen.add(cand)
-                out.append(cand)
-    return out
+    bases += ["", "lib", "test/support"]
+    cands = [f"{b}/{t}{ext}" if b else f"{t}{ext}"
+             for b in bases for t in tails for ext in (".ex", ".exs")]
+    return list(dict.fromkeys(cands))
 
 
 def target_ids(f: str, n: str, plain_ids, analysis_for, hop_mapper) -> list[int]:
@@ -417,15 +466,18 @@ def empty_counters() -> tuple[Counter, Counter]:
 
 
 class _Sym:
-    __slots__ = ("name_path", "kind", "start", "end", "body_start", "body_end")
+    __slots__ = ("name_path", "kind", "start", "end", "body_start", "body_end",
+                 "body_status")
 
-    def __init__(self, name_path, kind, start, end, body_start, body_end):
+    def __init__(self, name_path, kind, start, end, body_start, body_end,
+                 body_status=BODY_OK):
         self.name_path = name_path
         self.kind = kind
         self.start = start
         self.end = end
         self.body_start = body_start
         self.body_end = body_end
+        self.body_status = body_status
 
     def frozen(self) -> ExtractedSymbol:
         return ExtractedSymbol(
@@ -435,6 +487,7 @@ class _Sym:
             end_byte=self.end,
             body_start=self.body_start,
             body_end=self.body_end,
+            body_status=self.body_status,
         )
 
 

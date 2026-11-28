@@ -1,0 +1,66 @@
+"""MCP wire helpers: success payloads and structured refusals (moved from mcp_server)."""
+
+from __future__ import annotations
+
+import json
+
+from mcp_types import CallToolResult, TextContent
+
+from zhao import write
+from zhao.mcp_surface import check_block
+
+
+def _ok(payload) -> CallToolResult:
+    return CallToolResult(content=[TextContent(type="text", text=json.dumps(payload))])
+
+
+_MESSAGES = {
+    "no_active_repo": "No repo is active. Call activate_repo first.",
+    "unknown_target": "name_path was not found. Re-read outline/where/inspect and retry with an exact target.",
+    "ambiguous_target": "name_path matches more than one symbol. Disambiguate using the attached candidates.",
+    "stale_revision": "The disk, index, or pinned revision differs. Check status, reindex if stale, and re-read before retrying an edit.",
+    "syntax_rejected": "The replacement body does not parse. Fix the code (see validation.errors) and retry.",
+    "check_failed": "The container check blocked the write. See check for diagnostics.",
+    "unindexed_file": "The path is not in the index. Run activate_repo or reindex, then retry.",
+    "store_locked": "Another process holds this repo's store lock. Wait for it to finish (serialize calls), then retry activate_repo.",
+}
+
+
+def _val(v: write.Validation) -> dict:
+    return {
+        "ok": v.ok,
+        "errors": [{"start_byte": r.start_byte, "end_byte": r.end_byte} for r in v.errors],
+    }
+
+
+def _err(
+    code: str,
+    candidates=None,
+    validation=None,
+    *,
+    callers=None,
+    occurrences=None,
+    uncertainty=None,
+    check=None,
+) -> CallToolResult:
+    """Structured refusal; actionable attachments live INSIDE ``error``.
+
+    ``candidates`` (frozen M2 shape), plus the M3.2/M3.3 attachments callers,
+    occurrences and uncertainty, are siblings of code/message. syntax_rejected
+    keeps its top-level ``validation`` sibling (frozen M2 envelope).
+    """
+    envelope: dict = {"error": {"code": code, "message": _MESSAGES.get(code, code)}}
+    if candidates:
+        envelope["error"]["candidates"] = candidates
+    if callers:
+        envelope["error"]["callers"] = callers
+    if occurrences:
+        envelope["error"]["occurrences"] = occurrences
+    if uncertainty:
+        envelope["error"]["uncertainty"] = uncertainty
+    if validation is not None:  # syntax_rejected: top-level sibling of error
+        envelope["validation"] = _val(validation)
+    envelope.update(check_block(check))
+    return CallToolResult(
+        content=[TextContent(type="text", text=json.dumps(envelope))], is_error=True
+    )

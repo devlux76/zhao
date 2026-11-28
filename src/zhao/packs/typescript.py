@@ -31,6 +31,13 @@ from zhao.packs import (
     canonical_target,
     remember_source,
 )
+from zhao.packs.checks import TYPESCRIPT_CHECK, CheckSpec
+from zhao.packs.rename import (
+    reference_name,
+    typescript_definition_name_range,
+    typescript_module_string as _module_string,
+    typescript_rename_import_sites,
+)
 
 _TS_PARSER = Parser(Language(tree_sitter_typescript.language_typescript()))
 _TSX_PARSER = Parser(Language(tree_sitter_typescript.language_tsx()))
@@ -63,6 +70,21 @@ def _text(node: Node) -> str:
 class TypeScriptPack:
     language_id = "typescript"
     extensions = (".ts", ".tsx")
+    rename_import_sites = staticmethod(typescript_rename_import_sites)
+
+    def check_spec(self) -> CheckSpec:
+        return TYPESCRIPT_CHECK
+
+    def definition_name_range(self, tree: Tree, byte: int) -> tuple[int, int] | None:
+        return typescript_definition_name_range(tree, byte, _LEX_DECLS)
+
+    def reference_name_node(self, node: Node) -> Node | None:
+        return reference_name(
+            node,
+            {"call_expression": ("function",), "new_expression": ("constructor",)},
+            {"member_expression": "property"},
+            ("identifier", "property_identifier"),
+        )
 
     def parse(self, source: bytes) -> Tree:
         remember_source(source)
@@ -244,16 +266,6 @@ def _symbol_parts(node: Node):
     if t == "type_alias_declaration":
         return node.child_by_field_name("name"), node.child_by_field_name("value"), "type"
     return None, None, ""
-
-
-def _module_string(src: Node | None) -> str:
-    """The source string literal WITHOUT quotes (m1.2.md §3)."""
-    if src is None:
-        return ""
-    for ch in src.children:
-        if ch.type == "string_fragment":
-            return _text(ch)
-    return _text(src).strip("\"'")
 
 
 def _import_from_node(node: Node) -> list[ExtractedImport]:
