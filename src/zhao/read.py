@@ -221,22 +221,22 @@ def where(repo: Repo, name: str) -> list[dict]:
     return [_symbol_dict(r) for r in _matching_symbols(repo, name)]
 
 
-def uses(repo: Repo, name_path: str, *, file: str | None = None) -> list[dict]:
-    """Resolved refs. With a file, resolve that file's exact name_path rows.
-
-    Every row for the name_path contributes: a duplicate or stale row must
-    never turn a caller-bearing definition into an empty caller list.
-    """
-    if file is None:
-        ids = [r[0] for r in _matching_symbols(repo, name_path)]
-    else:
+def uses(
+    repo: Repo, name_path: str, *, file: str | None = None, exact: bool = False
+) -> list[dict]:
+    """Resolved refs. File-scoped lookups always match the full name_path."""
+    if file is not None:
         ids = [r[0] for r in _rows(
             repo.graph,
             "MATCH (s:Symbol {file: $f, name_path: $n}) RETURN s.id",
             {"f": file, "n": name_path},
         )]
-        if not ids:
-            return []
+    elif exact:
+        ids = [r[0] for r in _rows(
+            repo.graph, "MATCH (s:Symbol {name_path: $n}) RETURN s.id", {"n": name_path},
+        )]
+    else:
+        ids = [r[0] for r in _matching_symbols(repo, name_path)]
     if not ids:
         return []
     rows = _rows(
@@ -254,16 +254,16 @@ def uses(repo: Repo, name_path: str, *, file: str | None = None) -> list[dict]:
 
 
 def uses_of_definition(repo: Repo, name_path: str, file: str) -> list[dict]:
-    """Resolved uses the definition at file/name_path must answer for.
+    """Resolved callers of a definition selected for deletion.
 
-    A module-qualified name_path (contains "/") identifies one definition
-    across the repo, so every resolved use of that name_path counts: a
-    duplicate or stale symbol row must never hide a cross-module caller.
-    A bare name is only unique inside its file, so it stays file-scoped —
-    a same-named definition elsewhere is a different symbol.
+    Elixir resolves the module-qualified `Mod/fun/arity` across files.
+    Other definitions keep their file scope, including Python and
+    TypeScript methods whose class names can repeat across files.
     """
-    if "/" in name_path:
-        return uses(repo, name_path)
+    pack = pack_for_path(file)
+    qualified, _, arity = name_path.rpartition("/")
+    if pack and pack.language_id == "elixir" and "/" in qualified and arity.isdigit():
+        return uses(repo, name_path, exact=True)
     return uses(repo, name_path, file=file)
 
 

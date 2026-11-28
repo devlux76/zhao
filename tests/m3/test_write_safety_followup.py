@@ -111,6 +111,23 @@ def test_delete_reports_resolved_caller_of_duplicated_qualified_name(build_index
     assert [(h["file"], h["in_symbol"]) for h in preview.callers] == resolved
 
 
+def test_delete_keeps_same_named_python_methods_file_scoped(build_indexed_repo):
+    source = b"class Box:\n    value = 0\n\n    def run(self):\n        return 1\n"
+    repo = build_indexed_repo({
+        "a.py": source,
+        "b.py": source,
+        "caller.py": b"def call(box):\n    return box.run()\n",
+    })
+    repo.graph.conn.execute(
+        "MATCH (r:Ref {file: 'caller.py', target_name: 'box.run'}), "
+        "(s:Symbol {file: 'b.py', name_path: 'Box/run'}) CREATE (r)-[:USES]->(s)"
+    )
+
+    assert [hit["file"] for hit in uses(repo, "Box/run")] == ["caller.py"]
+    assert preview_delete(repo, "a.py", "Box/run").ok
+    assert preview_delete(repo, "b.py", "Box/run").error_code == "has_callers"
+
+
 def test_rename_apply_checks_bytes_inside_the_planned_site(build_indexed_repo, tmp_path, monkeypatch):
     source = b"def add():\n    return 1\n"
     repo = build_indexed_repo({"lib.py": source})
