@@ -239,7 +239,7 @@ def _delete_on(
     indexed_revision: str | None = None,
 ) -> SpliceResult:
     """Remove a whole definition; resolved callers ⇒ has_callers + list."""
-    sym, refusal = _structural_gate(path, source, symbols, name_path, revision, indexed_revision)
+    sym, refusal = _structural_gate(path, source, symbols, name_path, revision, indexed_revision, delete=True)
     if refusal is not None:
         return refusal
     callers = uses_of_definition(repo, name_path, path)

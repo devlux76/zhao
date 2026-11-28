@@ -42,8 +42,8 @@ def test_refs_struct_map_field_reads_are_not_refs():
     assert {(r.kind, r.target_name) for r in refs} == {
         ("call", "M/gate/2"),        # clause head
         ("call", "M/@defaults"),     # the attribute read under `@defaults.timeout`
-        ("call", "Enum__map/2"),     # aliased/qualified call
-        ("call", "mod:Enum"),        # qualifier module ref (rename coverage)
+        ("external_call", "Enum__map/2"),  # aliased/qualified stdlib call (#22)
+        ("external_call", "mod:Enum"),     # qualifier module ref (rename coverage)
         ("call", "Mod__fun/0"),      # bare zero-arity remote call: still a call
         ("call", "mod:Mod"),         # qualifier module ref (rename coverage)
         ("attribute_call", "cb"),    # var.cb(1): dynamic dispatch WITH args

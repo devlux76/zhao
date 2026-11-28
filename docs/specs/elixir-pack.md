@@ -266,8 +266,12 @@ unmodified. The pack supplies `analyze` / `module_candidates` / `map_module`
 (§8). Function rename covers: the definition name (first clause), every
 OTHER clause head (clause-head refs are USES sites), all resolved callers
 (bare and qualified), and `&fun/arity` captures (the capture ref's byte
-range contains the plain name). Multi-clause merge means ONE symbol = ONE
-rename. Anything dynamic — `var.fun(...)` attribute_calls, apply/3,
+range contains the plain name). `read.uses` filters those clause-head spans
+from caller lists (issue #43: a definition head is not a use of itself),
+while the indexed refs stay for rename. Multi-clause merge means ONE symbol
+= ONE rename. Deleting such a merged symbol is refused as `ambiguous_target`
+(its range can cover neighbours between clauses). Anything dynamic —
+`var.fun(...)` attribute_calls, apply/3,
 `String.to_atom`-derived module calls, macro-generated route functions —
 has no USES edge, so its occurrences surface as `scope_uncertain`
 (`unresolved_occurrence`) in strict mode and as warnings in non-strict
