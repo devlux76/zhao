@@ -14,7 +14,11 @@ for reading and reviewing.
 
 1. Call `activate_repo {path}` with the explicit repository root. Check the
    returned `repo` and use repo-relative file paths after activation. Each
-   server process has one active repo. Switching repos invalidates previews.
+   client session has its own active repo. Switching repos invalidates
+   previews; `status` shows `repo` (this session) and `roots` (all active
+   roots), and edits outside this session's root are refused with
+   `outside_active_root`. If this connection activated several roots, pass
+   `root=<absolute path>`; unnamed calls refuse `ambiguous_root`.
    Activation and `reindex` write index state, and activation reconciles the
    undo journal. Before activation, `status` returns a null repo and zero counts.
 2. Use `where {name}` to locate definitions, `outline {path}` for a file's

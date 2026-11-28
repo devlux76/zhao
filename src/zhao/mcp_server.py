@@ -1,4 +1,4 @@
-"""MCP stdio server (m2.md §3.4) — surface:1, one active repo per process.
+"""MCP stdio server (m2.md §3.4) — surface:1, one active repo per session.
 
 Entry: ``python -m zhao.mcp_server`` (console script ``zhao-mcp``).
 Drive it with the official ``mcp`` SDK client over stdio. The state dir is
@@ -32,14 +32,19 @@ import asyncio
 import os
 from pathlib import Path
 
-from mcp.server.mcpserver import MCPServer
+from mcp.server.mcpserver import Context, MCPServer
 from mcp_types import CallToolResult, ToolAnnotations
 
 from zhao import read, write
 from zhao.indexer import index_repo
 from zhao.journal import (
-    UndoResult, open_repo_journal, peek_last, recover, undo_batch, undo_last,
+    UndoResult, open_repo_journal, peek_last, undo_batch, undo_last,
 )
+from zhao.mcp_session import activate as activate_session
+from zhao.mcp_session import active_roots, current_active
+from zhao.mcp_session import AmbiguousRootError
+from zhao.mcp_session import get_active as _get_active
+from zhao.paths import OutsideRepoError, resolve_target
 from zhao.state import default_state_dir
 from zhao.mcp_wire import _MESSAGES, _err, _ok, _val  # noqa: F401  (_MESSAGES re-exported)
 
@@ -53,10 +58,6 @@ _LOOP = (
 )
 
 server = MCPServer(name="zhao", version="0.0.0", instructions=_LOOP)
-
-# One active repo per process. Re-activation closes the previous Ladybug handle
-# first (two live handles on one store corrupt it).
-_active: read.Repo | None = None
 
 
 # --- state / handle helpers --------------------------------------------------
@@ -76,18 +77,6 @@ def _state_dir() -> Path:
     return Path(env) if env else default_state_dir()
 
 
-def _close_active() -> None:
-    global _active
-    if _active is None:
-        return
-    g = _active.graph
-    try:
-        g.conn.close()
-    finally:
-        g.db.close()
-    _active = None
-
-
 def _store_dir(repo: read.Repo) -> Path:
     """Directory holding the Ladybug store FILE (the journal's home)."""
     return Path(repo.graph.db.database_path).parent
@@ -98,6 +87,17 @@ def _store_dir(repo: read.Repo) -> Path:
 
 def _no_active() -> CallToolResult:
     return _err("no_active_repo")
+
+
+def _active_or_refusal(ctx: Context, root: str | None = None):
+    """(repo, None) or (None, structured refusal) for the caller's active repo."""
+    try:
+        repo = _get_active(ctx, root)
+    except AmbiguousRootError as exc:
+        return None, _err("ambiguous_root", roots=exc.roots)
+    if repo is None:
+        return None, _no_active()
+    return repo, None
 
 
 def _write_refusal(res) -> CallToolResult:
@@ -120,26 +120,21 @@ def _disk_revision(repo: read.Repo, path: str) -> str | None:
 @server.tool(
     name="activate_repo",
     description=(
-        "Activate a repository (one active repo per process): open its graph and "
-        "index it (bulk cold / incremental warm). START HERE — the navigate -> "
-        "address -> edit -> validate loop needs an active repo. Returns {repo, "
-        "files, symbols, refs, unresolved, external, stale}. Re-activating closes "
-        "the previous graph handle first."
+        "Activate a repository (one active repo per client session): open its "
+        "graph and index it (bulk cold / incremental warm). START HERE — the "
+        "navigate -> address -> edit -> validate loop needs an active repo. "
+        "Returns {repo, files, symbols, refs, unresolved, external, stale}. "
+        "Re-activating replaces THIS session's repo; other sessions are untouched."
     ),
     structured_output=False,
 )
-def activate_repo(path: str) -> CallToolResult:
-    global _active
-    _close_active()
+def activate_repo(ctx: Context, path: str) -> CallToolResult:
     try:
-        repo = read.activate_repo(Path(path), state_dir=_state_dir())
+        repo = activate_session(ctx, path, _state_dir())
     except read.StoreLockedError:
         # m3.md §3.5 (bug 0c93f84): the store lock stayed held past the bounded
-        # wait. Structured refusal; the previous handle is already closed.
+        # wait. Structured refusal; this session's previous repo was released.
         return _err("store_locked")
-    recover(repo)  # m3.md §3.6: reconcile interrupted writes BEFORE indexing
-    index_repo(repo.root, repo.graph)
-    _active = repo
     return _ok({"repo": str(repo.root), **read.status(repo)})
 
 
@@ -154,13 +149,17 @@ def activate_repo(path: str) -> CallToolResult:
     ),
     structured_output=False,
 )
-def status() -> CallToolResult:
-    if _active is None:
+def status(ctx: Context) -> CallToolResult:
+    repo = current_active(ctx)
+    roots = active_roots()
+    if repo is None:
         return _ok(
             {"files": 0, "symbols": 0, "refs": 0, "unresolved": 0,
-             "external": 0, "stale": [], "surface": SURFACE, "repo": None}
+             "external": 0, "stale": [], "surface": SURFACE, "repo": None,
+             "roots": roots}
         )
-    return _ok({**read.status(_active), "surface": SURFACE, "repo": str(_active.root)})
+    return _ok({**read.status(repo), "surface": SURFACE, "repo": str(repo.root),
+                "roots": roots})
 
 
 @server.tool(
@@ -172,13 +171,14 @@ def status() -> CallToolResult:
     ),
     structured_output=False,
 )
-def outline(path: str) -> CallToolResult:
-    if _active is None:
-        return _no_active()
-    rev, symbols = read.indexed_outline(_active, path)
+def outline(ctx: Context, path: str, root: str | None = None) -> CallToolResult:
+    repo, refusal = _active_or_refusal(ctx, root)
+    if refusal is not None:
+        return refusal
+    rev, symbols = read.indexed_outline(repo, path)
     if rev is None:
         return _err("unindexed_file")
-    if _disk_revision(_active, path) != rev:
+    if _disk_revision(repo, path) != rev:
         return _err("stale_revision")
     return _ok({"file": path, "revision": rev, "symbols": symbols})
 
@@ -192,13 +192,14 @@ def outline(path: str) -> CallToolResult:
     ),
     structured_output=False,
 )
-def inspect(path: str, name_path: str) -> CallToolResult:
-    if _active is None:
-        return _no_active()
-    rev, symbols = read.indexed_outline(_active, path)
+def inspect(ctx: Context, path: str, name_path: str, root: str | None = None) -> CallToolResult:
+    repo, refusal = _active_or_refusal(ctx, root)
+    if refusal is not None:
+        return refusal
+    rev, symbols = read.indexed_outline(repo, path)
     if rev is None:
         return _err("unindexed_file")
-    if _disk_revision(_active, path) != rev:
+    if _disk_revision(repo, path) != rev:
         return _err("stale_revision")
     matches = [s for s in symbols if s["name_path"] == name_path]
     if not matches:
@@ -220,10 +221,11 @@ def inspect(path: str, name_path: str) -> CallToolResult:
     ),
     structured_output=False,
 )
-def where(name: str) -> CallToolResult:
-    if _active is None:
-        return _no_active()
-    return _ok(read.where(_active, name))
+def where(ctx: Context, name: str, root: str | None = None) -> CallToolResult:
+    repo, refusal = _active_or_refusal(ctx, root)
+    if refusal is not None:
+        return refusal
+    return _ok(read.where(repo, name))
 
 
 @server.tool(
@@ -238,10 +240,11 @@ def where(name: str) -> CallToolResult:
     ),
     structured_output=False,
 )
-def uses(name_path: str) -> CallToolResult:
-    if _active is None:
-        return _no_active()
-    return _ok(read.uses(_active, name_path))
+def uses(ctx: Context, name_path: str, root: str | None = None) -> CallToolResult:
+    repo, refusal = _active_or_refusal(ctx, root)
+    if refusal is not None:
+        return refusal
+    return _ok(read.uses(repo, name_path))
 
 
 @server.tool(
@@ -255,10 +258,11 @@ def uses(name_path: str) -> CallToolResult:
     ),
     structured_output=False,
 )
-def impact(name_path: str, depth: int = 3) -> CallToolResult:
-    if _active is None:
-        return _no_active()
-    return _ok(read.impact(_active, name_path, depth))
+def impact(ctx: Context, name_path: str, depth: int = 3, root: str | None = None) -> CallToolResult:
+    repo, refusal = _active_or_refusal(ctx, root)
+    if refusal is not None:
+        return refusal
+    return _ok(read.impact(repo, name_path, depth))
 
 
 @server.tool(
@@ -271,10 +275,11 @@ def impact(name_path: str, depth: int = 3) -> CallToolResult:
     ),
     structured_output=False,
 )
-def search(query: str) -> CallToolResult:
-    if _active is None:
-        return _no_active()
-    return _ok(read.search(_active, query))
+def search(ctx: Context, query: str, root: str | None = None) -> CallToolResult:
+    repo, refusal = _active_or_refusal(ctx, root)
+    if refusal is not None:
+        return refusal
+    return _ok(read.search(repo, query))
 
 
 @server.tool(
@@ -288,13 +293,14 @@ def search(query: str) -> CallToolResult:
     ),
     structured_output=False,
 )
-def diagnostics(path: str) -> CallToolResult:
-    if _active is None:
-        return _no_active()
-    rev = _disk_revision(_active, path)
+def diagnostics(ctx: Context, path: str, root: str | None = None) -> CallToolResult:
+    repo, refusal = _active_or_refusal(ctx, root)
+    if refusal is not None:
+        return refusal
+    rev = _disk_revision(repo, path)
     if rev is None:
         return _err("unindexed_file")
-    return _ok({**read.diagnostics(_active, path), "revision": rev})
+    return _ok({**read.diagnostics(repo, path), "revision": rev})
 
 
 @server.tool(
@@ -314,6 +320,7 @@ def diagnostics(path: str) -> CallToolResult:
     structured_output=False,
 )
 def replace_body(
+    ctx: Context,
     path: str,
     name_path: str,
     code: str,
@@ -321,19 +328,26 @@ def replace_body(
     indent: str = "    ",
     apply: bool = False,
     check: bool = False,
+    root: str | None = None,
 ) -> CallToolResult:
-    if _active is None:
-        return _no_active()
+    repo, refusal = _active_or_refusal(ctx, root)
+    if refusal is not None:
+        return refusal
+    try:
+        rel, target = resolve_target(repo.root, path)
+    except OutsideRepoError:
+        return _err("outside_active_root")
     if apply:
-        res = write.apply_replace_body(_active, path, name_path, code, revision, indent, check=check)
+        res = write.apply_replace_body(repo, rel, name_path, code, revision, indent, check=check)
         if not res.applied:
             return _write_refusal(res)
         return _ok(
-            {"applied": True, "new_revision": res.new_revision, "batch_id": res.batch_id,
-             "diff": res.diff, "bytes_changed": res.bytes_changed,
+            {"applied": True, "path": str(target), "new_revision": res.new_revision,
+             "batch_id": res.batch_id, "diff": res.diff,
+             "bytes_changed": res.bytes_changed,
              "validation": _val(res.validation), **check_block(res.check)}
         )
-    res = write.preview_replace_body(_active, path, name_path, code, revision, indent)
+    res = write.preview_replace_body(repo, rel, name_path, code, revision, indent)
     if not res.ok:
         return _write_refusal(res)
     return _ok(
@@ -372,26 +386,48 @@ def _peek_batch(j, repo, batch_id: str) -> UndoResult:
     structured_output=False,
 )
 def undo(
-    path: str | None = None, batch_id: str | None = None, apply: bool = False
+    ctx: Context,
+    path: str | None = None,
+    batch_id: str | None = None,
+    apply: bool = False,
+    root: str | None = None,
 ) -> CallToolResult:
-    if _active is None:
-        return _no_active()
-    j = open_repo_journal(Path(_active.graph.db.database_path))
+    repo, refusal = _active_or_refusal(ctx, root)
+    if refusal is not None:
+        return refusal
+    j = open_repo_journal(Path(repo.graph.db.database_path))
     try:
         if batch_id:
+            rows = j.conn.execute(
+                "SELECT path FROM undo_entries WHERE batch_id = ? ORDER BY id",
+                (batch_id,),
+            ).fetchall()
+            try:
+                targets = [resolve_target(repo.root, row[0]) for row in rows]
+            except OutsideRepoError:
+                return _err("outside_active_root")
             res = (
-                undo_batch(j, _active, batch_id)
-                if apply else _peek_batch(j, _active, batch_id)
+                undo_batch(j, repo, batch_id)
+                if apply else _peek_batch(j, repo, batch_id)
             )
         elif path:
-            res = undo_last(j, _active, path) if apply else peek_last(j, _active, path)
+            try:
+                rel, target = resolve_target(repo.root, path)
+            except OutsideRepoError:
+                return _err("outside_active_root")
+            res = undo_last(j, repo, rel) if apply else peek_last(j, repo, rel)
         else:
             return _err("unknown_target")
     finally:
         j.conn.close()
     if not res.ok:
         return _err(res.error_code)
-    return _ok({"ok": True, "revision": res.revision, "error_code": None})
+    payload = {"ok": True, "revision": res.revision, "error_code": None}
+    if apply:
+        payload["paths" if batch_id else "path"] = (
+            [str(t) for _, t in targets] if batch_id else str(target)
+        )
+    return _ok(payload)
 
 
 @server.tool(
@@ -404,18 +440,19 @@ def undo(
     ),
     structured_output=False,
 )
-def reindex() -> CallToolResult:
-    if _active is None:
-        return _no_active()
-    index_repo(_active.root, _active.graph)
-    return _ok(read.status(_active))
+def reindex(ctx: Context, root: str | None = None) -> CallToolResult:
+    repo, refusal = _active_or_refusal(ctx, root)
+    if refusal is not None:
+        return refusal
+    index_repo(repo.root, repo.graph)
+    return _ok(read.status(repo))
 
 
 from zhao.mcp_surface import check_block, register_surface  # noqa: E402
 
 register_surface(
     server,
-    get_active=lambda: _active,
+    active_or_refusal=_active_or_refusal,
     no_active=_no_active,
     ok=_ok,
     err=_err,
