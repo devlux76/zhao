@@ -66,13 +66,19 @@ AUTOIMPORTS = (
     "is_integer", "elem", "inspect", "self",
 )
 
-# remote calls into Elixir stdlib, Erlang modules and common hex deps
+# remote calls into Elixir stdlib, Erlang modules and common hex deps; the
+# written qualifier of a remote call is ALSO a module ref (bug 2504510) and
+# gets the same external marking, so both shapes are listed here.
 EXTERNAL_TARGETS = {
     "DateTime__utc_now/0",
     "String__slice/3",
     "Enum__map/2",
     "Jason__decode!/1",
     ":gen_statem__call/2",
+    "mod:DateTime",
+    "mod:String",
+    "mod:Enum",
+    "mod:Jason",
 }
 EXTERNAL_DISPLAY = {
     "DateTime/utc_now/0",
@@ -80,6 +86,10 @@ EXTERNAL_DISPLAY = {
     "Enum/map/2",
     "Jason/decode!/1",
     ":gen_statem/call/2",
+    "DateTime",
+    "String",
+    "Enum",
+    "Jason",
 }
 
 

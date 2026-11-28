@@ -198,8 +198,9 @@ def test_refs_captures():
     )
     _, refs, _ = _extract(source)
     targets = {r.target_name for r in refs if r.kind == "call"}
-    # variable captures are not refs; the def head is (clause-head ref)
-    assert targets == {"M/f/0", "Mod__fun/2", "M/other/1"}
+    # variable captures are not refs; the def head is (clause-head ref);
+    # the capture qualifier is a module ref (bug 2504510)
+    assert targets == {"M/f/0", "Mod__fun/2", "M/other/1", "mod:Mod"}
 
 
 def test_refs_attribute_reads():
@@ -234,10 +235,18 @@ def test_refs_module_atoms_as_values_are_not_calls():
         b"end\n"
     )
     _, refs, _ = _extract(source)
-    # alias VALUES (list elements, Map.get's 3rd argument) are not refs; the
-    # Map.get call itself and the clause head are
-    assert {r.target_name for r in refs} == {"M/g/1", "Map__get/3"}
-    assert all("MiraiRedux" not in r.target_name for r in refs)
+    # alias VALUES (list elements, Map.get's 3rd argument) are MODULE refs,
+    # never call/arity refs (bug 2504510); the Map.get call and clause head
+    # are the only function-level refs
+    assert {r.target_name for r in refs} == {
+        "M/g/1", "Map__get/3",
+        "mod:MiraiRedux__HotLoad", "mod:MiraiRedux__Tools",
+        "mod:MiraiRedux__Store", "mod:Map",
+    }
+    assert not [
+        r for r in refs
+        if "MiraiRedux" in r.target_name and not r.target_name.startswith("mod:")
+    ]
 
 
 def test_refs_dynamic_dispatch_is_attribute_call():
@@ -299,11 +308,13 @@ def test_refs_pipes_and_do_blocks_count_arity():
     _, refs, _ = _extract(source)
     targets = {r.target_name for r in refs if r.kind == "call"}
     # pipe injects the piped value: map/1 explicit -> map/2; ++/1 -> ++/2;
-    # f/1 is the clause head. bug 5f38e6d: the stdlib remote calls and the
-    # remote capture are marked external_call (never broken-call noise).
+    # f/1 is the clause head; qualifiers are module refs (bug 2504510).
+    # bug 5f38e6d: the stdlib remote calls, the remote capture AND their
+    # qualifier module refs are marked external_call (never broken-call noise).
     assert targets == {"M/f/1"}
     external = {r.target_name for r in refs if r.kind == "external_call"}
-    assert external == {"Enum__map/2", "Kernel__++/2", "String__upcase/1"}
+    assert external == {"Enum__map/2", "Kernel__++/2", "String__upcase/1",
+                        "mod:Enum", "mod:String", "mod:Kernel"}
 
     source = (
         b'defmodule M do\n'

@@ -27,18 +27,23 @@ RESOLVED = {
     ("app.ex", "App/dyn/1", "app.ex", "App/dyn/1"),
     ("app.ex", "App/ident/1", "app.ex", "App/ident/1"),
     ("app.ex", "__MODULE__", "app.ex", "App"),
+    # module refs (bug 2504510): alias targets and written qualifiers
+    ("app.ex", "mod:Helper", "helper.ex", "Helper"),
+    ("app.ex", "mod:App", "app.ex", "App"),
 }
 UNRESOLVED = {
     ("app.ex", "App/double/1"),                # bare call to an unimported function
     ("app.ex", "stat"),                    # dynamic dispatch: attribute_call
 }
-# bug 5f38e6d: stdlib/dep remote calls are marked external_call, and the
-# Kernel guard call ``is_integer(v)`` in helper.ex is no longer emitted at
-# all (auto-imported name the module does not define) — it used to sit in
-# UNRESOLVED as permanent noise.
+# bug 5f38e6d: stdlib/dep remote calls and their qualifier module refs are
+# marked external_call, and the Kernel guard call ``is_integer(v)`` in
+# helper.ex is no longer emitted at all (auto-imported name the module does
+# not define) — it used to sit in UNRESOLVED as permanent noise.
 EXTERNAL = {
     ("app.ex", ":gen_statem__call/1"),      # erlang atom module
     ("app.ex", "GenServer__start_link/1"),  # stdlib, no present candidate
+    ("app.ex", "mod:GenServer"),            # qualifier refs (bug 2504510)
+    ("app.ex", "mod:Logger"),
 }
 
 

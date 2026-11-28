@@ -30,6 +30,11 @@ The contract (docs/specs/elixir-pack.md §3.6–3.7):
 
 from __future__ import annotations
 
+# Mirrors elixir_modrefs.MODULE_REF (that module imports this one, so the
+# constant is repeated rather than imported): module-ref targets are the
+# prefix plus the dot-free module name_path.
+MODULE_REF_PREFIX = "mod:"
+
 # Names Elixir auto-imports into EVERY module (Kernel + Kernel.SpecialForms
 # + the def-macros), restricted to those the grammar can present as an
 # identifier call target. Operators arrive as binary/unary nodes (never
@@ -138,6 +143,9 @@ def display_target_name(target_name: str) -> str:
     Heuristic and display-only: ``__MODULE__`` and targets with no
     ``__``-joined module segment are returned untouched."""
     tn = target_name
+    if tn.startswith(MODULE_REF_PREFIX):  # module ref target (§6, #2504510)
+        mod = tn[len(MODULE_REF_PREFIX):]
+        return mod.replace("__", ".") if mod else tn
     if tn == "__MODULE__" or "__" not in tn or "/" not in tn:
         return tn
     base, _, ar = tn.rpartition("/")

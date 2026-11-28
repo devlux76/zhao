@@ -32,9 +32,10 @@ from zhao.packs import BODY_EMPTY, BODY_OK, ExtractedSymbol
 
 # do-block children that are not statements: keywords, comments and ``;``.
 _NON_STATEMENT = ("do", "end", "comment", ";")
-_DEF_KEYWORDS = ("def", "defp", "defmacro", "defmacrop")
+_DEF_KEYWORDS = ("def", "defp", "defmacro", "defmacrop", "defdelegate")
 _KINDS = {
     "def": "function",
+    "defdelegate": "function",
     "defp": "functionp",
     "defmacro": "macro",
     "defmacrop": "macrop",
@@ -87,6 +88,19 @@ def call_arity(call: Node) -> int:
     if do_block(call) is not None:
         n += 1
     return n
+
+
+def is_field_read(dot_call: Node) -> bool:
+    """A dot-target call with NO argument list and no do block on a receiver
+    that is not an alias/atom is a map/struct READ, not dispatch: `var.field`,
+    `&N.field`, `@attr.field`, `f(x).field` (bugs 557e08d, 6b773e7). A bare
+    `Mod.fun` / `:mod.fun` on the left stays a zero-arity remote call.
+    """
+    if arguments(dot_call) is not None or do_block(dot_call) is not None:
+        return False
+    tgt = dot_call.child_by_field_name("target")
+    left = tgt.child_by_field_name("left") if tgt is not None else None
+    return left is not None and left.type not in ("alias", "atom")
 
 
 def head_of(def_call: Node):

@@ -22,9 +22,10 @@ functions ``Mod/name/arity`` (multi-clause merged); attributes
 ``Mod/@name``; qualified call refs are dot-free ``qualifier__name/arity``
 with per-call virtual import sites (Go precedent) so the frozen core
 resolves them through rule 2; clause heads emit refs on the name
-identifier, which makes rename cover every clause. Noise budget: auto-import
-bare calls are dropped and stdlib/dep remotes are ``external_call`` —
-see zhao.packs.elixir_noise (bug 5f38e6d, issue #22).
+identifier, which makes rename cover every clause. Noise budget (bug
+5f38e6d): auto-import bare calls the module never defines are not emitted,
+and stdlib/dep remote calls carry kind ``external_call`` — see
+zhao.packs.elixir_noise (spec §3.6–3.7).
 """
 
 from collections import Counter
@@ -37,12 +38,15 @@ from zhao.packs import (BODY_AMBIGUOUS, EXTERNAL_REF_KIND, Analysis,
 from zhao.packs.elixir_resolve import (
     _ARG_PUNCT, _DEF_KEYWORDS, _DIRECTIVES, _KINDS, _METADATA_ATTRS, Bindings,
     ClassScope, FunctionScope, alias_bindings, arguments, call_arity,
-    clause_body_range, default_positions, directive_module, do_block, head_of,
-    module_body_range, module_candidates as _ex_module_candidates,
-    module_name_of, param_names, qualified_target, resolve_qualifier,
-    target_ids as _ex_target_ids, text,
+    clause_body_range, default_positions, directive_module, do_block,
+    first_argument, head_of, is_field_read, module_body_range,
+    module_candidates as _ex_module_candidates, module_name_of, param_names,
+    qualified_target, resolve_qualifier, target_ids as _ex_target_ids, text,
 )
 from zhao.packs.elixir_resolve import LOCAL_HOP, _Result, _Sym, _dotfree
+from zhao.packs.elixir_modrefs import (directive_module_nodes, emit_module_ref,
+                                       visit_capture)
+from zhao.packs.elixir_delegate import delegate_target
 from zhao.packs.elixir_noise import (KERNEL_AUTOIMPORTS, drop_autoimport_noise,
                                      is_external_module)
 
@@ -68,8 +72,9 @@ def _walk(tree: Tree) -> _Result:
     ambiguous: set[str] = set()
     stack: list[str] = []
     scope_names: set[str] = set()  # current module's plain scope names
-    # bug 5f38e6d: (refs_idx, sites_idx, funcs_table base) of bare calls /
-    # bare captures of auto-imported names; resolved after the full walk.
+    # bug 5f38e6d: (refs_idx, sites_idx, funcs_table base) for bare calls /
+    # bare captures of auto-imported names (elixir_noise.drop_autoimport_noise
+    # resolves them once the defined-name set is complete).
     deferred: list[tuple[int, int | None, str]] = []
 
     def emit_import(node: Node, imp: ExtractedImport) -> None:
@@ -100,6 +105,15 @@ def _walk(tree: Tree) -> _Result:
             for ch in db.children:
                 if ch.type not in ("do", "end"):
                     visit(ch)
+
+    def module_ref(mod: str, node: Node) -> None:
+        # module name in reference position: ref + virtual site (bug 2504510)
+        emit_module_ref(mod, node, in_symbol(), refs, sites)
+
+    def module_ref_qual(node: Node) -> None:
+        mod = resolve_qualifier(text(node), aliases, ambiguous)
+        if mod is not None:
+            module_ref(mod, node)
 
     def visit(node: Node, piped: bool = False) -> None:
         nonlocal module_np, aliases, ambiguous, scope_names
@@ -147,7 +161,8 @@ def _walk(tree: Tree) -> _Result:
                 visit_attribute(node)
                 return
             if opt == "&":
-                visit_capture(node)
+                visit_capture(node, visit, module_np, aliases, ambiguous,
+                              refs, sites, in_symbol, deferred)
                 return
             for ch in node.children:
                 visit(ch)
@@ -172,6 +187,11 @@ def _walk(tree: Tree) -> _Result:
                 sites.append((node.start_byte, node.end_byte,
                               ExtractedImport(module_np, ["__MODULE__"],
                                               [module_np], None)))
+            return
+        if ntype == "alias":  # module token in a reference position (§6, #2504510)
+            par = node.parent
+            if par is None or par.type != "tuple":
+                module_ref_qual(node)  # grouped P.{A, B} member: no bare ref
             return
         for ch in node.children:
             visit(ch)
@@ -255,6 +275,8 @@ def _walk(tree: Tree) -> _Result:
             sites.append((name_node.start_byte, name_node.end_byte,
                           ExtractedImport(module_np, [head_target],
                                           [LOCAL_HOP + np], None)))
+        if kw == "defdelegate":
+            delegate_target(node, np, name_node, arity, name, aliases, ambiguous, refs, sites)
         function_scopes.append(
             FunctionScope(node.start_byte, node.end_byte, param_names(head))
         )
@@ -273,6 +295,14 @@ def _walk(tree: Tree) -> _Result:
                         guard = ch.child_by_field_name("right")
                         if guard is not None:
                             visit(guard)
+                    elif ch.type == "call":
+                        # clause-head patterns: %Struct{} matches, defaults
+                        # (bug 2504510: the head is the def, its args are refs)
+                        hargs = arguments(ch)
+                        if hargs is not None:
+                            for hc in hargs.children:
+                                if hc.type not in _ARG_PUNCT:
+                                    visit(hc)
                     continue
                 visit(ch)
         db = do_block(node)
@@ -287,13 +317,17 @@ def _walk(tree: Tree) -> _Result:
             for short, mod in alias_bindings(node):
                 emit_import(node, ExtractedImport(mod, [], [], short))
                 bind_alias(short, mod)
-        else:
-            mod = directive_module(node)
-            if mod:
-                emit_import(node, ExtractedImport(mod, [], [], None))
+            for written, arg in directive_module_nodes(node):
+                module_ref(written, arg)  # directive paths are absolute
+            return  # as:/warn: values bind names; they are not module refs
+        mod = directive_module(node)
+        if mod:
+            emit_import(node, ExtractedImport(mod, [], [], None))
         args = arguments(node)
         if args is not None:
             for ch in args.children:
+                if ch.type == "keywords":
+                    continue  # opts: an as: value BINDS a name (#2504510)
                 visit(ch)
 
     def visit_attribute(node: Node) -> None:
@@ -331,7 +365,15 @@ def _walk(tree: Tree) -> _Result:
             mod = directive_module(operand)
             if mod is not None:
                 emit_import(node, ExtractedImport(mod, [], [], None))
+            arg = first_argument(operand)
+            if arg is not None and arg.type == "alias":
+                module_ref_qual(arg)  # @behaviour Foo: expands aliases (#2504510)
             return  # metadata: no refs from the value
+        if name == "impl":
+            arg = first_argument(operand)
+            if arg is not None and arg.type == "alias":
+                module_ref_qual(arg)  # @impl Foo: a module reference
+            return
         if name in _METADATA_ATTRS:
             return  # doc/spec/type metadata: no symbol, no refs from the value
         if module_np is not None:
@@ -388,88 +430,33 @@ def _walk(tree: Tree) -> _Result:
                                          node.start_byte, node.end_byte, in_symbol()))
                 sites.append((node.start_byte, node.end_byte,
                               ExtractedImport(module_np, [encoded], [source_np], qual)))
-            else:
-                # a variable holding a module/function: dynamic, reported
-                refs.append(ExtractedRef(fname, "attribute_call",
-                                         node.start_byte, node.end_byte, in_symbol()))
-            walk_call_children(node)
-            return
+                walk_call_children(node)
+                return
         mod = None
         if left is not None and left.type == "alias":
             # dotted => absolute; ambiguous => refuse; unbound => top-level
+            module_ref_qual(left)  # the qualifier is also a module ref
             mod = resolve_qualifier(qual, aliases, ambiguous)
         elif left is not None and left.type == "atom":
             mod = qual  # erlang module: candidates [] => unresolved
         if mod is None:
-            refs.append(ExtractedRef(fname, "attribute_call",
-                                     node.start_byte, node.end_byte, in_symbol()))
+            if not is_field_read(node):  # var.fun(args): dynamic, reported
+                refs.append(ExtractedRef(fname, "attribute_call",
+                                         node.start_byte, node.end_byte, in_symbol()))
+            elif left is not None:
+                visit(left)  # bare var/&N/@attr read: no ref, descend (6b773e7)
             walk_call_children(node)
             return
         encoded = qualified_target(qual, fname, arity)
-        # bug 5f38e6d (§3.7): stdlib/dep/Erlang remote calls are external, not
-        # broken-call noise; the site stays so a repo DEFINING the module
-        # still resolves (zero-FP).
+        # bug 5f38e6d (§3.7): stdlib/dep/Erlang remote calls are marked
+        # external, not broken-call noise; the site stays so a repo DEFINING
+        # the module still resolves (resolved wins, zero-FP).
         kind = EXTERNAL_REF_KIND if is_external_module(mod) else "call"
         refs.append(ExtractedRef(encoded, kind,
                                  node.start_byte, node.end_byte, in_symbol()))
         sites.append((node.start_byte, node.end_byte,
                       ExtractedImport(mod, [encoded], [f"{mod}/{fname}/{arity}"], qual)))
         walk_call_children(node)
-
-    def visit_capture(node: Node) -> None:
-        operand = node.child_by_field_name("operand")
-        if operand is not None and operand.type == "binary_operator":
-            op = operand.child_by_field_name("operator")
-            left = operand.child_by_field_name("left")
-            right = operand.child_by_field_name("right")
-            if (
-                op is not None
-                and text(op) == "/"
-                and right is not None
-                and right.type == "integer"
-                and left is not None
-            ):
-                arity = int(text(right))
-                if left.type == "identifier":
-                    if module_np is not None:
-                        np_ = f"{module_np}/{text(left)}/{arity}"
-                        refs.append(ExtractedRef(_dotfree(np_), "call",
-                                                 node.start_byte, node.end_byte,
-                                                 in_symbol()))
-                        sites.append((node.start_byte, node.end_byte,
-                                      ExtractedImport(module_np, [_dotfree(np_)],
-                                                      [LOCAL_HOP + np_], None)))
-                        if text(left) in KERNEL_AUTOIMPORTS:  # bug 5f38e6d
-                            deferred.append((len(refs) - 1, len(sites) - 1,
-                                             f"{module_np}/{text(left)}"))
-                    else:
-                        refs.append(ExtractedRef(f"{text(left)}/{arity}", "call",
-                                                 node.start_byte, node.end_byte,
-                                                 in_symbol()))
-                    return
-                if left.type == "call":
-                    ltgt = left.child_by_field_name("target")
-                    if ltgt is not None and ltgt.type == "dot":
-                        lleft = ltgt.child_by_field_name("left")
-                        lright = ltgt.child_by_field_name("right")
-                        if lleft is not None and lleft.type == "alias" and lright is not None:
-                            qual, fname = text(lleft), text(lright)
-                            mod = resolve_qualifier(qual, aliases, ambiguous)
-                            if mod is not None:
-                                encoded = qualified_target(qual, fname, arity)
-                                kind = (EXTERNAL_REF_KIND
-                                        if is_external_module(mod)
-                                        else "call")  # bug 5f38e6d (§3.7)
-                                refs.append(ExtractedRef(
-                                    encoded, kind, node.start_byte, node.end_byte,
-                                    in_symbol()))
-                                sites.append((node.start_byte, node.end_byte,
-                                              ExtractedImport(
-                                                  mod, [encoded],
-                                                  [f"{mod}/{fname}/{arity}"], qual)))
-                                return
-        for ch in node.children:
-            visit(ch)
 
     visit(tree.root_node)
 
@@ -494,5 +481,3 @@ def _walk(tree: Tree) -> _Result:
         funcs={k: {a: frozenset(d) for a, d in v.items()} for k, v in funcs_table.items()},
     )
     return out
-
-
