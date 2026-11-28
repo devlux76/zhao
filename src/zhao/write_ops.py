@@ -358,6 +358,8 @@ def preview_text_edit(
     if not _indexed_file(repo, path):
         return _refusal(b"", "unindexed_file")
     source = (repo.root / path).read_bytes()
+    if revision is None and indexed_outline(repo, path)[0] != _sha(source):
+        return _refusal(source, "stale_revision")
     return _text_edit_on(path, source, find, replace, revision)
 
 
