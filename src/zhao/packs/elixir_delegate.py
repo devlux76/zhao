@@ -17,7 +17,8 @@ and renaming the delegate refuses with scope_uncertain (bug:6de908c).
 
 from tree_sitter import Node
 
-from zhao.packs import ExtractedImport, ExtractedRef
+from zhao.packs import EXTERNAL_REF_KIND, ExtractedImport, ExtractedRef
+from zhao.packs.elixir_noise import is_external_module
 from zhao.packs.elixir_resolve import arguments, qualified_target, text
 
 
@@ -71,5 +72,7 @@ def delegate_target(
         span_node = as_node
     encoded = qualified_target(qual, fname, arity)
     start, end = span_node.start_byte, span_node.end_byte
-    refs.append(ExtractedRef(encoded, "call", start, end, np))
+    # bug 5f38e6d (§3.7): a delegate into a stdlib/dep module is external
+    kind = EXTERNAL_REF_KIND if is_external_module(mod) else "call"
+    refs.append(ExtractedRef(encoded, kind, start, end, np))
     sites.append((start, end, ExtractedImport(mod, [encoded], [f"{mod}/{fname}/{arity}"], qual)))

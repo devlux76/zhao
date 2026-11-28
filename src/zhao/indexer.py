@@ -40,7 +40,13 @@ from zhao.graph import (
     replace_file,
     resolve_ref,
 )
-from zhao.packs import extract_cached, pack_for_path, parse_source, supported_extensions
+from zhao.packs import (
+    EXTERNAL_REF_KIND,
+    extract_cached,
+    pack_for_path,
+    parse_source,
+    supported_extensions,
+)
 from zhao.resolve_modules import defined_modules, modules_by_file
 
 _EXCLUDE_DIRS = {".git", "__pycache__", ".venv", "venv", "node_modules", "dist", "build"}
@@ -275,8 +281,14 @@ def _index_per_file(
         for (a,) in _rows(g, "MATCH (r:Ref) RETURN DISTINCT r.file"):
             affected.add(a)
     elif written_rels:
+        # bug 5f38e6d: unresolved external refs need no re-resolution — the
+        # IMPORTS-edge selection above still covers the repo-collision case
+        # (external remote sites carry their module import edge).
         for (a,) in _rows(
-            g, "MATCH (r:Ref) WHERE r.resolved = false RETURN DISTINCT r.file"
+            g,
+            "MATCH (r:Ref) WHERE r.resolved = false AND r.kind <> $ext "
+            "RETURN DISTINCT r.file",
+            {"ext": EXTERNAL_REF_KIND},
         ):
             affected.add(a)
     affected -= written_rels

@@ -239,6 +239,7 @@ def _scenarios(lang: str) -> dict:
                     ),
                 },
                 # external top-level module, no present candidate: unmappable
+                # -> kind external_call (bug 5f38e6d), the external bucket
                 {("app.ex", "App/caller/1", "app.ex", "App/caller/1")},
             ),
         }

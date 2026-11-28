@@ -123,8 +123,8 @@ def _disk_revision(repo: read.Repo, path: str) -> str | None:
         "Activate a repository (one active repo per process): open its graph and "
         "index it (bulk cold / incremental warm). START HERE — the navigate -> "
         "address -> edit -> validate loop needs an active repo. Returns {repo, "
-        "files, symbols, refs, unresolved, stale}. Re-activating closes the "
-        "previous graph handle first."
+        "files, symbols, refs, unresolved, external, stale}. Re-activating closes "
+        "the previous graph handle first."
     ),
     structured_output=False,
 )
@@ -148,9 +148,9 @@ def activate_repo(path: str) -> CallToolResult:
     annotations=ToolAnnotations(read_only_hint=True),
     description=(
         "Report the active repo's index counts {files, symbols, refs, unresolved, "
-        "stale} plus surface version and repo path. Before activation returns an "
-        "honest empty state (repo:null, zero counts), not an error. Check stale "
-        "here before editing."
+        "external, stale} plus surface version and repo path. Before activation "
+        "returns an honest empty state (repo:null, zero counts), not an error. "
+        "Check stale here before editing."
     ),
     structured_output=False,
 )
@@ -158,7 +158,7 @@ def status() -> CallToolResult:
     if _active is None:
         return _ok(
             {"files": 0, "symbols": 0, "refs": 0, "unresolved": 0,
-             "stale": [], "surface": SURFACE, "repo": None}
+             "external": 0, "stale": [], "surface": SURFACE, "repo": None}
         )
     return _ok({**read.status(_active), "surface": SURFACE, "repo": str(_active.root)})
 
@@ -278,9 +278,10 @@ def search(query: str) -> CallToolResult:
     name="diagnostics",
     annotations=ToolAnnotations(read_only_hint=True),
     description=(
-        "Validate: report a file's parse_errors (live reparse) and unresolved "
-        "refs, wrapped with the file revision. Use after an edit to confirm the "
-        "file parses and refs resolve. Read-only."
+        "Validate: report a file's parse_errors (live reparse), unresolved "
+        "refs and external refs (stdlib/dependency remote calls, bug 5f38e6d), "
+        "wrapped with the file revision. Use after an edit to confirm the file "
+        "parses and refs resolve. Read-only."
     ),
     structured_output=False,
 )
@@ -395,8 +396,8 @@ def undo(
     description=(
         "Refresh the index incrementally after external file changes; clears "
         "stale and updates the graph (resolution preserved). Returns {files, "
-        "symbols, refs, unresolved, stale}. Use when status reports stale files "
-        "you did not edit through replace_body."
+        "symbols, refs, unresolved, external, stale}. Use when status reports "
+        "stale files you did not edit through replace_body."
     ),
     structured_output=False,
 )

@@ -28,7 +28,12 @@ import time
 from pathlib import Path
 
 from zhao import graph, resolve
-from zhao.packs import ExtractedRef, pack_for_path, parse_source
+from zhao.packs import (
+    EXTERNAL_REF_KIND,
+    ExtractedRef,
+    pack_for_path,
+    parse_source,
+)
 from zhao.resolve_analysis import analysis_key
 from zhao.resolve_modules import _pack_for_lang, indexed_module_paths
 
@@ -227,7 +232,9 @@ def _bulk_refresh(g: graph.Graph, resolver: resolve.MapResolver, expected_import
         want = {target} if target is not None else set()
         if cur_uses.get(rid, set()) != want or resolved != (target is not None):
             graph.set_resolved(g, rid, target)
-        if target is None:
+        if target is None and kind != EXTERNAL_REF_KIND:
+            # bug 5f38e6d: unresolved externals are the external bucket, not
+            # broken calls (bulk path — the incremental refresh agrees).
             unresolved += 1
     # IMPORTS edges were staged with the same candidate logic; verify the
     # set and repair any mismatched file through the standard machinery.

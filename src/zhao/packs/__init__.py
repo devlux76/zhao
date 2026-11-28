@@ -39,12 +39,23 @@ class ExtractedSymbol:
     body_status: str = BODY_OK  # "ok" | "empty" | "ambiguous"
 
 CALL_REF_KIND = "call"  # ExtractedRef.kind for plain call references
+# ExtractedRef.kind for remote calls into stdlib/dependency/Erlang modules
+# (bug 5f38e6d): STAYS resolvable (a repo that defines the module still
+# resolves it — zero-FP), but when it never resolves it is EXTERNAL, not a
+# broken call: the unresolved counts (status, diagnostics, index reports)
+# skip kind external_call.
+EXTERNAL_REF_KIND = "external_call"
+# Kinds the rule engine attempts (everything else — attribute_call — is
+# dynamic/unresolvable by design and stays unresolved).
+RESOLVABLE_REF_KINDS = frozenset({CALL_REF_KIND, EXTERNAL_REF_KIND})
 
 
 @dataclass(frozen=True)
 class ExtractedRef:
     target_name: str  # canonical_target() of identifier/dotted text (single-line)
-    kind: str  # "call" | "attribute_call"
+    kind: str  # "call" | "attribute_call" | "external_call" (bug 5f38e6d:
+    # external_call is resolution-attempted but counted as external, not
+    # unresolved, when it does not resolve)
     start_byte: int
     end_byte: int
     in_symbol: str | None  # name_path of innermost enclosing symbol

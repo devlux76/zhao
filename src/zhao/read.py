@@ -12,7 +12,7 @@ from pathlib import Path
 
 from zhao.graph import Graph, _rows, init_schema, name_path_map, open_graph
 from zhao.indexer import stale_files
-from zhao.packs import pack_for_path
+from zhao.packs import EXTERNAL_REF_KIND, pack_for_path
 from zhao.state import repo_store_dir
 
 
@@ -100,14 +100,27 @@ def _symbol_dict(row: list) -> dict:
 
 
 def status(repo: Repo) -> dict:
-    """{files, symbols, refs, unresolved, stale: [paths]}."""
+    """{files, symbols, refs, unresolved, external, stale: [paths]}.
+
+    bug 5f38e6d: refs with kind ``external_call`` (Elixir stdlib/dependency
+    remote calls) that never resolved are the EXTERNAL bucket, not broken
+    calls, and are excluded from ``unresolved``."""
     g = repo.graph
     return {
         "files": _rows(g, "MATCH (f:File) RETURN count(f)")[0][0],
         "symbols": _rows(g, "MATCH (s:Symbol) RETURN count(s)")[0][0],
         "refs": _rows(g, "MATCH (r:Ref) RETURN count(r)")[0][0],
         "unresolved": _rows(
-            g, "MATCH (r:Ref) WHERE r.resolved = false RETURN count(r)"
+            g,
+            "MATCH (r:Ref) WHERE r.resolved = false AND r.kind <> $ext "
+            "RETURN count(r)",
+            {"ext": EXTERNAL_REF_KIND},
+        )[0][0],
+        "external": _rows(
+            g,
+            "MATCH (r:Ref) WHERE r.resolved = false AND r.kind = $ext "
+            "RETURN count(r)",
+            {"ext": EXTERNAL_REF_KIND},
         )[0][0],
         "stale": stale_files(repo.root, g),
     }
@@ -351,7 +364,13 @@ def search(repo: Repo, query: str) -> list[dict]:
 
 
 def diagnostics(repo: Repo, file: str) -> dict:
-    """{parse_errors: [ranges via live reparse], unresolved: [ref records]}."""
+    """{parse_errors: [ranges via live reparse], unresolved: [ref records],
+    external: [ref records]}.
+
+    bug 5f38e6d: unresolved refs of kind ``external_call`` (Elixir stdlib/dep
+    remote calls) are reported in the separate ``external`` list, and the
+    stored dot-free ``target_name`` is printed in name_path format (dots)
+    through the language pack's optional ``display_target_name``."""
     parse_errors: list[dict] = []
     pack = pack_for_path(file)
     p = repo.root / file
@@ -378,15 +397,18 @@ def diagnostics(repo: Repo, file: str) -> dict:
         "RETURN r.target_name, r.kind, r.start_byte, r.end_byte, enc.name_path",
         {"f": file},
     )
-    unresolved = [
-        {
+    display = getattr(pack, "display_target_name", None) if pack is not None else None
+    unresolved: list[dict] = []
+    external: list[dict] = []
+    for tn, kind, sb, eb, enc in rows:
+        rec = {
             "file": file,
-            "target_name": tn,
+            "target_name": display(tn) if display is not None else tn,
             "kind": kind,
             "start_byte": sb,
             "end_byte": eb,
             "in_symbol": enc,
         }
-        for tn, kind, sb, eb, enc in rows
-    ]
-    return {"parse_errors": parse_errors, "unresolved": unresolved}
+        (external if kind == EXTERNAL_REF_KIND else unresolved).append(rec)
+    return {"parse_errors": parse_errors, "unresolved": unresolved,
+            "external": external}
