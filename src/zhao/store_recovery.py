@@ -66,46 +66,44 @@ def open_store(store: Path) -> tuple[Graph, dict | None]:
     Returns ``(graph, rebuilt)`` where ``rebuilt`` is None for a clean open or
     ``{reason, detail, quarantined, previous_version}`` after a rebuild.
 
-    Recovery is serialized across processes by an exclusive lock beside the
-    store, and the store is RECHECKED under that lock: another process may have
-    quarantined and rebuilt it between our failed read and the lock. Without
-    that recheck we could rename a fresh store the other process still holds
-    open, leaving both processes on different indexes for the same repo.
+    EVERY open takes an exclusive per-store lock beside the database BEFORE
+    touching it, so an ordinary opener cannot slip into a recovery window (after
+    the old DB is renamed, before the fresh one exists) and recreate the path.
+    The lock is held through open/schema-init and through quarantine/reopen, and
+    released before the returned graph is used — never for its lifetime. Wait is
+    bounded; expiry is ``StoreLockedError``.
     """
     store = Path(store)
     rebuilt = None
-    try:
-        g = _open_and_init(store)
-    except RuntimeError as exc:
-        if _incompatible_reason(exc) is None:
-            raise
-        with _recovery_lock(store):
-            try:
-                g = _open_and_init(store)
-            except RuntimeError as recheck:
-                reason = _incompatible_reason(recheck)
-                if reason is None:
-                    # Still unreadable for a non-rebuild reason (e.g. the
-                    # store lock another process holds): never quarantine.
-                    raise
-                rebuilt = _quarantine_unreadable(store, reason, recheck)
-                g = _open_and_init(store)
+    with _recovery_lock(store):
+        try:
+            g = _open_and_init(store)
+        except RuntimeError as exc:
+            # Under the lock no other opener/recoverer can be mid-rename, so
+            # this failure is authoritative: quarantine only a rebuildable one.
+            reason = _incompatible_reason(exc)
+            if reason is None:
+                raise
+            rebuilt = _quarantine_unreadable(store, reason, exc)
+            g = _open_and_init(store)
     _record_writer_version(store)
     return g, rebuilt
 
 
 def _recovery_lock_path(store: Path) -> Path:
-    """Cross-process recovery lock for THIS store path (#58 race)."""
+    """Cross-process open/recovery lock for THIS store path (#58 race)."""
     return store.with_name(store.name + ".recovery.lock")
 
 
 @contextmanager
 def _recovery_lock(store: Path):
-    """Exclusive flock on the store's recovery lock, bounded by the wait budget.
+    """Exclusive flock serializing opens and recovery of one store.
 
-    Only recovery takes this lock; a normal open holds Ladybug's own store lock
-    instead. Timeout maps to ``StoreLockedError`` so the MCP layer keeps
-    reporting ``store_locked`` rather than quarantining a live store.
+    Every production open (``open_store``) takes it before opening the DB;
+    quarantine and reopen happen under the same hold, so no process can observe
+    or recreate the store mid-recovery. The lock is NOT held for the lifetime
+    of the opened graph — Ladybug's own store lock covers that. Acquisition is
+    bounded; on timeout raises ``StoreLockedError`` (MCP ``store_locked``).
     """
     path = _recovery_lock_path(store)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -186,11 +184,17 @@ def _open_and_init(store: Path) -> Graph:
 
 
 def _quarantine_unreadable(store: Path, reason: str, exc: BaseException) -> dict:
-    """Move the store + its WAL aside (never the journal) and describe it."""
+    """Move the store + its WAL aside (never the journal) and describe it.
+
+    The WAL is renamed BEFORE the main DB on purpose: if recovery dies between
+    the two renames, the old incompatible DB is still at the store path and the
+    next open detects and rebuilds it. The opposite order would leave no DB but
+    an orphaned old WAL, and a fresh empty DB could be created beside it.
+    """
     previous = _read_writer_version(store)
     stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
     quarantined: list[str] = []
-    for src in (store, store.with_name(store.name + ".wal")):
+    for src in (store.with_name(store.name + ".wal"), store):
         if not src.exists():
             continue
         dst = src.with_name(src.name + ".bad-" + stamp)

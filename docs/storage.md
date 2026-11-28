@@ -26,9 +26,12 @@ Cautions (accepted with eyes open):
   on a storage-version mismatch or corrupted WAL, quarantines the unreadable
   store (keeping the per-repo journal) and rebuilds it with a `rebuilt` notice.
   Recovery is serialized across processes by an exclusive flock next to the
-  store (`<store>.recovery.lock`), and the store is rechecked under that lock:
-  a second process must never rename a fresh store another process already
-  rebuilt and holds open (that would leave them on different indexes).
+  store (`<store>.recovery.lock`). Every activation takes that lock *before*
+  opening the database and holds it through open/schema-init and through
+  quarantine/reopen, then releases it before returning the graph (Ladybug's own
+  store lock covers the open handle). A normal opener therefore cannot enter the
+  quarantine window and recreate the store while recovery has the old database
+  renamed aside; its wait is bounded and expires as `store_locked`.
 - Concurrent writes experimental upstream — our single-writer indexer doesn't
   need them.
 - Columnar heart is analytical; our shape is point lookups + bounded BFS +

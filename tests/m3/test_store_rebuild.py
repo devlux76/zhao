@@ -146,8 +146,9 @@ def test_activate_result_says_it_rebuilt(tmp_path):
 
 # --- concurrent recovery (Avery's PR #64 review race) ------------------------
 
-# Process A: its pre-lock read saw an incompatible store, so it quarantines and
-# rebuilds one, then HOLDS the fresh store open (as a live MCP server would).
+# Process A: its open (under the per-store lock) sees an incompatible store, so
+# it quarantines and rebuilds one, then HOLDS the fresh store open (as a live
+# MCP server would).
 _REBUILD_HOLDER = r"""
 import json, sys, time
 from pathlib import Path
@@ -172,25 +173,14 @@ graph.conn.close()
 graph.db.close()
 """
 
-# Process B: its first (pre-lock) read also saw the OLD incompatible store.
-# Under the recovery lock it must recheck and NOT quarantine A's fresh store.
-_SECOND_ACTIVATION = r"""
+# An ordinary opener: the same production entry point every activation uses.
+_OPENER = r"""
 import json, sys
 from pathlib import Path
 from zhao import store_recovery
 
-store = Path(sys.argv[1])
-real_open = store_recovery.open_graph
-stale = {"first": True}
-
-def stale_read(path):
-    if stale["first"]:
-        stale["first"] = False
-        raise RuntimeError(%(error)r)
-    return real_open(path)
-
-store_recovery.open_graph = stale_read
-store_recovery._LOCK_WAIT_BUDGET = 0.4  # bounded: A holds the store open
+store, budget = Path(sys.argv[1]), float(sys.argv[2])
+store_recovery._LOCK_WAIT_BUDGET = budget
 try:
     graph, rebuilt = store_recovery.open_store(store)
 except store_recovery.StoreLockedError:
@@ -211,11 +201,21 @@ def _wait_for(path: Path, timeout: float = 10) -> None:
     raise AssertionError(f"timed out waiting for {path}")
 
 
+def _run_opener(store, budget: float) -> dict:
+    proc = subprocess.run(
+        [sys.executable, "-c", _OPENER, str(store), str(budget)],
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    return json.loads(proc.stdout.strip().splitlines()[-1])
+
+
 def test_second_activation_cannot_move_the_rebuilt_store(tmp_path):
-    """Process A quarantines + rebuilds and holds the fresh store open; process
-    B read the old incompatible store before that. Recovery is serialized per
-    store path and B rechecks under the lock, so B must leave A's store in
-    place instead of renaming it (which would split them across indexes)."""
+    """Process A quarantines + rebuilds and holds the fresh store open; a second
+    normal activation B must leave A's store in place (refusing store_locked)
+    instead of renaming it, which would split them across indexes."""
     repo, state = _mk(tmp_path)
     r = activate_repo(repo, state_dir=state)
     index_repo(r.root, r.graph)
@@ -246,22 +246,10 @@ def test_second_activation_cannot_move_the_rebuilt_store(tmp_path):
         )
         assert quarantined  # A's rebuild did quarantine the old store
 
-        second = subprocess.run(
-            [
-                sys.executable,
-                "-c",
-                _SECOND_ACTIVATION % {"error": _VERSION_ERROR},
-                str(store),
-            ],
-            capture_output=True,
-            text=True,
-            timeout=60,
-        )
-        assert second.returncode == 0, second.stdout + second.stderr
-        result = json.loads(second.stdout.strip().splitlines()[-1])
-        # A still holds the fresh store open, so B refuses; crucially it did
-        # not quarantine A's rebuilt store.
-        assert result == {"error": "StoreLockedError"}, second.stderr
+        second = _run_opener(store, 0.4)  # A holds the fresh store open
+        # A still holds it, so B refuses; crucially B did not quarantine the
+        # rebuilt store.
+        assert second == {"error": "StoreLockedError"}
         assert store.is_file()
         assert store.stat().st_ino == rebuilt_inode  # the rebuilt store was not moved
         assert sorted(
@@ -275,3 +263,29 @@ def test_second_activation_cannot_move_the_rebuilt_store(tmp_path):
             holder.kill()
             holder_out = holder.communicate()[0]
     assert holder.returncode == 0, holder_out
+
+
+def _seed_store(tmp_path):
+    repo, state = _mk(tmp_path)
+    r = activate_repo(repo, state_dir=state)
+    index_repo(r.root, r.graph)
+    store = _store(r)
+    _close(r)
+    return store
+
+
+def test_normal_opener_cannot_enter_the_quarantine_window(tmp_path):
+    """The parent holds the per-store lock with the original DB renamed aside,
+    i.e. exactly the recovery window; a real subprocess doing a normal open
+    must refuse and create nothing. After release it opens normally on retry."""
+    store = _seed_store(tmp_path)
+    with store_recovery._recovery_lock(store):
+        for name in (store.name, store.name + ".wal"):
+            src = store.with_name(name)
+            if src.exists():
+                src.rename(src.with_name(name + ".bad-inflight"))
+        assert _run_opener(store, 0.3) == {"error": "StoreLockedError"}
+        assert not store.exists()  # nothing recreated the DB inside the window
+    # Lock released: the same ordinary opener proceeds.
+    assert _run_opener(store, 5.0) == {"rebuilt": False}
+    assert store.is_file()
