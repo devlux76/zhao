@@ -1051,7 +1051,7 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "hypothesis", marker = "extra == 'dev'", specifier = ">=6" },
-    { name = "ladybug" },
+    { name = "ladybug", specifier = ">=0.22,<0.23" },
     { name = "mcp", specifier = ">=2.3,<3" },
     { name = "platformdirs", specifier = ">=4" },
     { name = "pytest", marker = "extra == 'dev'", specifier = ">=8" },
