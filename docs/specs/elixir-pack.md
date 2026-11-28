@@ -61,17 +61,24 @@ exact name_path matches rank first.
 approximation — USES-driven rename covers both clause sets either way).
 `defp` + `def` of the same name/arity within a block is a compile error in
 Elixir. Each subsequent `defmodule Foo` redefines the module in Elixir.
-Zhao indexes each block and groups its function clauses and attribute
-assignments within that block. Repeated paths such as `Foo` and `Foo/a/1`
-have separate records and byte ranges. DECISION (bug c749e95): module
-records are NOT merged into a span list — the raw duplicates stay and every
+Zhao indexes each block and groups its function clauses within that block.
+Repeated paths such as `Foo` and `Foo/a/1` have separate records and byte
+ranges. Each attribute assignment (`@name value`) is also its own record with
+its own byte range: repeated `@tag`/`@value`/`@impl` forms are separate
+expressions, never one span reaching across intervening definitions, so
+`Foo/@tag` can have several records. DECISION (bug c749e95): module records
+are NOT merged into a span list — the raw duplicates stay and every
 structural gate refuses downstream: same-file edits on a duplicated path
-return `ambiguous_target` with both candidates, and references with
-duplicate eligible targets remain unresolved. Gates address one file, so a
-module duplicated ACROSS files is a separate record per file: reads show
-both, refs to the duplicated name still refuse to bind (zero-FP), and a
-structural op touches only the named file's record. This follows the
-duplicate-definition convention of the other packs.
+(module, function clause across blocks, or a repeated attribute) return
+`ambiguous_target` with every candidate, and references with duplicate
+eligible targets remain unresolved. Gates address one file, so a module
+duplicated ACROSS files is a separate record per file: reads show both, refs
+to the duplicated name still refuse to bind (zero-FP), and a structural op
+touches only the named file's record. This follows the duplicate-definition
+convention of the other packs. Attribute occurrence ranges changed the
+extraction stamp (now 6): an older store clears every Elixir content hash
+once on open, so the next index re-extracts those files instead of trusting
+offsets written by the merged-attribute extractor. No new table is added.
 
 ### 2.1 Function body range
 
