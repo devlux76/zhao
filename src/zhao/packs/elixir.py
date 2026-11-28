@@ -67,6 +67,7 @@ from zhao.packs.elixir_resolve import (
     text,
 )
 from zhao.packs.elixir_resolve import LOCAL_HOP, _Result, _Sym, _dotfree
+from zhao.packs.elixir_dispatch import DispatchSynth
 from zhao.packs.elixir_modrefs import (
     directive_module_nodes,
     emit_module_ref,
@@ -88,6 +89,7 @@ def _walk(tree: Tree) -> _Result:
     funcs_table: dict[str, dict[int, set[int]]] = {}
     module_defs: Counter = Counter()
     module_other: Counter = Counter()
+    dsynth = DispatchSynth()  # GenServer/gen_statem dispatch (bug 7c53251)
 
     module_np: str | None = None
     module_start = 0  # each concrete defmodule owns its clause and attribute groups
@@ -337,6 +339,7 @@ def _walk(tree: Tree) -> _Result:
         mod = directive_module(node)
         if mod:
             emit_import(node, ExtractedImport(mod, [], [], None))
+            dsynth.directive(kw, mod, module_np, aliases, ambiguous)
         args = arguments(node)
         if args is not None:
             for ch in args.children:
@@ -379,6 +382,7 @@ def _walk(tree: Tree) -> _Result:
             mod = directive_module(operand)
             if mod is not None:
                 emit_import(node, ExtractedImport(mod, [], [], None))
+                dsynth.directive("behaviour", mod, module_np, aliases, ambiguous)
             arg = first_argument(operand)
             if arg is not None and arg.type == "alias":
                 module_ref_qual(arg)  # @behaviour Foo: expands aliases (#2504510)
@@ -466,9 +470,13 @@ def _walk(tree: Tree) -> _Result:
                                  node.start_byte, node.end_byte, in_symbol()))
         sites.append((node.start_byte, node.end_byte,
                       ExtractedImport(mod, [encoded], [f"{mod}/{fname}/{arity}"], qual)))
+        dsynth.call(node, fname, mod, module_np, in_symbol(), aliases, ambiguous, piped)
         walk_call_children(node)
 
     visit(tree.root_node)
+
+    # dispatch synthesis (bug 7c53251), gated on the now-complete tables
+    dsynth.emit({s.name_path for s in funcs.values()}, refs, sites)
 
     out = _Result()
     out.symbols = sorted(

@@ -10,7 +10,7 @@ Elixir pack's extracted offsets change.
 
 from __future__ import annotations
 
-ELIXIR_EXTRACT_STAMP = "4"  # 4: module refs extracted (bug 2504510); 3: real offsets + body_status
+ELIXIR_EXTRACT_STAMP = "5"  # 5: dispatch refs (bug 7c53251); 4: module refs (2504510); 3: offsets+status
 
 
 def _values(g, query: str, params: dict | None = None) -> list[list]:

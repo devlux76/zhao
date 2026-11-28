@@ -232,7 +232,9 @@ def where(name: str) -> CallToolResult:
     description=(
         "Navigate: list resolved call sites targeting a name_path "
         "({file, in_symbol, start_byte, end_byte}). See who depends on a symbol "
-        "before editing, and verify a new call resolved after apply."
+        "before editing, and verify a new call resolved after apply. Elixir "
+        "includes synthesized GenServer/gen_statem behaviour-callback dispatch "
+        "(uses/impact of handle_call/3 etc. report the client-API callers)."
     ),
     structured_output=False,
 )
@@ -248,7 +250,8 @@ def uses(name_path: str) -> CallToolResult:
     description=(
         "Navigate: layered users-of-users BFS from a name_path (depth, default 3). "
         "Returns layers of dependent name_paths. Gauge the blast radius of an "
-        "edit before applying."
+        "edit before applying. Elixir includes synthesized GenServer/gen_statem "
+        "behaviour-callback dispatch (editing a callback sees its runtime callers)."
     ),
     structured_output=False,
 )

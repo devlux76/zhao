@@ -367,3 +367,46 @@ references; `alias __MODULE__.Sub`; umbrella `apps/` layouts;
 macro-generated definitions (use Plug.Router / ExUnit.Case); `import M`
 binds nothing (its site keeps `names` empty), so a function imported from
 another module and called bare stays unresolved (corpus has none).
+
+## 12. Behaviour-callback dispatch synthesis (bug 7c53251)
+
+`GenServer.call(server, req)` carries no textual reference to the module
+that answers it, so raw static extraction gave every `handle_call/3` an
+empty caller layer (`mix xref` has no function-level runtime-dispatch view
+either). The walk now records dispatch sites in `visit_qualified` and emits
+synthetic call refs AFTER the walk (`DispatchSynth.emit`,
+`zhao/packs/elixir_dispatch.py`): dot-free target + `local:` virtual site,
+the bare-call encoding, so rule 2 resolves them like any own-module hop.
+
+Qualifier (alias-expanded) selects the family — `GenServer`/`:gen_server`
+(server) and `GenStateMachine`/`:gen_statem` (statem). Callback mapping:
+`call`→`handle_call/3` | `handle_event/4`+`handle_event_call/5`;
+`cast`→`handle_cast/2` | `handle_event/4`+`handle_event_cast/3`;
+`stop`→`terminate/2` | `terminate/3`; `start`/`start_link`/`start_spawn`→
+`init/1` (the MODULE argument: server family position 0, gen_statem name-
+first forms positions 0/1). `gen_statem.reply`/`send` answer pending
+events, not dispatch entries.
+
+Receiver rules (zero fabrication):
+
+- `__MODULE__` or an alias expanding to the enclosing module proves
+  self-dispatch — synthesized with no directive required;
+- variables, calls, `{:via/:global, ...}` tuples and piped receivers are
+  opaque: synthesized only when the enclosing module carries the family's
+  `use`/`@behaviour` marker anywhere in the module body (the API-module
+  convention that its client fns call their own server);
+- a syntactically FOREIGN receiver module (`GenServer.call(Store, x)` from
+  another module) is refused: the ordinary `Store__...` ref stays
+  unresolved and honest — no cross-file attribution without the target's
+  own markers (recall gap §11 applies);
+- every emitted target must exist as a module symbol (no unresolved-ref
+  noise in `diagnostics`); multi-candidate gen_statem targets are emitted
+  only for the defined ones.
+
+`handle_info/2` gets NO synthetic callers: senders address pids
+(`send(pid, msg)`, `pid ! msg`), never a statically named module — the
+verified corpus contains no `Mod ! msg` form. Renames are untouched: the
+synthetic ref's range is the `GenServer.call(...)` node, whose referenced
+identifier (`call`) never matches the callback's old name, so it is neither
+a rewrite site nor an uncertainty occurrence. `ELIXIR_EXTRACT_STAMP` 5
+re-extracts pre-fix Elixir files. Pins: `tests/m1/test_elixir_gen_dispatch.py`.
