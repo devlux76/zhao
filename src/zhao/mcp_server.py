@@ -124,7 +124,8 @@ def _disk_revision(repo: read.Repo, path: str) -> str | None:
         "graph and index it (bulk cold / incremental warm). START HERE — the "
         "navigate -> address -> edit -> validate loop needs an active repo. "
         "Returns {repo, files, symbols, refs, unresolved, external, stale}. "
-        "Re-activating replaces THIS session's repo; other sessions are untouched."
+        "An unreadable store (storage-version mismatch or corrupted WAL) is "
+        "quarantined and rebuilt (`rebuilt` notice); only THIS session switches."
     ),
     structured_output=False,
 )
@@ -135,7 +136,10 @@ def activate_repo(ctx: Context, path: str) -> CallToolResult:
         # m3.md §3.5 (bug 0c93f84): the store lock stayed held past the bounded
         # wait. Structured refusal; this session's previous repo was released.
         return _err("store_locked")
-    return _ok({"repo": str(repo.root), **read.status(repo)})
+    payload = {"repo": str(repo.root), **read.status(repo)}
+    if repo.rebuilt:
+        payload["rebuilt"] = repo.rebuilt
+    return _ok(payload)
 
 
 @server.tool(

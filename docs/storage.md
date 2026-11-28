@@ -21,6 +21,10 @@ Properties that matter here:
 Cautions (accepted with eyes open):
 - Young fork, monthly release churn; 0.22's headline was checkpoint/data-
   integrity fixes. **Pin a version**; do not ride latest ([supply-chain.md](supply-chain.md)).
+- **0.22 pin (issue #58)**: `ladybug>=0.22,<0.23`. 0.23 rewrites stores to
+  storage v53. `activate_repo` records the writer version beside the store and,
+  on a storage-version mismatch or corrupted WAL, quarantines the unreadable
+  store (keeping the per-repo journal) and rebuilds it with a `rebuilt` notice.
 - Concurrent writes experimental upstream — our single-writer indexer doesn't
   need them.
 - Columnar heart is analytical; our shape is point lookups + bounded BFS +
