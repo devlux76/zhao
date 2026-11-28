@@ -32,9 +32,10 @@ from zhao.packs import BODY_EMPTY, BODY_OK, ExtractedSymbol
 
 # do-block children that are not statements: keywords, comments and ``;``.
 _NON_STATEMENT = ("do", "end", "comment", ";")
-_DEF_KEYWORDS = ("def", "defp", "defmacro", "defmacrop")
+_DEF_KEYWORDS = ("def", "defp", "defmacro", "defmacrop", "defdelegate")
 _KINDS = {
     "def": "function",
+    "defdelegate": "function",
     "defp": "functionp",
     "defmacro": "macro",
     "defmacrop": "macrop",

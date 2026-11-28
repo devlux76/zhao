@@ -21,7 +21,12 @@ attribute surface is unchanged.
 """
 
 from zhao import graph
-from zhao.packs import ExtractedImport, ExtractedRef
+from zhao.packs import (
+    EXTERNAL_REF_KIND,
+    ExtractedImport,
+    ExtractedRef,
+    RESOLVABLE_REF_KINDS,
+)
 from zhao.resolve_analysis import (
     _ANALYSIS_CACHE,
     _ANALYSIS_CACHE_MAX,
@@ -55,7 +60,10 @@ def _resolve_core(
     (m1.4 §2.1), so the two paths cannot drift apart. Language-neutral: the
     pack-specific mapper / target hop arrive as callbacks.
 
-    ref: a "call" ref with a non-empty dot-free target_name (callers pre-check).
+    ref: a resolvable-family ref ("call" or "external_call") with a non-empty
+    dot-free target_name (callers pre-check). external_call targets are
+    attempted normally (a repo that defines the module resolves — bug 5f38e6d
+    keeps zero-FP); callers treat "unresolved external" as a separate bucket.
     analysis: the ref's file's Analysis (bindings + import_sites).
     syms: [(symbol_id, name_path)] of the ref's OWN file.
     mapper: module -> repo file path | None (the pack's selected present candidate).
@@ -149,7 +157,7 @@ def resolve_ref(g: graph.Graph, file: str, ref: ExtractedRef) -> int | None:
     candidate, pack.target_ids follows the import/re-export hop. No ``lang``
     string branch; unsupported language ⇒ no pack ⇒ None.
     """
-    if ref.kind != "call":
+    if ref.kind not in RESOLVABLE_REF_KINDS:
         return None
     t = ref.target_name
     if not t or "." in t:
@@ -276,7 +284,7 @@ class MapResolver:
         return val
 
     def resolve(self, file: str, ref: ExtractedRef) -> int | None:
-        if ref.kind != "call":
+        if ref.kind not in RESOLVABLE_REF_KINDS:
             return None
         t = ref.target_name
         if not t or "." in t:
@@ -444,7 +452,9 @@ def refresh_resolution(
     for rid, tn, kind, sb, eb in ref_rows:
         ref = ExtractedRef(tn, kind, sb, eb, enclosing.get(rid))
         target = resolve(path, ref)
-        if target is None:
+        # bug 5f38e6d: an unresolved external (stdlib/dep remote call) is
+        # marked external, not a broken call — it never counts here.
+        if target is None and kind != EXTERNAL_REF_KIND:
             unresolved += 1
         if current is not None and current.get(rid) == target:
             continue

@@ -145,6 +145,27 @@ def _binding_resolves(repo: Repo, b: ImportBinding, target_id: int) -> bool:
     return resolve_ref(repo.graph, b.file, ref) == target_id
 
 
+def _multi_target_token(g, file: str, sb: int, eb: int) -> bool:
+    """True when refs over ONE exact span resolve to 2+ distinct symbols.
+
+    Elixir ``defdelegate foo(x), to: Target`` (no ``as:``) names the delegate
+    AND calls ``Target.foo`` with the same token: the clause-head ref resolves
+    to ``Mod/foo/arity``, the delegate edge to ``Target/foo/arity`` (bug
+    6de908c). Rewriting that token for either rename silently breaks the other
+    side (renaming the target renames the facade function; renaming the
+    delegate retargets the call), so such a token is never a provable site.
+    Ordinary call refs span the whole call node and share it with nothing, so
+    the check cannot fire elsewhere.
+    """
+    rows = _rows(
+        g,
+        "MATCH (r:Ref)-[:USES]->(s:Symbol) WHERE r.file = $f "
+        "AND r.start_byte = $sb AND r.end_byte = $eb RETURN DISTINCT s.id",
+        {"f": file, "sb": sb, "eb": eb},
+    )
+    return len({r[0] for r in rows}) > 1
+
+
 def _splice_sites(source: bytes, sites: list[dict], new_name: str) -> bytes:
     """Independent reverse-offset splice at pinned identifier ranges."""
     out = source
@@ -317,8 +338,14 @@ def preview_rename(
     use_sites: list[dict] = []
     for f, sb, eb, _tn, _enc in use_rows:
         rng = reference_name_range(pack_for_path(f), trees[f], sb, eb, old_b, own)
-        if rng is not None:
-            use_sites.append({"file": f, "start_byte": rng[0], "end_byte": rng[1], "kind": "use"})
+        if rng is None:
+            continue
+        if _multi_target_token(repo.graph, f, sb, eb):
+            # defdelegate name token: rewriting it renames the facade
+            # function as well. Drop the site; _uncertainty's word scan
+            # flags the uncovered occurrence.
+            continue
+        use_sites.append({"file": f, "start_byte": rng[0], "end_byte": rng[1], "kind": "use"})
 
     site_map: dict[tuple[str, int, int], str] = {}
     for s in use_sites:
@@ -347,6 +374,18 @@ def preview_rename(
         return _preview_refusal("collision", sites=sites, candidates=candidates)
 
     uncertainty = _uncertainty(sources, affected, sites, imports, outlines, old)
+    if _multi_target_token(repo.graph, path, ds, de):
+        # The definition token doubles as a resolved call to another symbol
+        # (``defdelegate foo(x), to: Target`` -> Target/foo/1, bug 6de908c):
+        # renaming the definition rewrites that call too and silently
+        # retargets the delegation — uncertainty, never a silent write.
+        uncertainty = sorted(
+            uncertainty + [{
+                "file": path, "in_symbol": enclosing_symbol(ds, syms),
+                "reason": "delegate_definition_token", "start_byte": ds, "end_byte": de,
+            }],
+            key=lambda u: (u["file"], u["start_byte"]),
+        )
     if is_elixir_module(path, sym):
         # bug 2504510: module references can exist in files resolution never
         # reached — scan the whole Elixir corpus, never report a silent
