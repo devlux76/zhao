@@ -44,6 +44,7 @@ from zhao.packs.elixir_resolve import (
     qualified_target, resolve_qualifier, target_ids as _ex_target_ids, text,
 )
 from zhao.packs.elixir_resolve import LOCAL_HOP, _Result, _Sym, _dotfree
+from zhao.packs.elixir_plug import plug_pass
 from zhao.packs.elixir_delegate import delegate_target
 from zhao.packs.elixir_dispatch import DispatchSynth
 from zhao.packs.elixir_modrefs import (directive_module_nodes, emit_module_ref,
@@ -486,4 +487,5 @@ def _walk(tree: Tree) -> _Result:
         private=frozenset(private),
         funcs={k: {a: frozenset(d) for a, d in v.items()} for k, v in funcs_table.items()},
     )
+    plug_pass(tree.root_node, out)
     return out
