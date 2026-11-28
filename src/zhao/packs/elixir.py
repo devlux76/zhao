@@ -22,57 +22,33 @@ functions ``Mod/name/arity`` (multi-clause merged); attributes
 ``Mod/@name``; qualified call refs are dot-free ``qualifier__name/arity``
 with per-call virtual import sites (Go precedent) so the frozen core
 resolves them through rule 2; clause heads emit refs on the name
-identifier, which makes rename cover every clause.
+identifier, which makes rename cover every clause. Noise budget (bug
+5f38e6d): auto-import bare calls the module never defines are not emitted,
+and stdlib/dep remote calls carry kind ``external_call`` — see
+zhao.packs.elixir_noise (spec §3.6–3.7).
 """
 
 from collections import Counter
 
 from tree_sitter import Node, Tree
 
-from zhao.packs import (
-    BODY_AMBIGUOUS,
-    Analysis,
-    ExtractedImport,
-    ExtractedRef,
-    ExtractedSymbol,
-    Extraction,
-    remember_source,
-)
+from zhao.packs import (BODY_AMBIGUOUS, EXTERNAL_REF_KIND, Analysis,
+                        ExtractedImport, ExtractedRef, ExtractedSymbol,
+                        Extraction, remember_source)
 from zhao.packs.elixir_resolve import (
-    _ARG_PUNCT,
-    _DEF_KEYWORDS,
-    _DIRECTIVES,
-    _KINDS,
-    _METADATA_ATTRS,
-    Bindings,
-    ClassScope,
-    FunctionScope,
-    alias_bindings,
-    arguments,
-    call_arity,
-    clause_body_range,
-    default_positions,
-    directive_module,
-    do_block,
-    first_argument,
-    head_of,
-    is_field_read,
-    module_body_range,
-    module_candidates as _ex_module_candidates,
-    module_name_of,
-    param_names,
-    qualified_target,
-    resolve_qualifier,
-    target_ids as _ex_target_ids,
-    text,
+    _ARG_PUNCT, _DEF_KEYWORDS, _DIRECTIVES, _KINDS, _METADATA_ATTRS, Bindings,
+    ClassScope, FunctionScope, alias_bindings, arguments, call_arity,
+    clause_body_range, default_positions, directive_module, do_block,
+    first_argument, head_of, is_field_read, module_body_range,
+    module_candidates as _ex_module_candidates, module_name_of, param_names,
+    qualified_target, resolve_qualifier, target_ids as _ex_target_ids, text,
 )
 from zhao.packs.elixir_resolve import LOCAL_HOP, _Result, _Sym, _dotfree
-from zhao.packs.elixir_modrefs import (
-    directive_module_nodes,
-    emit_module_ref,
-    visit_capture,
-)
+from zhao.packs.elixir_modrefs import (directive_module_nodes, emit_module_ref,
+                                       visit_capture)
 from zhao.packs.elixir_delegate import delegate_target
+from zhao.packs.elixir_noise import (KERNEL_AUTOIMPORTS, drop_autoimport_noise,
+                                     is_external_module)
 
 
 def _walk(tree: Tree) -> _Result:
@@ -96,6 +72,10 @@ def _walk(tree: Tree) -> _Result:
     ambiguous: set[str] = set()
     stack: list[str] = []
     scope_names: set[str] = set()  # current module's plain scope names
+    # bug 5f38e6d: (refs_idx, sites_idx, funcs_table base) for bare calls /
+    # bare captures of auto-imported names (elixir_noise.drop_autoimport_noise
+    # resolves them once the defined-name set is complete).
+    deferred: list[tuple[int, int | None, str]] = []
 
     def emit_import(node: Node, imp: ExtractedImport) -> None:
         imports.append(imp)
@@ -164,6 +144,9 @@ def _walk(tree: Tree) -> _Result:
                         sites.append((node.start_byte, node.end_byte,
                                       ExtractedImport(module_np, [_dotfree(np_)],
                                                       [LOCAL_HOP + np_], None)))
+                        if kw in KERNEL_AUTOIMPORTS:  # bug 5f38e6d (§3.6)
+                            deferred.append((len(refs) - 1, len(sites) - 1,
+                                             f"{module_np}/{kw}"))
                     walk_call_children(node)
                 return
             if tgt is not None and tgt.type == "dot":
@@ -179,7 +162,7 @@ def _walk(tree: Tree) -> _Result:
                 return
             if opt == "&":
                 visit_capture(node, visit, module_np, aliases, ambiguous,
-                              refs, sites, in_symbol)
+                              refs, sites, in_symbol, deferred)
                 return
             for ch in node.children:
                 visit(ch)
@@ -465,13 +448,20 @@ def _walk(tree: Tree) -> _Result:
             walk_call_children(node)
             return
         encoded = qualified_target(qual, fname, arity)
-        refs.append(ExtractedRef(encoded, "call",
+        # bug 5f38e6d (§3.7): stdlib/dep/Erlang remote calls are marked
+        # external, not broken-call noise; the site stays so a repo DEFINING
+        # the module still resolves (resolved wins, zero-FP).
+        kind = EXTERNAL_REF_KIND if is_external_module(mod) else "call"
+        refs.append(ExtractedRef(encoded, kind,
                                  node.start_byte, node.end_byte, in_symbol()))
         sites.append((node.start_byte, node.end_byte,
                       ExtractedImport(mod, [encoded], [f"{mod}/{fname}/{arity}"], qual)))
         walk_call_children(node)
 
     visit(tree.root_node)
+
+    # bug 5f38e6d: drop auto-import bare-call noise the module never defines
+    drop_autoimport_noise(refs, sites, deferred, funcs_table)
 
     out = _Result()
     out.symbols = sorted(
@@ -491,5 +481,3 @@ def _walk(tree: Tree) -> _Result:
         funcs={k: {a: frozenset(d) for a, d in v.items()} for k, v in funcs_table.items()},
     )
     return out
-
-

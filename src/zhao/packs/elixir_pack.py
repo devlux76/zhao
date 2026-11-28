@@ -15,6 +15,7 @@ from zhao.packs.checks import ELIXIR_CHECK, CheckSpec
 from zhao.packs.elixir import _walk
 from zhao.packs.elixir_modrefs import reference_segment_range
 from zhao.packs.rename import reference_name
+from zhao.packs.elixir_noise import display_target_name as _display_target_name
 from zhao.packs.elixir_resolve import (
     definition_name_range,
     module_candidates as _ex_module_candidates,
@@ -121,3 +122,9 @@ class ElixirPack:
 
     def target_ids(self, file, name, plain_ids, analysis_for, hop_mapper) -> list[int]:
         return _ex_target_ids(file, name, plain_ids, analysis_for, hop_mapper)
+
+    def display_target_name(self, target_name: str) -> str:
+        """Diagnostics display: dot-free ref target -> name_path format
+        (bug 5f38e6d). Storage keeps the dot-free encoding — the frozen core
+        refuses dotted targets."""
+        return _display_target_name(target_name)

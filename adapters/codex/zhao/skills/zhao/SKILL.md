@@ -80,7 +80,7 @@ for reading and reviewing.
 
 ## Validate and recover
 
-- Run `diagnostics {path}` for live parse errors and unresolved references.
+- Run `diagnostics {path}` for live parse errors, unresolved refs, and external refs (stdlib/dep calls, never broken-call noise).
   Use `uses` to confirm that new calls resolve and `status` to check stale
   files. Zhao's syntax validation checks tree-sitter error and missing nodes.
   Run the project's tests. `check {repo_path, files}` runs checks in local

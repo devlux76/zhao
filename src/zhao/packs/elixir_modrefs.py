@@ -28,7 +28,8 @@ unchanged except for the added module ref of the capture qualifier.
 
 from tree_sitter import Node
 
-from zhao.packs import ExtractedImport, ExtractedRef
+from zhao.packs import EXTERNAL_REF_KIND, ExtractedImport, ExtractedRef
+from zhao.packs.elixir_noise import (KERNEL_AUTOIMPORTS, is_external_module)
 from zhao.packs.elixir_resolve import (
     LOCAL_HOP,
     _dotfree,
@@ -48,9 +49,14 @@ def module_ref_target(mod: str) -> str:
 
 def emit_module_ref(mod: str, node: Node, enc: str | None,
                     refs: list, sites: list) -> None:
-    """One module ref + its virtual import site for the alias token ``node``."""
+    """One module ref + its virtual import site for the alias token ``node``.
+
+    bug 5f38e6d: a ref to a stdlib/dep/Erlang module is marked external (it
+    never names a repo symbol) — the site stays, so a repo that defines the
+    module still resolves (zero-FP)."""
     t = module_ref_target(mod)
-    refs.append(ExtractedRef(t, "call", node.start_byte, node.end_byte, enc))
+    kind = EXTERNAL_REF_KIND if is_external_module(mod) else "call"
+    refs.append(ExtractedRef(t, kind, node.start_byte, node.end_byte, enc))
     sites.append((node.start_byte, node.end_byte,
                   ExtractedImport(mod, [t], [mod], None)))
 
@@ -101,9 +107,13 @@ def reference_segment_range(node: Node, old: bytes,
 
 def visit_capture(node: Node, visit, module_np: str | None,
                   aliases: dict[str, str], ambiguous: set[str],
-                  refs: list, sites: list, in_symbol) -> None:
+                  refs: list, sites: list, in_symbol, deferred=None) -> None:
     """``&fun/arity`` captures: a local bare capture, a qualified remote one,
-    and the module ref of a qualified capture's qualifier (bug 2504510)."""
+    and the module ref of a qualified capture's qualifier (bug 2504510).
+
+    bug 5f38e6d: a bare capture of an auto-imported name joins the walk's
+    deferred list (dropped unless the module defines it); a remote capture
+    into a stdlib/dep module is marked external_call."""
     operand = node.child_by_field_name("operand")
     if operand is not None and operand.type == "binary_operator":
         op = operand.child_by_field_name("operator")
@@ -126,6 +136,9 @@ def visit_capture(node: Node, visit, module_np: str | None,
                     sites.append((node.start_byte, node.end_byte,
                                   ExtractedImport(module_np, [_dotfree(np_)],
                                                   [LOCAL_HOP + np_], None)))
+                    if deferred is not None and text(left) in KERNEL_AUTOIMPORTS:
+                        deferred.append((len(refs) - 1, len(sites) - 1,
+                                         f"{module_np}/{text(left)}"))
                 else:
                     refs.append(ExtractedRef(f"{text(left)}/{arity}", "call",
                                              node.start_byte, node.end_byte,
@@ -142,8 +155,10 @@ def visit_capture(node: Node, visit, module_np: str | None,
                         if mod is not None:
                             emit_module_ref(mod, lleft, in_symbol(), refs, sites)
                             encoded = qualified_target(qual, fname, arity)
+                            kind = (EXTERNAL_REF_KIND if is_external_module(mod)
+                                    else "call")  # bug 5f38e6d (§3.7)
                             refs.append(ExtractedRef(
-                                encoded, "call", node.start_byte, node.end_byte,
+                                encoded, kind, node.start_byte, node.end_byte,
                                 in_symbol()))
                             sites.append((node.start_byte, node.end_byte,
                                           ExtractedImport(

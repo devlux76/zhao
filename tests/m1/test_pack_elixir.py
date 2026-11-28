@@ -171,8 +171,9 @@ def test_refs_qualified_encoding():
     assert "Helper__double/1" in by_target  # alias-qualified
     assert "Helper__apply_twice/1" in by_target
     assert "App__run/1" in by_target  # fully-qualified (dots encoded away)
-    assert ":gen_statem__call/1" in by_target  # erlang atom module (arity 1)
-    assert "GenServer__start_link/1" in by_target  # unbound top-level module
+    # bug 5f38e6d: stdlib/dep/Erlang remote calls are marked external
+    external = {r.target_name for r in refs if r.kind == "external_call"}
+    assert {":gen_statem__call/1", "GenServer__start_link/1"} <= external
 
     qualified = by_target["Helper__double/1"]
     assert APP_EX[qualified.start_byte : qualified.end_byte] == b"Helper.double(x)"
@@ -307,9 +308,13 @@ def test_refs_pipes_and_do_blocks_count_arity():
     _, refs, _ = _extract(source)
     targets = {r.target_name for r in refs if r.kind == "call"}
     # pipe injects the piped value: map/1 explicit -> map/2; ++/1 -> ++/2;
-    # f/1 is the clause head; qualifiers are module refs (bug 2504510)
-    assert targets == {"M/f/1", "Enum__map/2", "Kernel__++/2", "String__upcase/1",
-                       "mod:Enum", "mod:String", "mod:Kernel"}
+    # f/1 is the clause head; qualifiers are module refs (bug 2504510).
+    # bug 5f38e6d: the stdlib remote calls, the remote capture AND their
+    # qualifier module refs are marked external_call (never broken-call noise).
+    assert targets == {"M/f/1"}
+    external = {r.target_name for r in refs if r.kind == "external_call"}
+    assert external == {"Enum__map/2", "Kernel__++/2", "String__upcase/1",
+                        "mod:Enum", "mod:String", "mod:Kernel"}
 
     source = (
         b'defmodule M do\n'
