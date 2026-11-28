@@ -6,6 +6,7 @@ import pytest
 
 from m2.conftest import build_indexed_repo, journal_entries  # noqa: F401 (fixtures)
 from zhao import journal, rename as rename_lib
+from zhao.graph import _rows
 from zhao.read import status, uses
 from zhao.rename import apply_rename, preview_rename
 from zhao.write import apply_batch, preview_batch, preview_delete
@@ -52,6 +53,79 @@ def test_delete_checks_only_resolved_uses_of_exact_definition(build_indexed_repo
            {"op": "delete", "name_path": "run"}]
     assert preview_batch(repo, "a.py", ops).ok
     assert preview_batch(repo, "b.py", ops).error_code == "has_callers"
+
+
+def test_delete_reports_resolved_caller_of_duplicated_qualified_name(build_indexed_repo):
+    """Bug #49: a resolved cross-module caller must never drop out of the
+    has_callers refusal. The reporter's index also held a second symbol row
+    for the same qualified name_path, and the caller's USES edge pointed at
+    that row; a file-scoped lookup then saw no caller and delete would have
+    removed the live definition silently.
+    """
+    work = (
+        b"defmodule MiraiRedux.Work do\n"
+        b"  def make_obligation(person, what), do: {person, what}\n"
+        b"end\n"
+    )
+    tools = (
+        b"defmodule MiraiRedux.Tools do\n"
+        b"  alias MiraiRedux.Work\n"
+        b'  def go(), do: Work.make_obligation("a", "b")\n'
+        b"end\n"
+    )
+    repo = build_indexed_repo({
+        "lib/mirai_redux/work.ex": work,
+        "lib/mirai_redux/tools.ex": tools,
+    })
+    name = "MiraiRedux.Work/make_obligation/2"
+    expected = ("lib/mirai_redux/tools.ex", "MiraiRedux.Tools/go/0")
+    assert expected in {(h["file"], h["in_symbol"]) for h in uses(repo, name)}
+
+    # The stale duplicate: the same qualified name_path on a second row, with
+    # the resolved caller re-pointed at it.
+    (ref_id,) = _rows(
+        repo.graph,
+        "MATCH (r:Ref)-[:USES]->(s:Symbol) WHERE s.name_path = $n "
+        "AND r.file = 'lib/mirai_redux/tools.ex' RETURN r.id",
+        {"n": name},
+    )[0]
+    stale_id = 9_999_999_999
+    repo.graph.conn.execute(
+        "CREATE (s:Symbol {id: $id, file: $f, name_path: $n, kind: 'function', "
+        "start_byte: 0, end_byte: 0, body_start: 0, body_end: 0, "
+        "sig_hash: '', body_status: 'ok'})",
+        {"id": stale_id, "f": "scratch/work.ex", "n": name},
+    )
+    repo.graph.conn.execute(
+        "MATCH (r:Ref {id: $r})-[e:USES]->() DELETE e", {"r": ref_id}
+    )
+    repo.graph.conn.execute(
+        "MATCH (r:Ref {id: $r}), (s:Symbol {id: $s}) CREATE (r)-[:USES]->(s)",
+        {"r": ref_id, "s": stale_id},
+    )
+
+    preview = preview_delete(repo, "lib/mirai_redux/work.ex", name)
+    resolved = [(h["file"], h["in_symbol"]) for h in uses(repo, name)]
+    assert expected in resolved
+    assert preview.error_code == "has_callers"
+    assert [(h["file"], h["in_symbol"]) for h in preview.callers] == resolved
+
+
+def test_delete_keeps_same_named_python_methods_file_scoped(build_indexed_repo):
+    source = b"class Box:\n    value = 0\n\n    def run(self):\n        return 1\n"
+    repo = build_indexed_repo({
+        "a.py": source,
+        "b.py": source,
+        "caller.py": b"def call(box):\n    return box.run()\n",
+    })
+    repo.graph.conn.execute(
+        "MATCH (r:Ref {file: 'caller.py', target_name: 'box.run'}), "
+        "(s:Symbol {file: 'b.py', name_path: 'Box/run'}) CREATE (r)-[:USES]->(s)"
+    )
+
+    assert [hit["file"] for hit in uses(repo, "Box/run")] == ["caller.py"]
+    assert preview_delete(repo, "a.py", "Box/run").ok
+    assert preview_delete(repo, "b.py", "Box/run").error_code == "has_callers"
 
 
 def test_rename_apply_checks_bytes_inside_the_planned_site(build_indexed_repo, tmp_path, monkeypatch):

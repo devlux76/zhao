@@ -183,18 +183,22 @@ def where(repo: Repo, name: str) -> list[dict]:
     return [_symbol_dict(r) for r in _matching_symbols(repo, name)]
 
 
-def uses(repo: Repo, name_path: str, *, file: str | None = None) -> list[dict]:
-    """Resolved refs. With a file, require a unique exact name_path in it."""
-    if file is None:
-        ids = [r[0] for r in _matching_symbols(repo, name_path)]
-    else:
+def uses(
+    repo: Repo, name_path: str, *, file: str | None = None, exact: bool = False
+) -> list[dict]:
+    """Resolved refs. File-scoped lookups always match the full name_path."""
+    if file is not None:
         ids = [r[0] for r in _rows(
             repo.graph,
             "MATCH (s:Symbol {file: $f, name_path: $n}) RETURN s.id",
             {"f": file, "n": name_path},
         )]
-        if len(ids) != 1:
-            return []
+    elif exact:
+        ids = [r[0] for r in _rows(
+            repo.graph, "MATCH (s:Symbol {name_path: $n}) RETURN s.id", {"n": name_path},
+        )]
+    else:
+        ids = [r[0] for r in _matching_symbols(repo, name_path)]
     if not ids:
         return []
     rows = _rows(
@@ -209,6 +213,18 @@ def uses(repo: Repo, name_path: str, *, file: str | None = None) -> list[dict]:
         for f, enc, sb, eb in rows
     ]
     return sorted(hits, key=lambda h: (h["file"], h["start_byte"]))
+
+
+def uses_of_definition(repo: Repo, name_path: str, file: str) -> list[dict]:
+    """Resolved callers of a definition selected for deletion.
+
+    Packs may identify functions by a repository-wide name. Names scoped to
+    a file can repeat elsewhere and should keep their callers separate.
+    """
+    global_name = getattr(pack_for_path(file), "has_global_function_name", None)
+    if global_name is not None and global_name(name_path):
+        return uses(repo, name_path, exact=True)
+    return uses(repo, name_path, file=file)
 
 
 def impact(repo: Repo, name_path: str, depth: int) -> list[list[str]]:

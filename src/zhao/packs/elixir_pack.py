@@ -102,6 +102,10 @@ class ElixirPack:
             return parent.rpartition("/")[0]
         return parent
 
+    def has_global_function_name(self, name_path: str) -> bool:
+        """Whether the name includes the module, function and arity."""
+        return name_path.rpartition("/")[2].isdigit() and bool(self.sibling_scope(name_path))
+
     def parse(self, source: bytes) -> Tree:
         remember_source(source)
         return _ELIXIR_PARSER.parse(source)
