@@ -357,9 +357,10 @@ def preview_text_edit(
     """Preview an exact literal byte replacement; never mutates anything."""
     if not _indexed_file(repo, path):
         return _refusal(b"", "unindexed_file")
-    indexed_revision, _symbols = indexed_outline(repo, path)
     source = (repo.root / path).read_bytes()
-    return _text_edit_on(path, source, find, replace, revision or indexed_revision)
+    if revision is None and indexed_outline(repo, path)[0] != _sha(source):
+        return _refusal(source, "stale_revision")
+    return _text_edit_on(path, source, find, replace, revision)
 
 
 def apply_text_edit(

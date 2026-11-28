@@ -63,6 +63,13 @@ def test_literal_preview_refuses_external_edit_without_a_pin(swapped_repo, previ
     assert (swapped_repo.root / PATH).read_bytes() == OTHER + TARGET
 
 
+def test_unpinned_text_edit_reports_staleness_before_matching(swapped_repo):
+    result = preview_text_edit(swapped_repo, PATH, "no longer present", "return 3")
+    assert not result.ok
+    assert result.error_code == "stale_revision"
+    assert (swapped_repo.root / PATH).read_bytes() == OTHER + TARGET
+
+
 def test_text_edit_uses_live_bytes_without_outline(swapped_repo):
     result = preview_text_edit(
         swapped_repo, PATH, "return 1", "return 3",
