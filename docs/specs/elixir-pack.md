@@ -32,10 +32,18 @@ Symbols (per file, `name_path` conventions in §2):
   callback, macrocallback, impl, compile, derive, enforce_keys,
   before_compile, after_compile, after_verify, on_load, external_resource,
   dialyzer, vsn. `@behaviour X` additionally emits a module edge (§4).
+- **ExUnit tests** — in a module that explicitly `use`s `ExUnit.Case`, each
+  static `test "name"` call (block `do` or one-line `do:`) becomes a
+  `test` symbol and owns the refs inside its exact body. A static
+  `describe "scope"` (the one level ExUnit accepts; a nested describe is a
+  compile error and its subtree stays inert) qualifies the name as
+  `describe <scope>/test <name>`; `describe` itself is a scope, not a
+  symbol. Dynamic/interpolated names, custom case templates, `setup` and
+  `@tag` stay module-level (§5).
 
 Out of scope v1 (reported, never guessed): macro-generated definitions from
-`use` (Plug.Router routes, ExUnit `test` blocks), `defstruct`/`defprotocol`
-bodies, `quote`-internal structure, umbrella `apps/` layouts.
+`use` (Plug.Router routes), `defstruct`/`defprotocol` bodies, `quote`-internal
+structure, umbrella `apps/` layouts.
 
 ## 2. Symbol model
 
@@ -258,14 +266,14 @@ unmodified. The pack supplies `analyze` / `module_candidates` / `map_module`
   (targets are arity- or `__`-encoded and can never equal a plain binding
   name) — a documented no-op, kept to preserve the duck-typed Bindings
   contract.
-- **Module-body-level refs** (macro blocks: `test`/`setup`/`route` do
-  bodies, attribute values) get in_symbol = the module symbol. Their bare
-  calls and captures carry `local:` sites too, so they resolve when the
-  module maps to its own conventional file and the target symbol exists;
-  ExUnit test modules live in `.exs`, which `module_candidates` never
-  proposes, so same-module bare calls inside test bodies stay unresolved
-  there — reported, never guessed. Qualified calls there resolve normally.
-  Characterized recall gap, measured in validation.
+- **Module-body-level refs** (macro blocks: `setup`/`describe`/`route` do
+  bodies, attribute values) get in_symbol = the module symbol; an ExUnit
+  `test` body is the exception — its module-owned refs move to the `test`
+  symbol (§1). Their bare calls and captures carry `local:` sites too, so a
+  same-module bare call resolves through rule 1 (single-segment modules) or
+  the `local:` hop (dotted modules), including test modules in `.exs`:
+  `module_candidates` proposes `.exs` files (bug 9fae8d0) and indexed
+  defmodules are consulted first. Qualified calls there resolve normally.
 
 ## 6. Rename rules
 
@@ -394,17 +402,16 @@ Validation symbols (where/uses/impact): `MiraiRedux.HotLoad.load/2`,
 
 ## 11. Known recall gaps (all reported as unresolved refs, never guessed)
 
-Module-body bare calls inside `.exs` test modules (§5 — `module_candidates`
-never proposes `.exs`); bare calls and captures inside modules that do not
-map to their own conventional file (nested defmodules, non-snake_case file
-names); bare 0-arity no-paren calls; attribute reads at module-body level
+Bare calls and captures inside modules that do not map to their own
+conventional file (nested defmodules, non-snake_case file names); bare
+0-arity no-paren calls; attribute reads at module-body level
 (§5); recursive bare calls and the clause-head refs that see their `local:`
 hop (§5, rule-1 import conflict); qualified calls to modules nested inside
 another module's defmodule (the nested module has no own file, so the
 path-based mapper cannot find one — the symbol exists in `where`/`outline`
 but the call stays unresolved; corpus has none); `%Mod.Name{}` struct-name
 references; `alias __MODULE__.Sub`; umbrella `apps/` layouts;
-macro-generated definitions (use Plug.Router / ExUnit.Case); `import M`
+macro-generated definitions (use Plug.Router routes); `import M`
 binds nothing (its site keeps `names` empty), so a function imported from
 another module and called bare stays unresolved (corpus has none).
 

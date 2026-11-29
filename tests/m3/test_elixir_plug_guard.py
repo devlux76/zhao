@@ -243,7 +243,7 @@ def test_plug_builder_gets_callbacks_but_not_route_symbols(build_indexed_repo):
 def test_extraction_stamp_migrates_the_pre_plug_store(build_indexed_repo):
     repo = build_indexed_repo({"gw.ex": SOURCES["gw.ex"]}, name="stamp")
     g = repo.graph
-    assert ELIXIR_EXTRACT_STAMP == "7"
+    assert ELIXIR_EXTRACT_STAMP == "8"
     g.conn.execute(
         "MATCH (m:Meta {k: 'elixir_extract'}) SET m.v = '6'"
     )
@@ -251,7 +251,7 @@ def test_extraction_stamp_migrates_the_pre_plug_store(build_indexed_repo):
 
     invalidate_stale_elixir(g)
 
-    assert _rows(g, "MATCH (m:Meta {k: 'elixir_extract'}) RETURN m.v") == [["7"]]
+    assert _rows(g, "MATCH (m:Meta {k: 'elixir_extract'}) RETURN m.v") == [["8"]]
     assert _rows(g, "MATCH (f:File) WHERE f.lang = 'elixir' RETURN f.sha256") == [[""]]
 
 

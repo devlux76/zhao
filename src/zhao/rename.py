@@ -292,7 +292,8 @@ def preview_rename(
         return _preview_refusal("ambiguous_target", candidates=candidates)
     if revision not in (None, indexed_revision):
         return _preview_refusal("stale_revision", candidates=candidates)
-    if matches[0].get("kind") == "route":  # a route block has no name identifier
+    if matches[0].get("kind") in ("route", "test"):
+        # a route block / test literal has no name identifier to rename
         return _preview_refusal("unknown_target")
 
     sources = {path: src}
