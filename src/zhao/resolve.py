@@ -385,6 +385,11 @@ def set_resolved(g, ref_id: int, symbol_id: int | None) -> None:
     if not graph._rows(g, "MATCH (s:Symbol {id: $sid}) RETURN s.id", {"sid": symbol_id}):
         raise ValueError(f"set_resolved: unknown symbol id {symbol_id}")
     g.conn.execute("MATCH (r:Ref {id: $rid}) SET r.resolved = true", {"rid": ref_id})
+    # bca96ab: replace (never stack) the edge; unresolved refs lose all edges.
+    g.conn.execute(
+        "MATCH (r:Ref {id: $rid})-[e:USES]->(s:Symbol) WHERE s.id <> $sid DELETE e",
+        {"rid": ref_id, "sid": symbol_id},
+    )
     g.conn.execute(
         "MATCH (r:Ref {id: $rid}), (s:Symbol {id: $sid}) MERGE (r)-[:USES]->(s)",
         {"rid": ref_id, "sid": symbol_id},
