@@ -51,6 +51,12 @@ from zhao.resolve_modules import defined_modules, modules_by_file
 
 _EXCLUDE_DIRS = {".git", "__pycache__", ".venv", "venv", "node_modules", "dist", "build"}
 
+# bca96ab: one-time repair marker for stores written before re-resolution
+# replaced USES edges. Absent ⇒ ONE in-engine duplicate scan (and a refresh
+# of the affected files); stamped after a successful index, so fresh stores
+# and every later warm no-op run stay scan-free.
+_USES_SINGLE_EDGE_MARKER = "uses_single_edge"
+
 
 @dataclass(frozen=True)
 class IndexReport:
@@ -60,6 +66,44 @@ class IndexReport:
     symbols: int  # entities WRITTEN THIS RUN (0 on a fully-skipped run)
     refs: int
     unresolved: int
+
+
+def _uses_single_edge_stamped(g) -> bool:
+    """Has this store already completed the bca96ab legacy repair pass?"""
+    return bool(
+        _rows(
+            g,
+            "MATCH (m:Meta {k: $k}) RETURN m.v",
+            {"k": _USES_SINGLE_EDGE_MARKER},
+        )
+    )
+
+
+def _duplicate_uses_files(g) -> list[str]:
+    """Files holding a ref with MORE than one USES edge (in-engine grouping).
+
+    Only called on an UNSTAMPED store: the pre-fix refresh MERGEd a new edge
+    without deleting the old one. The engine groups, so Python materializes
+    one row per affected file, not every USES edge.
+    """
+    return [
+        r[0]
+        for r in _rows(
+            g,
+            "MATCH (r:Ref)-[:USES]->(s:Symbol) WITH r, count(s) AS n "
+            "WHERE n > 1 RETURN DISTINCT r.file",
+        )
+    ]
+
+
+def _mark_uses_single_edge(g) -> None:
+    """Record a successful repair pass; a raised refresh leaves it unset."""
+    if _uses_single_edge_stamped(g):
+        return
+    g.conn.execute(
+        "CREATE (m:Meta {k: $k, v: $v})",
+        {"k": _USES_SINGLE_EDGE_MARKER, "v": "1"},
+    )
 
 
 def _has_pack_suffix(rel: str, exts: frozenset[str]) -> bool:
@@ -143,6 +187,7 @@ def index_repo(repo: Path, g: Graph) -> IndexReport:
     ):
         rels = [rel for rel, _, _ in walked]
         indexed, n_symbols, n_refs, unresolved = bulk.bulk_index(g, repo, rels)
+        _mark_uses_single_edge(g)  # cold path: no pre-fix edges can exist
         return IndexReport(indexed, 0, 0, n_symbols, n_refs, unresolved)
     return _index_per_file(repo, g, walked, stored)
 
@@ -291,6 +336,16 @@ def _index_per_file(
             {"ext": EXTERNAL_REF_KIND},
         ):
             affected.add(a)
+    # bca96ab: a pre-fix store can hold a ref with TWO USES edges. Detect
+    # those files ONCE (in-engine grouping) only while this store has not
+    # completed the repair pass: normal activation/reindex then heals a
+    # persisted store without a source edit, while fresh and already-stamped
+    # stores pay nothing on a warm no-op. The conditional seed scan below
+    # turns a multi-edge ref into its full sid list, forcing set_resolved to
+    # replace the stale edge.
+    legacy_unstamped = not _uses_single_edge_stamped(g)
+    if legacy_unstamped:
+        affected.update(_duplicate_uses_files(g))
     affected -= written_rels
     affected -= set(removed_rels)
     affected_files = [rel for rel in sorted(affected) if (repo / rel).is_file()]
@@ -331,9 +386,13 @@ def _index_per_file(
         # edits) and passes it as ``current`` so refresh_resolution skips the
         # redundant idempotent rewrites; only refs whose edge was detached
         # (target file written/removed) are rewritten. Every ref is still
-        # re-resolved, so the final state is identical.
+        # re-resolved, so the final state is identical. bca96ab: a ref with
+        # MORE than one USES edge (stale MERGE-left edge in a pre-fix store)
+        # seeds its full sid list instead — a list never equals an int/None
+        # target, so the ref always flips and set_resolved heals it to one.
         current: dict[str, dict] = {rel: {} for rel in affected_files}
         want = {rel: {row[0] for row in g._ref_cache[rel][0]} for rel in affected_files}
+        cur_sets: dict[tuple[str, int], list] = {}
         for f, rid, sid in _rows(
             g,
             "MATCH (r:Ref)-[:USES]->(s:Symbol) WHERE r.resolved = true "
@@ -341,7 +400,9 @@ def _index_per_file(
         ):
             w = want.get(f)
             if w is not None and rid in w:
-                current[f][rid] = sid
+                cur_sets.setdefault((f, rid), []).append(sid)
+        for (f, rid), sids in cur_sets.items():
+            current[f][rid] = sids[0] if len(sids) == 1 else sids
         for rel in affected_files:
             rrows, enc = g._ref_cache[rel]
             pack = pack_for_path(rel)
@@ -357,6 +418,8 @@ def _index_per_file(
                 ref_rows=rrows, enclosing=enc, current=current[rel],
             )
 
+    if legacy_unstamped:
+        _mark_uses_single_edge(g)  # repair pass landed; no rescan next time
     return IndexReport(indexed, skipped, removed, n_symbols, n_refs, unresolved)
 
 

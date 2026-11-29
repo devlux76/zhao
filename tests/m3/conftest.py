@@ -119,10 +119,17 @@ def resolved_refs(g) -> set[tuple]:
 
 
 def assert_resolution_invariants(g) -> None:
-    """Every resolved ref has a USES edge; every USES edge lands on a Symbol."""
+    """Every resolved ref has a USES edge; every USES edge lands on a Symbol;
+    and no ref holds more than one USES edge (bca96ab: re-resolution REPLACES
+    the edge, it never stacks a second one)."""
     resolved = {r[0] for r in _rows(g, "MATCH (r:Ref) WHERE r.resolved = true RETURN r.id")}
     with_uses = {r[0] for r in _rows(g, "MATCH (r:Ref)-[:USES]->() RETURN DISTINCT r.id")}
     assert resolved == with_uses
     assert _rows(g, "MATCH ()-[e:USES]->() RETURN count(e)")[0][0] == _rows(
         g, "MATCH (:Ref)-[e:USES]->(:Symbol) RETURN count(e)"
     )[0][0]
+    counts: dict[int, int] = {}
+    for (rid,) in _rows(g, "MATCH (r:Ref)-[:USES]->(s:Symbol) RETURN r.id"):
+        counts[rid] = counts.get(rid, 0) + 1
+    multi = [rid for rid, n in counts.items() if n > 1]
+    assert not multi, f"refs with multiple USES edges (bca96ab): {multi}"
