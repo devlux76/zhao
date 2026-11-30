@@ -622,4 +622,3 @@ def test_ambiguous_indexed_modules_refused_zero_fp(tmp_path: Path):
         assert _snapshot(store)["uses"] == []
     finally:
         close_store(store)
-

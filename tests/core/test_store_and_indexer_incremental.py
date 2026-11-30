@@ -283,3 +283,42 @@ def test_membership_change_skips_unrelated_unresolved_and_resolved_importers(
         assert _snapshot(store) == _fresh_cold_snapshot(repo, reg)
     finally:
         close_store(store)
+
+
+def test_ambiguous_module_change_drops_stale_reexport_uses_targeted_and_warm(
+    tmp_path: Path,
+):
+    repo = tmp_path / "ambig"
+    repo.mkdir()
+    (repo / "core.toy").write_bytes(b"def run():\n")
+    (repo / "barrel.toy").write_bytes(b"reexport core: run\n")
+    (repo / "app.toy").write_bytes(b"import barrel: run\ndef go(): run()\n")
+    reg = _reg(ToyPack())
+
+    targeted, _ = open_store(tmp_path / "targeted" / "db", pack_registry=reg)
+    warm, _ = open_store(tmp_path / "warm" / "db", pack_registry=reg)
+    try:
+        index_repo(repo, targeted, pack_registry=reg)
+        index_repo(repo, warm, pack_registry=reg)
+        expected = [["app.toy", "run", "core.toy", "run"]]
+        assert _snapshot(targeted)["uses"] == expected
+        assert _snapshot(warm)["uses"] == expected
+
+        # A second module "core" makes barrel's re-export hop ambiguous.
+        (repo / "lib").mkdir()
+        (repo / "lib" / "core.toy").write_bytes(b"def run():\n")
+        _clear_core_caches()
+
+        index_paths(repo, targeted, ["lib/core.toy"], pack_registry=reg)
+        index_repo(repo, warm, pack_registry=reg)
+
+        targeted_snap = _snapshot(targeted)
+        warm_snap = _snapshot(warm)
+        assert targeted_snap["uses"] == []
+        assert warm_snap["uses"] == []
+        cold = _fresh_cold_snapshot(repo, reg)
+        assert targeted_snap == cold
+        assert warm_snap == cold
+    finally:
+        close_store(targeted)
+        close_store(warm)

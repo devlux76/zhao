@@ -529,9 +529,9 @@ def _index_per_file(
             current=per_ref,
         )
 
+    changed_imports = repair_imports(store, reg) if membership_changed else set()
     if membership_changed:
         # Re-resolve only sources whose stored import mapping actually changed.
-        changed_imports = repair_imports(store, reg)
         extra_refresh = changed_imports & walk_paths
     else:
         extra_refresh = {
@@ -540,7 +540,7 @@ def _index_per_file(
                 store, "MATCH (r:Ref) WHERE r.resolved = false RETURN DISTINCT r.file"
             )
         } & walk_paths
-    importers_to_refresh |= reverse_importers(store, written_set | removed_paths)
+    importers_to_refresh |= reverse_importers(store, written_set | removed_paths | changed_imports)
     extra_refresh |= importers_to_refresh & walk_paths
     extra_refresh -= written_set
     for rel in sorted(extra_refresh):
@@ -663,7 +663,7 @@ def index_paths(
             )
 
         changed_imports = repair_imports(store, reg) if membership_changed else set()
-        importers |= reverse_importers(store, written_set | removed_paths)
+        importers |= reverse_importers(store, written_set | removed_paths | changed_imports)
         current_stored = set(file_map(store))
         # Re-resolve changed import mappings plus both reverse closures; never
         # blanket-refresh unrelated unresolved or already-resolved files.
