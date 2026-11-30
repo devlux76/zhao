@@ -42,51 +42,55 @@ tool surface is versioned (`surface: 1`) so adapters have a stable contract
 
 ## 3. Monetization: razors and blades
 
-Give away the razor; sell blades on subscription. The core is whole and free;
-nothing paid is entangled in it.
+Give away the razor; sell blades separately. The core engine is whole,
+language-neutral, and free; paid products attach through clean, versioned plugin
+and service contracts rather than entangling core internals.
 
-- **The razor** — the full structural engine: graph, retrieval, structural
-  editing, validation. Works completely in `none` embedding mode
-  ([embeddings.md](embeddings.md)). Nobody's editing is held hostage by a
-  subscription.
-- **The primary blade** — hosted EmbeddingGemma2 embeddings (~$10/seat,
-  placeholder), served via Cloudflare. Zero-setup semantic retrieval. The
-  subscription page explains why the model is fixed and offers self-setup as
-  the free-but-effort alternative.
-- **Services** — custom per-harness integration, custom language packs,
-  enterprise onboarding, support/SLAs. Sellable as labor/expertise regardless
-  of the code's public-domain status.
+- **The razor** — the full structural engine (`zhao` / `zhao-mcp`): embedded
+  Ladybug graph, conservative resolution engine, structural byte-splice editing,
+  validation gate, undo journal, and the public Pack SDK (`zhao.sdk`).
+  Ships free and works in `none` embedding mode ([embeddings.md](embeddings.md)).
+- **Language-pack blades (`zhao-pack-<lang>`)** — standalone, separately
+  packaged and separately marketed plugins discovered via standard entry points
+  ([specs/pack-plugin-split.md](specs/pack-plugin-split.md)). Each pack owns its
+  grammar pin, scope/resolution rules, rename hooks, and container check spec,
+  and can be distributed, licensed, and priced per language or bundle.
+- **Hosted semantic blade** — hosted EmbeddingGemma2 embeddings (~$10/seat,
+  placeholder), served via Cloudflare. Zero-setup semantic retrieval, with
+  self-setup documented as an alternative.
+- **Services** — custom per-harness integration, bespoke/proprietary language
+  packs, enterprise onboarding, support/SLAs.
 - **Future team/SaaS layer** — hosted shared graph, policy gates, audit logs,
-  CI integration. The edit engine already emits a structured report + journal
-  per batch ([edit-engine.md](edit-engine.md)) — that is an audit/event stream
-  for free; the team layer subscribes to it. This is the natural paid boundary,
-  additive to the free core.
+  CI integration, subscribing to the engine's structured batch/journal stream
+  ([edit-engine.md](edit-engine.md)).
 
-Per-harness plugin license fees are explicitly **not** the model: thin wrappers
-are easily copied, and under the public-domain dedication the adapters are
-also public domain. The blade is the hosted service and the support, not the
-wrapper.
+Per-harness MCP wrapper fees are explicitly **not** the model: thin harness
+configs stay free so adoption of the core engine is frictionless.
 
 ## 4. Licensing
 
-Zhao is dedicated to the **public domain**: no copyright is claimed and no
-license file is applied. The rationale is adoption: a public-domain core is
-viral — improvements cannot be closed off — giving GPL-like "giving back"
-without license friction, which maximizes the installed base the blades sell
-into. Monetization is therefore services and subscriptions, not licensing
-(§3). The name **Zhao** is fixed.
+The **Zhao core engine** (`zhao`) and reference harness adapters are dedicated
+to the **public domain**: no copyright is claimed on the core engine, maximizing
+frictionless adoption of the runtime and `zhao.sdk` plugin standard. The
+name **Zhao** is fixed.
 
-**Third-party dependency licenses still apply** to the dependencies themselves
-regardless of our code's status. The dependency audit gate stands
-([supply-chain.md](supply-chain.md)).
+**Standalone language packs (`zhao-pack-*`) are separate distributions** with
+their own package metadata and licensing boundaries so each language pack can be
+marketed and licensed independently prior to public release. **Third-party
+dependency licenses still apply** to the dependencies themselves regardless of
+core's public-domain status ([supply-chain.md](supply-chain.md)).
 
 ## 5. Business boundaries
 
-- Core stays whole, free, and functional without any paid component.
-- Paid layers attach at clean seams: the embedding provider interface
-  ([embeddings.md](embeddings.md)) and the batch report/journal event stream.
+- Core (`zhao`) stays language-neutral, free, and operational with zero
+  language packs or paid services installed.
+- Paid/marketed layers attach exclusively at clean public seams:
+  1. `zhao.sdk` + `entry_points(group="zhao.packs")` for language packs
+     ([specs/pack-plugin-split.md](specs/pack-plugin-split.md)).
+  2. The embedding provider interface ([embeddings.md](embeddings.md)).
+  3. The batch report/journal event stream ([edit-engine.md](edit-engine.md)).
 - The hosted embedding service needs an auth/metering/seat layer the local core
-  deliberately lacks — a separate workstream ([roadmap.md](roadmap.md), M4).
+  deliberately lacks — a separate workstream ([roadmap.md](roadmap.md), M5).
 
 ## 6. Related
 
