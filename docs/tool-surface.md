@@ -29,16 +29,24 @@ over MCP stdio and streamable-HTTP. Mechanics: [edit-engine.md](edit-engine.md).
 |---|---|---|
 | `unknown_target` | 0 candidates | re-navigate |
 | `ambiguous_target` | >1 candidates, list attached | pick one, retry |
-| `stale_revision` | pinned revision superseded | re-read, retry |
+| `stale_revision` | pinned revision superseded, or an indexed file's disk bytes changed or disappeared | re-read, reindex, retry |
 | `overlap_conflict` | batch splices overlap | split/re-plan |
 | `syntax_rejected` | result fails parse; ERROR nodes located | fix snippet |
 | `scope_uncertain` | rename resolution incomplete | review sites |
 | `check_failed` | container check refused the proposed edit | inspect the `check` result and retry |
-| `unindexed_file` | parser failed on file | fall back to text_edit |
+| `unindexed_file` | path has no entry in the active repo's index (or uses an unsupported language) | activate the owning repo or reindex |
+| `outside_active_root` | resolved path escapes the active repo root (traversal, out-of-root absolute, escaping symlink) | address a file inside that root, or activate its repo |
+| `ambiguous_root` | several repos are active on one connection and `root` was not named | pass `root=<absolute repo path>` |
 | `embedding_contract` | endpoint wrong model/version | fix endpoint ([embeddings.md](embeddings.md)) |
 | `budget_exceeded` | response capped | continue with cursor |
 
 ## 2. Read tools
+
+File-scoped reads (`outline`, `inspect`, `diagnostics`) accept a repo-relative
+path or an in-root absolute path (the exact form write tools echo back). They
+resolve against the active root BEFORE reading: `..` traversal, out-of-root
+absolute paths, and symlinks that escape the root refuse with
+`outside_active_root`.
 
 - **`outline`** `{path, depth=1, budget}` → symbols, kinds, signatures, ranges;
   no bodies; revision.
@@ -53,13 +61,26 @@ over MCP stdio and streamable-HTTP. Mechanics: [edit-engine.md](edit-engine.md).
   mode or tree-sitter query mode), ranges, captures.
 - **`trail`** *(M4)* `{task, budget}` → ranked reading list (definitions + design
   sections), graph proximity + identifier overlap; optional embedding rerank.
-- **`diagnostics`** `{path}` → parse status, error nodes, last check.
+- **`diagnostics`** `{path}` → parse status, error nodes, last check. It refuses
+  `unindexed_file` when the path has no index entry and `stale_revision` when
+  the indexed file was removed from disk. For an indexed file that changed on
+  disk, `parse_errors` come from the live bytes and `revision` is their
+  sha256, while `indexed_revision` plus `graph_stale: true` identify
+  `unresolved`/`external` as data from the index, not the live source.
 - **`check`** `{repo_path, files?}` → `{ok, checks, error}`. Each check reports
   `image`, `digest`, `exit_code`, bounded `stdout` and `stderr`, and
   `diagnostics` with repository-relative paths and one-based lines. Omit
   `files` to check tracked files in the working tree. Explicit file paths are
   relative to `repo_path`. The tool is read-only and can run before activation.
   If an image is missing, run `zhao images refresh` on the Docker host.
+  Over stdio — the supported release surface — `check` is trusted-local: an
+  explicit `repo_path` may name any local repository, exactly like the CLI,
+  and is deliberately not bounded by `activate_repo`. The same handler is
+  registered over streamable-HTTP, but HTTP is not yet a supported release
+  surface for this tool: it has no active-root gate, and HTTP auth/concurrency
+  remain in the audit (#74). Current built-in specs verify syntax/parse
+  validity only (Python `py_compile`, Bun transpile, `gofmt`, Elixir parse) —
+  not typechecking or tests.
 
 ## 3. Write tools
 

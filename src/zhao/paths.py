@@ -29,8 +29,13 @@ def resolve_target(root: Path, path: str) -> tuple[str, Path]:
     prefix (``root / rel``), which is exactly what the write layer uses.
     """
     base = Path(root)
-    resolved_root = base.resolve()
-    target = (resolved_root / path).resolve()
+    try:
+        resolved_root = base.resolve()
+        target = (resolved_root / path).resolve()
+    except (OSError, RuntimeError, ValueError) as exc:
+        # An unresolvable path (embedded null, symlink loop, permission error)
+        # is a containment refusal, not a raw exception escaping the wire.
+        raise OutsideRepoError(path, base) from exc
     if target != resolved_root and not target.is_relative_to(resolved_root):
         raise OutsideRepoError(path, resolved_root)
     rel = target.relative_to(resolved_root).as_posix()

@@ -70,7 +70,11 @@ def register_surface(
         description=(
             "Check repository-relative files (or all tracked supported files if omitted) "
             "using local Docker images. Read-only. Returns pass/fail, image digests, "
-            "exit codes, output and mapped diagnostics. No active repo required."
+            "exit codes, output and mapped diagnostics. No active repo required. "
+            "Trusted-local stdio: repo_path may be any local repository (not bounded "
+            "by activation); HTTP is not yet a supported release surface for this "
+            "tool. Built-in specs verify syntax/parse validity only, not typechecking "
+            "or tests."
         ),
         structured_output=False,
     )
