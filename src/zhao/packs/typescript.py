@@ -70,6 +70,10 @@ def _text(node: Node) -> str:
 class TypeScriptPack:
     language_id = "typescript"
     extensions = (".ts", ".tsx")
+    # 71cadd9: this grammar depends on the file suffix, so the analysis cache
+    # key must include it and the core's one-time legacy repair re-resolves
+    # stored refs for files that opt in here.
+    legacy_analysis_suffix_repair = True
     rename_import_sites = staticmethod(typescript_rename_import_sites)
 
     def check_spec(self) -> CheckSpec:

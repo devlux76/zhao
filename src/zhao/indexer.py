@@ -57,6 +57,14 @@ _EXCLUDE_DIRS = {".git", "__pycache__", ".venv", "venv", "node_modules", "dist",
 # and every later warm no-op run stay scan-free.
 _USES_SINGLE_EDGE_MARKER = "uses_single_edge"
 
+# 71cadd9: one-time repair marker for stores written before the analysis cache
+# was keyed by (lang, SUFFIX, digest). The old key let a byte-identical
+# .ts/.tsx pair share one analysis, so stored TS refs can be unresolved or
+# wrong. Absent ⇒ ONE re-resolution of the stored TypeScript ref population,
+# stamped only after success; fresh stores are stamped directly.
+_TS_ANALYSIS_MARKER = "ts_suffix_analysis"
+_TS_ANALYSIS_VERSION = "1"
+
 
 @dataclass(frozen=True)
 class IndexReport:
@@ -103,6 +111,52 @@ def _mark_uses_single_edge(g) -> None:
     g.conn.execute(
         "CREATE (m:Meta {k: $k, v: $v})",
         {"k": _USES_SINGLE_EDGE_MARKER, "v": "1"},
+    )
+
+
+def _ts_analysis_stamped(g) -> bool:
+    """Has this store completed the 71cadd9 legacy TypeScript repair pass?"""
+    return bool(
+        _rows(
+            g,
+            "MATCH (m:Meta {k: $k}) WHERE m.v = $v RETURN m.v",
+            {"k": _TS_ANALYSIS_MARKER, "v": _TS_ANALYSIS_VERSION},
+        )
+    )
+
+
+def _ts_legacy_files(g, stored: dict) -> list[str]:
+    """Stored files whose language opts into the 71cadd9 legacy analysis repair.
+
+    The old analysis key could leave a ref unresolved OR resolved against the
+    wrong symbol, so BOTH resolved and unresolved refs are re-resolved. The
+    pack-owned marker keeps the selection out of core language-name branches;
+    ``stored`` restricts the scan to the current File set, and only opted-in
+    packs' files enter the result, so no other pack's ref is re-resolved.
+    """
+    opted_in = {
+        rel
+        for rel in stored
+        if (pack := pack_for_path(rel)) is not None
+        and getattr(pack, "legacy_analysis_suffix_repair", False)
+    }
+    if not opted_in:
+        return []
+    return [
+        r[0]
+        for r in _rows(
+            g,
+            "MATCH (r:Ref) WHERE r.file IN $fs RETURN DISTINCT r.file",
+            {"fs": sorted(opted_in)},
+        )
+    ]
+
+
+def _mark_ts_analysis(g) -> None:
+    """Version-stamp a successful 71cadd9 repair; failure leaves it unset."""
+    g.conn.execute(
+        "MERGE (m:Meta {k: $k}) SET m.v = $v",
+        {"k": _TS_ANALYSIS_MARKER, "v": _TS_ANALYSIS_VERSION},
     )
 
 
@@ -188,6 +242,7 @@ def index_repo(repo: Path, g: Graph) -> IndexReport:
         rels = [rel for rel, _, _ in walked]
         indexed, n_symbols, n_refs, unresolved = bulk.bulk_index(g, repo, rels)
         _mark_uses_single_edge(g)  # cold path: no pre-fix edges can exist
+        _mark_ts_analysis(g)  # cold path: suffix-keyed analysis already ran
         return IndexReport(indexed, 0, 0, n_symbols, n_refs, unresolved)
     return _index_per_file(repo, g, walked, stored)
 
@@ -346,6 +401,12 @@ def _index_per_file(
     legacy_unstamped = not _uses_single_edge_stamped(g)
     if legacy_unstamped:
         affected.update(_duplicate_uses_files(g))
+    # 71cadd9: pre-suffix-key stores may hold TS refs resolved against the
+    # wrong analysis (or left unresolved). Re-resolve every stored TS ref
+    # file ONCE, on the normal activation/reindex path, with no source edit.
+    ts_unstamped = not _ts_analysis_stamped(g)
+    if ts_unstamped:
+        affected.update(_ts_legacy_files(g, stored))
     affected -= written_rels
     affected -= set(removed_rels)
     affected_files = [rel for rel in sorted(affected) if (repo / rel).is_file()]
@@ -420,6 +481,8 @@ def _index_per_file(
 
     if legacy_unstamped:
         _mark_uses_single_edge(g)  # repair pass landed; no rescan next time
+    if ts_unstamped:
+        _mark_ts_analysis(g)  # TS re-resolution landed; warm runs skip the scan
     return IndexReport(indexed, skipped, removed, n_symbols, n_refs, unresolved)
 
 
