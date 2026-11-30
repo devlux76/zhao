@@ -442,3 +442,41 @@ def test_sdk_testing_reports_broken_metadata():
     failures = check_metadata(broken)
     assert any("language_id" in failure for failure in failures)
     assert any("api_version" in failure for failure in failures)
+
+
+class _OneShotMetadataPack(SyntheticPack):
+    """display_name/extensions succeed once, then raise on later access."""
+
+    def __init__(self, **kwargs) -> None:
+        object.__setattr__(self, "_live_reads", {})
+        super().__init__(**kwargs)
+
+    def __getattribute__(self, name: str):
+        if name in {"display_name", "extensions"}:
+            reads = object.__getattribute__(self, "_live_reads")
+            reads[name] = reads.get(name, 0) + 1
+            if reads[name] > 1:
+                raise AssertionError(f"{name} read more than once")
+        return super().__getattribute__(name)
+
+
+def test_discovery_snapshots_live_metadata_exactly_once():
+    pack = _OneShotMetadataPack(language_id="shot", extensions=(".shot",))
+
+    registry = _discover([FakeEntryPoint("shot", "pkg:s", pack)])
+
+    assert registry.pack_errors == ()
+    assert list(registry.packs) == ["shot"]
+    assert registry.supported_extensions() == frozenset({".shot"})
+    assert registry.pack_for_path("x.shot") is pack
+    assert registry.status() == {
+        "packs": [
+            {
+                "language_id": "shot",
+                "display_name": "Shot",
+                "pack_version": "0.1.0",
+                "extensions": [".shot"],
+            }
+        ],
+        "pack_errors": [],
+    }
