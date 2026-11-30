@@ -1,0 +1,1 @@
+"""Zero-pack core suite: plugin discovery, paths, SDK contracts."""
