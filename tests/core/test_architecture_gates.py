@@ -158,13 +158,20 @@ def test_every_module_imports_first_in_a_fresh_process():
     modules = [_module_name(path) for path in _module_files()]
     assert modules, "no core modules found"
     env = dict(os.environ)
-    env["PYTHONPATH"] = str(SRC) + (
-        os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else ""
-    )
+    # Import through the candidate checkout's src (not src/zhao) and prove in
+    # the subprocess that the module really came from this tree.
+    env["PYTHONPATH"] = str(REPO / "src")
+    expected_root = (REPO / "src" / "zhao").resolve()
     for order in (modules, list(reversed(modules))):
         for module in order:
+            probe = (
+                f"import {module} as _candidate\n"
+                "from pathlib import Path\n"
+                "assert Path(_candidate.__file__).resolve().is_relative_to("
+                f"Path({str(expected_root)!r})), _candidate.__file__\n"
+            )
             result = subprocess.run(
-                [sys.executable, "-c", f"import {module}"],
+                [sys.executable, "-c", probe],
                 cwd=REPO,
                 env=env,
                 capture_output=True,

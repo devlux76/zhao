@@ -6,8 +6,13 @@ incompatible or colliding pack is recorded in ``pack_errors`` and skipped,
 while every healthy pack stays available. Startup never fails because of a
 plugin.
 
-Selection environment variables (comma-separated entry-point names or
-language ids, case-insensitive):
+``zhao.packs`` entry-point names ARE the canonical ``language_id`` values: a
+pack whose declared ``language_id`` differs from its entry-point name is
+rejected as ``invalid_metadata``. Selection therefore filters on the
+entry-point name before any pack module is imported.
+
+Selection environment variables (comma-separated entry-point names, which are
+the canonical language ids, case-insensitive):
 
 * ``ZHAO_ENABLED_PACKS`` -- when set, only listed packs are loaded. The
   literal value ``none`` means "no packs at all".
@@ -77,12 +82,29 @@ class PackRegistry:
         self,
         packs: Mapping[str, BaseLanguagePack] | None = None,
         errors: Sequence[PackError] = (),
+        infos: Mapping[str, PackInfo] | None = None,
     ) -> None:
         self._packs: dict[str, BaseLanguagePack] = dict(packs or {})
         self._errors: tuple[PackError, ...] = tuple(errors)
+        if infos is None:
+            # Direct construction (tests): snapshot the live pack exactly once.
+            # Discovery always passes the snapshots it already validated.
+            infos = {
+                language_id: PackInfo(
+                    language_id,
+                    pack.display_name,
+                    pack.pack_version,
+                    tuple(pack.extensions),
+                )
+                for language_id, pack in self._packs.items()
+            }
+        self._infos: dict[str, PackInfo] = dict(infos)
         self._by_extension: dict[str, BaseLanguagePack] = {}
-        for pack in self._packs.values():
-            for extension in pack.extensions:
+        for info in self._infos.values():
+            pack = self._packs.get(info.language_id)
+            if pack is None:
+                continue
+            for extension in info.extensions:
                 self._by_extension[extension] = pack
 
     # --- packs -----------------------------------------------------------
@@ -113,15 +135,7 @@ class PackRegistry:
     def status(self) -> dict[str, Any]:
         """The ``status`` payload: packs plus structured errors."""
         return {
-            "packs": [
-                PackInfo(
-                    pack.language_id,
-                    pack.display_name,
-                    pack.pack_version,
-                    tuple(pack.extensions),
-                ).as_dict()
-                for pack in self._packs.values()
-            ],
+            "packs": [info.as_dict() for info in self._infos.values()],
             "pack_errors": [error.as_dict() for error in self._errors],
         }
 
@@ -147,10 +161,6 @@ def _selector(raw: str | None) -> frozenset[str] | None:
         part.strip().lower() for part in raw.split(",") if part.strip()
     )
     return frozenset() if NONE_SELECTOR in names else names
-
-
-def _matches(selectors: set[str], selection: frozenset[str]) -> bool:
-    return bool(selectors & selection)
 
 
 def _message(exc: BaseException) -> str:
@@ -190,7 +200,9 @@ class _InvalidMetadata(Exception):
         self.language_id = language_id
 
 
-def _validate_pack(pack: BaseLanguagePack) -> _PackMetadata:
+def _validate_pack(
+    pack: BaseLanguagePack, expected_language_id: str
+) -> _PackMetadata:
     """Read and validate every declared attribute inside a fault boundary.
 
     Attribute access itself is unsafe: an incomplete BaseLanguagePack
@@ -207,6 +219,12 @@ def _validate_pack(pack: BaseLanguagePack) -> _PackMetadata:
         if not isinstance(language_id, str) or not language_id.strip():
             raise _InvalidMetadata(
                 "pack.language_id must be a non-empty string", hint
+            )
+        if hint != expected_language_id:
+            raise _InvalidMetadata(
+                f"pack.language_id {language_id!r} does not match "
+                f"entry-point name {expected_language_id!r}",
+                hint,
             )
         display_name = pack.display_name
         if not isinstance(display_name, str) or not display_name.strip():
@@ -271,6 +289,13 @@ def discover_packs(
 ) -> PackRegistry:
     """Load and validate every selected pack, never raising.
 
+    ``zhao.packs`` entry-point names are the canonical ``language_id``
+    values. Selection filters on ``ep.name`` before ``entry_point.load()``,
+    so a disabled or non-selected entry point is never imported or
+    executed. A loaded pack whose ``language_id`` differs from its
+    entry-point name (case-insensitively) is rejected as
+    ``invalid_metadata``.
+
     ``entry_points`` defaults to ``importlib.metadata.entry_points`` for the
     ``zhao.packs`` group; tests pass fakes with ``name``, ``value`` and
     ``load()``. Entries are processed in ``(name, value)`` order so
@@ -291,6 +316,7 @@ def discover_packs(
     )
 
     registry: dict[str, BaseLanguagePack] = {}
+    infos: dict[str, PackInfo] = {}
     errors: list[PackError] = []
     claimed: dict[str, str] = {}
 
@@ -299,56 +325,38 @@ def discover_packs(
         value = str(entry_point.value)
         entry_name = name.lower()
 
-        # A denylisted entry point is skipped before any import happens.
-        if _matches({entry_name}, disabled):
+        # Selection happens on the canonical name before load(): an excluded
+        # or non-selected entry point must never be imported or executed.
+        if enabled is not None and entry_name not in enabled:
             continue
-        # Selected by name: its own failures are reportable. Selected only by
-        # language_id: it must be loaded first, so a load failure is silent.
-        pre_selected = enabled is None or _matches({entry_name}, enabled)
+        if entry_name in disabled:
+            continue
 
         try:
             pack = _instantiate(entry_point.load())
         except Exception as exc:  # ImportError, RuntimeError, bad factory, ...
-            if pre_selected:
-                errors.append(
-                    PackError("load_failed", name, value, _message(exc))
-                )
-            continue
-
-        if not isinstance(pack, BaseLanguagePack):
-            if pre_selected:
-                errors.append(
-                    PackError(
-                        "load_failed",
-                        name,
-                        value,
-                        "entry point did not produce a BaseLanguagePack",
-                    )
-                )
-            continue
-
-        try:
-            metadata_view = _validate_pack(pack)
-        except _InvalidMetadata as exc:
-            hint = exc.language_id
-            selectors = {entry_name}
-            if hint is not None:
-                selectors.add(hint)
-            if enabled is not None and not _matches(selectors, enabled):
-                continue
-            if _matches(selectors, disabled):
-                continue
-            if not pre_selected and hint is None:
-                continue
             errors.append(
-                PackError("invalid_metadata", name, value, str(exc))
+                PackError("load_failed", name, value, _message(exc))
             )
             continue
 
-        selectors = {entry_name, metadata_view.language_id.lower()}
-        if enabled is not None and not _matches(selectors, enabled):
+        if not isinstance(pack, BaseLanguagePack):
+            errors.append(
+                PackError(
+                    "load_failed",
+                    name,
+                    value,
+                    "entry point did not produce a BaseLanguagePack",
+                )
+            )
             continue
-        if _matches(selectors, disabled):
+
+        try:
+            metadata_view = _validate_pack(pack, entry_name)
+        except _InvalidMetadata as exc:
+            errors.append(
+                PackError("invalid_metadata", name, value, str(exc))
+            )
             continue
 
         if metadata_view.api_version != PACK_API_VERSION:
@@ -371,7 +379,7 @@ def discover_packs(
                     name,
                     value,
                     f"language_id {language_id!r} already provided by "
-                    f"{registry[language_id].display_name!r}",
+                    f"{infos[language_id].display_name!r}",
                 )
             )
             continue
@@ -392,10 +400,16 @@ def discover_packs(
             continue
 
         registry[language_id] = pack
+        infos[language_id] = PackInfo(
+            language_id,
+            metadata_view.display_name,
+            metadata_view.pack_version,
+            metadata_view.extensions,
+        )
         for extension in metadata_view.extensions:
             claimed[extension] = language_id
 
-    return PackRegistry(registry, errors)
+    return PackRegistry(registry, errors, infos=infos)
 
 
 # --- default registry & module-level lookups ------------------------------

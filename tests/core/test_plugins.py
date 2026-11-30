@@ -230,14 +230,16 @@ def test_incompatible_api_version_is_rejected():
 
 
 def test_duplicate_language_id_first_sorted_wins():
+    # Entry-point names are canonical language ids, so a duplicate language_id
+    # is two entry points sharing one name; the lower value wins.
     entries = [
         FakeEntryPoint(
-            "beta",
+            "same",
             "pkg:b",
             factory(language_id="same", extensions=(".b",), display_name="Beta"),
         ),
         FakeEntryPoint(
-            "alpha",
+            "same",
             "pkg:a",
             factory(language_id="same", extensions=(".a",), display_name="Alpha"),
         ),
@@ -247,7 +249,8 @@ def test_duplicate_language_id_first_sorted_wins():
     assert list(registry.packs) == ["same"]
     assert registry.get_pack("same").display_name == "Alpha"
     assert [error.code for error in registry.pack_errors] == ["duplicate_language_id"]
-    assert registry.pack_errors[0].entry_point == "beta"
+    assert registry.pack_errors[0].value == "pkg:b"
+    assert "Alpha" in registry.pack_errors[0].message
 
 
 def test_extension_conflict_first_sorted_pack_wins():
@@ -316,30 +319,6 @@ def test_explicit_empty_registry_never_leaks_ambient_packs():
     assert pack_for_extension(".a", empty) is None
     assert pack_for_path("x.a", empty) is None
     assert get_pack("alpha", empty) is None
-
-
-def test_enabled_packs_match_language_id_when_entry_point_name_differs():
-    loaded: list[str] = []
-
-    class RecordingEntryPoint(FakeEntryPoint):
-        def load(self):
-            loaded.append(self.name)
-            return super().load()
-
-    entries = [
-        RecordingEntryPoint(
-            "dist-alpha", "pkg:a", factory(language_id="alpha", extensions=(".a",))
-        ),
-        RecordingEntryPoint(
-            "dist-beta", "pkg:b", factory(language_id="beta", extensions=(".b",))
-        ),
-    ]
-    registry = _discover(entries, ZHAO_ENABLED_PACKS="alpha")
-
-    assert list(registry.packs) == ["alpha"]
-    assert registry.pack_errors == ()
-    # beta must be loaded to learn its language_id, then filtered out.
-    assert set(loaded) == {"dist-alpha", "dist-beta"}
 
 
 def test_enabled_none_never_loads_an_entry_point():
