@@ -395,9 +395,13 @@ def search(repo: Repo, query: str) -> list[dict]:
     return sorted(hits.values(), key=lambda h: -h["score"])
 
 
-def diagnostics(repo: Repo, file: str) -> dict:
+def diagnostics(repo: Repo, file: str, source: bytes | None = None) -> dict:
     """{parse_errors: [ranges via live reparse], unresolved: [ref records],
     external: [ref records]}.
+
+    ``source`` lets a caller reuse the exact bytes it hashed, so the parse
+    errors and the returned revision always describe one snapshot. When
+    omitted, the live file is read here (normal callers).
 
     bug 5f38e6d: unresolved refs of kind ``external_call`` (Elixir stdlib/dep
     remote calls) are reported in the separate ``external`` list, and the
@@ -406,8 +410,10 @@ def diagnostics(repo: Repo, file: str) -> dict:
     parse_errors: list[dict] = []
     pack = pack_for_path(file)
     p = repo.root / file
-    if pack is not None and p.is_file():
-        tree = pack.parse(p.read_bytes())
+    if source is None and pack is not None and p.is_file():
+        source = p.read_bytes()
+    if pack is not None and source is not None:
+        tree = pack.parse(source)
 
         def scan(node) -> None:
             if node.type == "ERROR" or node.is_missing:

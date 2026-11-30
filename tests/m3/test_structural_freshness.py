@@ -5,9 +5,10 @@ import os
 import pytest
 
 from zhao.indexer import index_repo
-from zhao.read import Repo, outline, status
+from zhao.read import Repo, diagnostics, outline, status
 from zhao.rename import preview_rename
 from zhao.write import (
+    apply_text_edit,
     file_revision,
     preview_batch,
     preview_delete,
@@ -77,6 +78,48 @@ def test_text_edit_uses_live_bytes_without_outline(swapped_repo):
     )
     assert result.ok
     assert result.new_source == OTHER + TARGET.replace(b"return 1", b"return 3")
+
+
+@pytest.mark.parametrize("pin", [False, True])
+def test_text_edit_on_deleted_indexed_file_refuses_stale_revision(build_indexed, pin):
+    """A removed indexed file refuses cleanly in preview AND apply (#75)."""
+    built = build_indexed({PATH: TARGET})
+    repo = Repo(built.g, built.repo)
+    indexed_revision = file_revision(repo, PATH)
+    (built.repo / PATH).unlink()
+    revision = indexed_revision if pin else None
+
+    preview = preview_text_edit(repo, PATH, "return 1", "return 3", revision=revision)
+    assert not preview.ok
+    assert preview.error_code == "stale_revision"
+    assert preview.diff == ""
+
+    applied = apply_text_edit(repo, PATH, "return 1", "return 3", revision=revision)
+    assert not applied.applied
+    assert applied.error_code == "stale_revision"
+
+
+def test_text_edit_unknown_file_stays_unindexed_file(build_indexed):
+    """A never-indexed path is still an unindexed_file, not stale_revision."""
+    built = build_indexed({PATH: TARGET})
+    repo = Repo(built.g, built.repo)
+    preview = preview_text_edit(repo, "ghost.py", "x", "y")
+    assert not preview.ok
+    assert preview.error_code == "unindexed_file"
+    applied = apply_text_edit(repo, "ghost.py", "x", "y")
+    assert not applied.applied
+    assert applied.error_code == "unindexed_file"
+
+
+def test_diagnostics_parses_the_explicit_snapshot(build_indexed):
+    """One snapshot backs both the revision and the live parse (#75 review)."""
+    built = build_indexed({PATH: TARGET})
+    repo = Repo(built.g, built.repo)
+    (built.repo / PATH).write_bytes(b"def target(:\n")
+
+    assert diagnostics(repo, PATH)["parse_errors"]  # the live, broken file
+    snapshot = diagnostics(repo, PATH, source=TARGET)
+    assert snapshot["parse_errors"] == []  # parsed the bytes the caller held
 
 
 def test_stale_outline_cannot_rule_out_a_new_name(swapped_repo):

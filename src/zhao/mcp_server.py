@@ -46,7 +46,9 @@ from zhao.mcp_session import AmbiguousRootError
 from zhao.mcp_session import get_active as _get_active
 from zhao.paths import OutsideRepoError, resolve_target
 from zhao.state import default_state_dir
-from zhao.mcp_wire import _MESSAGES, _err, _ok, _val  # noqa: F401  (_MESSAGES re-exported)
+from zhao.mcp_wire import (
+    _MESSAGES, _disk_revision, _err, _ok, _rel_or_refusal, _val, _write_refusal,
+)  # noqa: F401  (_MESSAGES re-exported)
 
 SURFACE = 1
 
@@ -77,11 +79,6 @@ def _state_dir() -> Path:
     return Path(env) if env else default_state_dir()
 
 
-def _store_dir(repo: read.Repo) -> Path:
-    """Directory holding the Ladybug store FILE (the journal's home)."""
-    return Path(repo.graph.db.database_path).parent
-
-
 # --- wire helpers ------------------------------------------------------------
 
 
@@ -98,20 +95,6 @@ def _active_or_refusal(ctx: Context, root: str | None = None):
     if repo is None:
         return None, _no_active()
     return repo, None
-
-
-def _write_refusal(res) -> CallToolResult:
-    validation = res.validation if res.error_code == "syntax_rejected" else None
-    return _err(
-        res.error_code, candidates=res.candidates or None, validation=validation,
-        callers=res.callers or None, occurrences=res.occurrences or None,
-        check=getattr(res, "check", None),
-    )
-
-
-def _disk_revision(repo: read.Repo, path: str) -> str | None:
-    source = write._read_pre_image(repo.root / path)
-    return write._sha(source) if source is not None else None
 
 
 # --- tools -------------------------------------------------------------------
@@ -179,12 +162,15 @@ def outline(ctx: Context, path: str, root: str | None = None) -> CallToolResult:
     repo, refusal = _active_or_refusal(ctx, root)
     if refusal is not None:
         return refusal
-    rev, symbols = read.indexed_outline(repo, path)
+    rel, refusal = _rel_or_refusal(repo, path)
+    if refusal is not None:
+        return refusal
+    rev, symbols = read.indexed_outline(repo, rel)
     if rev is None:
         return _err("unindexed_file")
-    if _disk_revision(repo, path) != rev:
+    if _disk_revision(repo, rel) != rev:
         return _err("stale_revision")
-    return _ok({"file": path, "revision": rev, "symbols": symbols})
+    return _ok({"file": rel, "revision": rev, "symbols": symbols})
 
 
 @server.tool(
@@ -200,16 +186,19 @@ def inspect(ctx: Context, path: str, name_path: str, root: str | None = None) ->
     repo, refusal = _active_or_refusal(ctx, root)
     if refusal is not None:
         return refusal
-    rev, symbols = read.indexed_outline(repo, path)
+    rel, refusal = _rel_or_refusal(repo, path)
+    if refusal is not None:
+        return refusal
+    rev, symbols = read.indexed_outline(repo, rel)
     if rev is None:
         return _err("unindexed_file")
-    if _disk_revision(repo, path) != rev:
+    if _disk_revision(repo, rel) != rev:
         return _err("stale_revision")
     matches = [s for s in symbols if s["name_path"] == name_path]
     if not matches:
         return _err("unknown_target")
     if len(matches) > 1:
-        return _err("ambiguous_target", candidates=write._candidates(path, matches))
+        return _err("ambiguous_target", candidates=write._candidates(rel, matches))
     return _ok({**matches[0], "revision": rev})
 
 
@@ -301,10 +290,20 @@ def diagnostics(ctx: Context, path: str, root: str | None = None) -> CallToolRes
     repo, refusal = _active_or_refusal(ctx, root)
     if refusal is not None:
         return refusal
-    rev = _disk_revision(repo, path)
-    if rev is None:
+    rel, refusal = _rel_or_refusal(repo, path)
+    if refusal is not None:
+        return refusal
+    indexed_rev = read.indexed_outline(repo, rel)[0]
+    if indexed_rev is None:
         return _err("unindexed_file")
-    return _ok({**read.diagnostics(repo, path), "revision": rev})
+    source = write._read_pre_image(repo.root / rel)
+    if source is None:
+        return _err("stale_revision")
+    disk_rev = write._sha(source)
+    return _ok({
+        **read.diagnostics(repo, rel, source), "revision": disk_rev,
+        "indexed_revision": indexed_rev, "graph_stale": disk_rev != indexed_rev,
+    })
 
 
 @server.tool(

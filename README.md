@@ -66,9 +66,16 @@ uv run zhao images refresh
 
 Refresh pulls the packs' `:latest` images or rebuilds derived images and
 prints the old and new digests. Use the read-only MCP `check` tool on tracked
-files or an explicit file list. For edits, set `apply: true` and `check: true`
-to require a successful check before writing. Checks use local images and
-isolated, read-only source snapshots. See the [check tool contract](docs/tool-surface.md#2-read-tools).
+files or an explicit file list. Over stdio — the supported release surface —
+`check` is trusted-local: an explicit `repo_path` may name any local
+repository, exactly like the CLI, and is not bounded by `activate_repo`. The
+same handler is registered over HTTP, but HTTP is not yet a supported release
+surface for this tool (no active-root gate; auth/concurrency remain in the
+audit, #74). Current built-in checks verify syntax/parse validity only — not
+typechecking or tests. For edits, set `apply: true` and `check: true` to
+require a successful check before writing. Checks use local images and
+isolated, read-only source snapshots. See the
+[check tool contract](docs/tool-surface.md#2-read-tools).
 
 ## License
 

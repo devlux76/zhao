@@ -8,6 +8,7 @@ from mcp_types import CallToolResult, TextContent
 
 from zhao import write
 from zhao.mcp_surface import check_block
+from zhao.paths import OutsideRepoError, resolve_target
 
 
 def _ok(payload) -> CallToolResult:
@@ -26,6 +27,34 @@ _MESSAGES = {
     "outside_active_root": "The target path resolves outside the repo this session activated. Address files inside that root, or activate the repo that owns the file.",
     "ambiguous_root": "Several repos are active on this connection. Pass root=<absolute repo path> to name the one this call is for.",
 }
+
+
+def _rel_or_refusal(repo, path: str):
+    """Normalize ``path`` to the repo-relative graph key before any I/O.
+
+    Read tools share the write tools' active-root resolver (issue #75):
+    ``(relative, None)`` on success, or ``(None, outside_active_root)`` for a
+    traversal, out-of-root absolute, escaping symlink, or unresolvable path.
+    """
+    try:
+        rel, _target = resolve_target(repo.root, path)
+    except OutsideRepoError:
+        return None, _err("outside_active_root")
+    return rel, None
+
+
+def _disk_revision(repo, path: str) -> str | None:
+    source = write._read_pre_image(repo.root / path)
+    return write._sha(source) if source is not None else None
+
+
+def _write_refusal(res) -> CallToolResult:
+    validation = res.validation if res.error_code == "syntax_rejected" else None
+    return _err(
+        res.error_code, candidates=res.candidates or None, validation=validation,
+        callers=res.callers or None, occurrences=res.occurrences or None,
+        check=getattr(res, "check", None),
+    )
 
 
 def _val(v: write.Validation) -> dict:
