@@ -1,9 +1,10 @@
 # Acceptance Test Spec — Zhao Clean Rewrite & Standalone Packs (Issue #79)
 
-Status: v2.0 (Source of Truth) · Author: Carbon · Tests verify
+Status: v2.1 (Source of Truth) · Author: Carbon · Tests verify
 [pack-plugin-split.md](pack-plugin-split.md) per Sol's Revised Architecture
-Decision (#79). Legacy v1 store migrations and v1 internal module parity are
-explicitly **not** release criteria; the gates below define release readiness.
+Decision & Neon's Review (#79). Legacy v1 store migrations and v1 internal
+module parity are explicitly **not** release criteria; the gates below define
+release readiness.
 
 ---
 
@@ -19,7 +20,7 @@ Runs in an environment with **zero `zhao-pack-*` plugins** and **zero
 | CLI `zhao images refresh` | Zero packs with `CheckSpec` | Exit 0 cleanly with informational message (no Docker error) |
 | Repo activation (0 packs) | Repo with `.py`, `.md`, `.toml` files (git and non-git, relative & canonicalized paths) | `activate_repo` succeeds (`files: 0`, `symbols: 0`, `packs: []`) |
 | Path containment | `outline`, `inspect`, `diagnostics`, `text_edit`, `undo` given `../outside` or symlink escape | Refuses `outside_active_root` with zero disk reads/writes outside root |
-| Zero-pack `text_edit` & `undo` | `README.md` or `config.toml` (or unpacked `.py`) | Preview (`apply=False`) returns exact diff & mutates nothing; `apply=True` journals, writes atomically, updates revision; `undo(apply=True)` restores byte-identically |
+| Zero-pack `text_edit` & `undo` | `README.md` or `config.toml` (or unpacked `.py`) | Preview (`revision=None, apply=False`) returns `{ok, revision, diff, bytes_changed}` with pre-image SHA-256 and mutates nothing; `apply=True` pinned to that `revision` journals & writes atomically (refusing `stale_revision` on mismatch); `undo(apply=True)` restores byte-identically |
 | Zero-pack multi-file `apply_batch` | 2 files edited in one transaction; plus 1 failing op case | Success commits under one `batch_id` & undoes atomically; failing op refuses entire batch with zero mutation |
 | Actionable `unsupported_language` | `outline("app.py")`, `inspect`, `replace_body`, `insert_adjacent`, `delete`, `rename`, `diagnostics` with 0 packs | Structured refusal `code: "unsupported_language"` naming `.py` and indicating no language pack is installed |
 | Missing file on disk | File removed before `text_edit` preview or apply | Structured `stale_revision` / `missing_file` refusal (never unhandled `FileNotFoundError`) |
@@ -48,7 +49,7 @@ Runs in an environment with **zero `zhao-pack-*` plugins** and **zero
 
 1. **`zhao.sdk` purity:** AST import scan of `src/zhao/sdk.py` asserts imports
    come **only** from Python stdlib and `tree_sitter` (zero imports from any
-   `zhao.*` module, `ladybug`, or `mcp`).
+   `zhao.*` module, `pytest`, `ladybug`, or `mcp`).
 2. **Zero language marriage in `src/zhao/`:**
    - Zero `tree_sitter_*` or `zhao_pack_*` imports anywhere in `src/zhao/`.
    - Zero `getattr(pack, ...)` probes in `src/zhao/`.
@@ -80,23 +81,27 @@ This is the **primary release gate** for the rewrite:
    - Create a fresh `uv venv` outside all checkouts; install **only**
      `zhao-*.whl`.
    - Start `zhao-mcp` over stdio: verify `status` (`packs: []`), `text_edit`
-     preview/apply/undo on a config file, and `unsupported_language` refusal on
-     `outline("pkg/core.py")`.
+     preview (capturing returned `revision` SHA-256) → apply → undo on a config
+     file, and `unsupported_language` refusal on `outline("pkg/core.py")`.
 3. **Phase 2 — Install Reference Pack #1 (`zhao-pack-python`):**
    - Install `zhao_pack_python-*.whl` into the venv and connect MCP stdio:
      - `status` lists `python` (`extensions: [".py"]`, `pack_errors: []`).
      - `activate_repo` cold-indexes a multi-file Python fixture (`pkg/__init__.py`,
-       `pkg/core.py`, `app.py`, plus an untracked `.py` file).
-     - **Navigate & Resolve:** `where`, `uses`, `impact`, `search`, and
-       `diagnostics` match 100% precision / 100% recall on the resolution corpus
-       (zero false positives on local shadow & ambiguous multi-candidate).
-     - **Address (`inspect`):** returns `revision` + exact symbol `body` slice;
-       unchanged `replace_body` round-trip produces `bytes_changed == 0`.
+       `pkg/core.py`, `app.py`, plus an untracked non-gitignored `.py` file,
+       while skipping gitignored `.py` files).
+     - **Navigate & Resolve:** `outline` returns bounded `signature` headers;
+       `where`, `uses`, `impact`, `search`, and `diagnostics` match 100%
+       precision / 100% recall on the resolution corpus (zero false positives on
+       local shadow & ambiguous multi-candidate).
+     - **Address (`inspect`):** returns `revision` + bounded `signature` + exact
+       symbol `body` slice; unchanged `replace_body` round-trip produces
+       `bytes_changed == 0`.
      - **Structural Edits:** `replace_body`, `insert_adjacent` (+ `collision`
        guard), and `delete` (`has_callers` refusal on live symbol + clean delete
        on unreferenced symbol) pass preview-is-a-promise and I1 byte fidelity.
      - **Cross-file `rename`:** rewrites definition + callers + import source
-       names (preserving aliases); refuses `strict=True` on real dynamic/shadow
+       names (preserving aliases); validates `new_name` via
+       `pack.is_valid_identifier`; refuses `strict=True` on real dynamic/shadow
        code uncertainty; **allows** `strict=True` when the old name appears only
        in a `# comment` or docstring (`is_non_code_span`).
      - **Undo & Graph Identity:** `undo(batch_id=..., apply=True)` restores
@@ -120,16 +125,18 @@ its own separate checkout against `zhao-*.whl` and pass over live MCP:
    `ambiguous_target` on multi-clause `BODY_AMBIGUOUS` and `empty_body` on
    `BODY_EMPTY`; `delete` refuses shared single-line statements
    (`delete_line_has_peers`).
-4. **Elixir rename contracts:** `route` / `test` kinds refuse via
-   `is_renameable_symbol`; `Keeper/note/2` → `record` preserves `/2` via
-   `rename_identifier` / `renamed_name_path`; `defmodule` rename triggers
-   whole-corpus `extra_rename_uncertainty(RenameContext)` with zero Elixir logic
-   in `zhao` core.
+4. **Elixir rename & identifier contracts:** `route` / `test` kinds refuse via
+   `is_renameable_symbol`; trailing `?`/`!` identifiers (`valid?`) pass
+   `is_valid_identifier` without Python `isidentifier()` rejection;
+   `Keeper/note/2` → `record` preserves `/2` via `rename_identifier` /
+   `renamed_name_path`; `defmodule` rename triggers whole-corpus
+   `extra_rename_uncertainty(RenameContext)` with zero Elixir logic in `zhao`
+   core.
 
-### Shared Pack Conformance Harness (`zhao.sdk.testing` or `pytest` plugin)
-Ship a lightweight reusable conformance helper so **every** standalone pack
-repository (`python`, `elixir`, `typescript`, `go`, `java`, …) runs the same
-contract checks in <5 seconds:
+### Shared Pack Conformance Harness (`zhao.sdk_testing`)
+Ship `src/zhao/sdk_testing.py` (`zhao.sdk_testing`, keeping `src/zhao/sdk.py`
+strictly `pytest`-free) so **every** standalone pack repository (`python`,
+`elixir`, `typescript`, `go`, `java`, …) runs the same contract checks in <5 s:
 - Valid `BaseLanguagePack` metadata & `api_version == PACK_API_VERSION`.
 - Tolerant `parse` & `extract` on malformed/truncated bytes (fuzz/property gate).
 - Cold bulk vs. incremental per-file graph shape identity.

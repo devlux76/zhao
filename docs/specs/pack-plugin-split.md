@@ -1,7 +1,7 @@
 # Zhao Clean Rewrite — Standalone Core & Language-Pack Plugin Spec (Issue #79)
 
-Status: v2.0 (Source of Truth) · Author: Carbon · Incorporating Sol's Revised
-Architecture Decision (#79). Acceptance tests:
+Status: v2.1 (Source of Truth) · Author: Carbon · Incorporating Sol's Revised
+Architecture Decision & Neon's Review (#79). Acceptance tests:
 [pack-plugin-split-tests.md](pack-plugin-split-tests.md).
 
 ## 1. Architectural Mandate: Clean Rewrite
@@ -27,10 +27,12 @@ standalone language-pack plugin boundary:
    - Frozen M0 `src/zhao/spike/`, `qdrant-client` in core dependencies,
      `GLYPHON_*` environment fallbacks, `_REGISTRY` monkeypatch shims, and
      v1 500-line horizontal module splits.
-4. **Dogfooding Coexistence Rule:** Keep the existing v1 checkout available for
-   active internal dogfooding while the clean rewrite and reference packs are
-   built in isolated checkouts/branches, cutting `main` over only when the
-   Release Slice Gate passes.
+4. **Dogfooding Coexistence & `v2` Integration Branch:** Keep `main` and the
+   existing v1 checkout untouched for active internal dogfooding. Create an
+   isolated rewrite integration branch **`v2`** (with a dedicated linked
+   worktree for workers, and legacy v1 `state:ready` cards parked before auto
+   planner ticks) so all rewrite Slice PRs target `v2`, cutting `main` over
+   only after the Release Slice Gate passes.
 
 ---
 
@@ -41,7 +43,8 @@ standalone language-pack plugin boundary:
 zhao/
   pyproject.toml            # ONLY: tree-sitter, ladybug, mcp, platformdirs
   src/zhao/
-    sdk.py                  # Public Pack SDK (PACK_API_VERSION = 1; stdlib + tree_sitter ONLY)
+    sdk.py                  # Public Pack SDK (PACK_API_VERSION = 1; stdlib + tree_sitter ONLY, pytest-free)
+    sdk_testing.py          # Reusable pack conformance helpers (`zhao.sdk_testing`)
     plugins.py              # Entry-point discovery, version/conflict isolation
     paths.py                # Canonical root + symlink-safe path containment
     store.py                # Ladybug schema v2, locks, generic per-pack Meta stamps
@@ -98,6 +101,7 @@ class ExtractedSymbol:
     body_start: int
     body_end: int
     body_status: str = BODY_OK
+    signature: str | None = None  # optional override; else derived from source[start_byte:body_start]
 
 @dataclass(frozen=True)
 class ExtractedRef:
@@ -237,6 +241,12 @@ class BaseLanguagePack(ABC):
     def is_renameable_symbol(self, sym: Mapping[str, Any]) -> bool:
         return True
 
+    def is_valid_identifier(self, name: str, kind: str = "") -> bool:
+        """Pack-owned identifier & keyword validation for rename targets
+        (e.g. Elixir allows trailing `?`/`!` and module aliases; Go/TS enforce
+        their own reserved words) so core never hardcodes Python rules."""
+        return bool(name) and name.isidentifier()
+
     def rename_identifier(self, name_path: str) -> str:
         return name_path.rsplit("/", 1)[-1]
 
@@ -285,14 +295,20 @@ class BaseLanguagePack(ABC):
 
 ## 4. Core Engine Semantics (Clean v2 Improvements)
 
-1. **Zero-Pack Core Value:** With zero packs installed, `zhao-mcp` activates
-   any repository, enforces symlink-safe path containment (`outside_active_root`),
-   performs revision-pinned `text_edit` and atomic multi-file `apply_batch` on
-   any regular text/config/code file, and provides full `undo` (`path` or
-   `batch_id`). Calling a pack-dependent tool (`outline`, `inspect`,
-   `replace_body`, `insert_adjacent`, `delete`, `rename`, `diagnostics`) on an
-   extension with no installed pack returns a structured
-   `unsupported_language` refusal naming the file suffix.
+1. **Zero-Pack Core Value & Self-Contained `text_edit` Revisions:** With zero
+   packs installed, `zhao-mcp` activates any repository, enforces symlink-safe
+   path containment (`outside_active_root`), performs revision-pinned
+   `text_edit` and atomic multi-file `apply_batch` on any regular
+   text/config/code file, and provides full `undo` (`path` or `batch_id`).
+   - **Pack-free revision pinning:** `text_edit(..., revision=None,
+     apply=False)` reads the live pre-image (additionally verifying against the
+     indexed hash when the file is indexed) and **returns `revision` (the
+     pre-image SHA-256)** in `{ok, revision, diff, bytes_changed}` so callers
+     pin `revision` directly on `apply=True` without any shell escape.
+   - Calling a pack-dependent tool (`outline`, `inspect`, `replace_body`,
+     `insert_adjacent`, `delete`, `rename`, `diagnostics`) on an extension with
+     no installed pack returns a structured `unsupported_language` refusal
+     naming the file suffix.
 2. **Fault-Isolated Plugin Discovery (`zhao.plugins`):**
    - Loads `importlib.metadata.entry_points(group="zhao.packs")` sorted by
      `(ep.name, ep.value)`, filtered by `ZHAO_ENABLED_PACKS` /
@@ -304,10 +320,18 @@ class BaseLanguagePack(ABC):
    - `status` reports `packs: [{language_id, display_name, pack_version,
      extensions}]` and `pack_errors: [...]`. CLI `zhao packs list [--json]`
      surfaces the same state.
-3. **Self-Contained Retrieve → Inspect → Edit Loop:**
-   - `inspect` returns symbol metadata + `revision` + opt-in pinned `body` (and
-     `signature`/`source` slice from the verified snapshot, `include_body: bool
-     = True` default) so agents never need raw file-read fallbacks.
+3. **Tracked + Untracked Walk & Self-Contained Retrieve → Inspect → Edit Loop:**
+   - **Gitignore-respecting walk (`zhao.indexer`):** Walks both **tracked and
+     untracked** non-ignored regular files beneath `repo.root` (`git ls-files
+     --cached --others --exclude-standard -z` in Git worktrees; `os.scandir`
+     with standard build/venv excludes outside Git) so newly created files are
+     immediately indexable without `git add`.
+   - **Bounded signatures & pinned body slices (`zhao.nav`):** `outline` and
+     `inspect` include a bounded `signature` derived from
+     `source[start_byte:body_start]` (whitespace-normalized/trimmed, or
+     `ExtractedSymbol.signature` when provided by the pack), and `inspect`
+     returns `revision` + opt-in pinned `body` (`include_body: bool = True`
+     default) from the verified snapshot so agents never need raw file reads.
 4. **One Unified Repo Transaction (`zhao.tx`):**
    - Single-file ops (`replace_body`, `insert_adjacent`, `delete`, `text_edit`),
      `apply_batch` (supporting multi-file op lists as well as single-path), and

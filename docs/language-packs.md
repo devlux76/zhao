@@ -36,9 +36,9 @@ class BaseLanguagePack(ABC):
     def reference_name_node(self, node: Node) -> Node | None: ...
     def check_spec(self) -> CheckSpec | None: ...
     # + defaulted addressing/rename hooks (matches_bare_name, sibling_scope,
-    #   rename_identifier, renamed_name_path, is_renameable_symbol,
-    #   is_reexport_import, is_non_code_span, extra_rename_uncertainty —
-    #   see specs/pack-plugin-split.md)
+    #   is_valid_identifier, rename_identifier, renamed_name_path,
+    #   is_renameable_symbol, is_reexport_import, is_non_code_span,
+    #   extra_rename_uncertainty — see specs/pack-plugin-split.md)
 ```
 
 tree-sitter is the source of truth for structure and addressing. The core rule
