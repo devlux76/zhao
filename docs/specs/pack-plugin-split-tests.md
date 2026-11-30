@@ -1,10 +1,9 @@
 # Acceptance Test Spec — Zhao Clean Rewrite & Standalone Packs (Issue #79)
 
-Status: v2.1 (Source of Truth) · Author: Carbon · Tests verify
-[pack-plugin-split.md](pack-plugin-split.md) per Sol's Revised Architecture
-Decision & Neon's Review (#79). Legacy v1 store migrations and v1 internal
-module parity are explicitly **not** release criteria; the gates below define
-release readiness.
+Status: v2.2 (Source of Truth) · Author: Carbon · Tests verify
+[pack-plugin-split.md](pack-plugin-split.md) per Sol & Neon Reviews (#79, #80).
+Legacy v1 store migrations and v1 internal module parity are explicitly **not**
+release criteria; the gates below define release readiness.
 
 ---
 
@@ -81,8 +80,10 @@ This is the **primary release gate** for the rewrite:
    - Create a fresh `uv venv` outside all checkouts; install **only**
      `zhao-*.whl`.
    - Start `zhao-mcp` over stdio: verify `status` (`packs: []`), `text_edit`
-     preview (capturing returned `revision` SHA-256) → apply → undo on a config
-     file, and `unsupported_language` refusal on `outline("pkg/core.py")`.
+     preview (capturing returned `revision` SHA-256) → apply with that `revision`
+     pin → verify an intervening external edit causes a subsequent pinned
+     `apply=True` to refuse `stale_revision` → `undo` on a config file, and
+     `unsupported_language` refusal on `outline("pkg/core.py")`.
 3. **Phase 2 — Install Reference Pack #1 (`zhao-pack-python`):**
    - Install `zhao_pack_python-*.whl` into the venv and connect MCP stdio:
      - `status` lists `python` (`extensions: [".py"]`, `pack_errors: []`).
@@ -99,11 +100,19 @@ This is the **primary release gate** for the rewrite:
      - **Structural Edits:** `replace_body`, `insert_adjacent` (+ `collision`
        guard), and `delete` (`has_callers` refusal on live symbol + clean delete
        on unreferenced symbol) pass preview-is-a-promise and I1 byte fidelity.
-     - **Cross-file `rename`:** rewrites definition + callers + import source
-       names (preserving aliases); validates `new_name` via
-       `pack.is_valid_identifier`; refuses `strict=True` on real dynamic/shadow
-       code uncertainty; **allows** `strict=True` when the old name appears only
-       in a `# comment` or docstring (`is_non_code_span`).
+     - **Cross-file `rename` (inert comments/docstrings vs. runtime-dispatch
+       strings):**
+       - Rewrites definition + callers + import source names (preserving aliases).
+       - Validates `new_name` via `pack.is_valid_identifier` (refusing reserved
+         keywords such as `"def"` / `"return"`).
+       - **Inert mention fixture:** when `old_name` appears outside resolved
+         sites **only** inside a `# comment` or module/def docstring,
+         `rename(..., strict=True)` **succeeds** (`is_non_code_span == True`).
+       - **Runtime-dispatch string fixture:** when `old_name` appears inside an
+         ordinary string literal (e.g. `getattr(obj, "old_name")` or
+         `HANDLERS["old_name"]`), `is_non_code_span` returns `False` and
+         `rename(..., strict=True)` **refuses `scope_uncertain`** with zero
+         mutation.
      - **Undo & Graph Identity:** `undo(batch_id=..., apply=True)` restores
        every file byte-identically and leaves a Ladybug graph identical to a
        fresh cold index of the restored repo.
@@ -125,13 +134,15 @@ its own separate checkout against `zhao-*.whl` and pass over live MCP:
    `ambiguous_target` on multi-clause `BODY_AMBIGUOUS` and `empty_body` on
    `BODY_EMPTY`; `delete` refuses shared single-line statements
    (`delete_line_has_peers`).
-4. **Elixir rename & identifier contracts:** `route` / `test` kinds refuse via
-   `is_renameable_symbol`; trailing `?`/`!` identifiers (`valid?`) pass
-   `is_valid_identifier` without Python `isidentifier()` rejection;
-   `Keeper/note/2` → `record` preserves `/2` via `rename_identifier` /
-   `renamed_name_path`; `defmodule` rename triggers whole-corpus
-   `extra_rename_uncertainty(RenameContext)` with zero Elixir logic in `zhao`
-   core.
+4. **Elixir rename, identifier & dynamic-atom contracts:** `route` / `test`
+   kinds refuse via `is_renameable_symbol`; trailing `?`/`!` identifiers
+   (`valid?`, `save!`) pass `is_valid_identifier` while reserved Elixir words
+   (`fn`, `end`, `do`) refuse; `Keeper/note/2` → `record` preserves `/2` via
+   `rename_identifier` / `renamed_name_path`; inert `# note` / `@doc` mentions
+   pass `strict=True` while runtime dispatch atoms/strings (`apply(Keeper,
+   :note, args)` or `"note"`) refuse `scope_uncertain`; `defmodule` rename
+   triggers whole-corpus `extra_rename_uncertainty(RenameContext)` with zero
+   Elixir logic in `zhao` core.
 
 ### Shared Pack Conformance Harness (`zhao.sdk_testing`)
 Ship `src/zhao/sdk_testing.py` (`zhao.sdk_testing`, keeping `src/zhao/sdk.py`

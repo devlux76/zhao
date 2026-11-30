@@ -1,7 +1,7 @@
 # Zhao Clean Rewrite — Standalone Core & Language-Pack Plugin Spec (Issue #79)
 
-Status: v2.1 (Source of Truth) · Author: Carbon · Incorporating Sol's Revised
-Architecture Decision & Neon's Review (#79). Acceptance tests:
+Status: v2.2 (Source of Truth) · Author: Carbon · Incorporating Sol & Neon
+Reviews (#79, #80). Acceptance tests:
 [pack-plugin-split-tests.md](pack-plugin-split-tests.md).
 
 ## 1. Architectural Mandate: Clean Rewrite
@@ -272,9 +272,13 @@ class BaseLanguagePack(ABC):
         return False
 
     def is_non_code_span(self, tree: Tree, start: int, end: int) -> bool:
-        """True if [start, end) lies inside a comment or string literal, so
-        strict rename treats comment/docstring mentions as informational rather
-        than blocking code-site uncertainty."""
+        """True ONLY if [start, end) lies inside a comment or a pack-proven
+        inert documentation construct (e.g. a Python module/class/function
+        expression-statement docstring or Elixir @doc/@moduledoc text).
+        Ordinary string literals and atoms (e.g. `getattr(obj, "old_name")`,
+        `REGISTRY["old_name"]`, `apply(Mod, :old_name, args)`) MUST return
+        False so potential runtime-dispatch targets remain `scope_uncertain`
+        under `strict=True`."""
         return False
 
     def extra_rename_uncertainty(self, ctx: RenameContext) -> Iterable[UncertaintySite]:
