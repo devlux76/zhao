@@ -1,0 +1,724 @@
+"""Ladybug v2 graph store, recovery locks, per-pack stamps, and parse caches.
+
+Strict downward dependencies: Python stdlib, ``ladybug``, ``zhao.plugins``,
+and ``zhao.sdk`` only (never ``zhao.resolver`` or ``zhao.indexer``).
+"""
+
+from __future__ import annotations
+
+import errno
+import fcntl
+import hashlib
+import threading
+import time
+from collections import OrderedDict
+from contextlib import contextmanager
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Callable, Sequence
+
+import ladybug
+
+from zhao.plugins import PackRegistry, registry as default_registry
+from zhao.sdk import (
+    CALL_REF_KIND,
+    EXTERNAL_REF_KIND,
+    Analysis,
+    BaseLanguagePack,
+    ExtractedImport,
+    ExtractedRef,
+    ExtractedSymbol,
+    Extraction,
+)
+
+STORE_SCHEMA_VERSION = "2"
+SCHEMA_VERSION_KEY = "store_schema_version"
+EXTRACT_STAMP_PREFIX = "pack_extract:"
+RESOLVE_STAMP_PREFIX = "pack_resolve:"
+RESOLVABLE_REF_KINDS = frozenset({CALL_REF_KIND, EXTERNAL_REF_KIND})
+
+_ID_MASK = 0x7FFF_FFFF_FFFF_FFFF
+_LOCK_WAIT_BUDGET = 5.0
+_LOCK_WAIT_INITIAL = 0.05
+_LOCK_WAIT_MAX_DELAY = 1.0
+
+_SCHEMA = (
+    "CREATE NODE TABLE IF NOT EXISTS File("
+    "path STRING, lang STRING, sha256 STRING, mtime_ns INT64, size INT64, "
+    "indexed_at INT64, PRIMARY KEY(path))",
+    "CREATE NODE TABLE IF NOT EXISTS Symbol("
+    "id INT64, file STRING, name_path STRING, kind STRING, "
+    "start_byte INT64, end_byte INT64, body_start INT64, body_end INT64, "
+    "sig_hash STRING, body_status STRING, signature STRING, PRIMARY KEY(id))",
+    "CREATE NODE TABLE IF NOT EXISTS Ref("
+    "id INT64, file STRING, target_name STRING, kind STRING, "
+    "start_byte INT64, end_byte INT64, resolved BOOL, PRIMARY KEY(id))",
+    "CREATE NODE TABLE IF NOT EXISTS Meta(k STRING, v STRING, PRIMARY KEY(k))",
+    "CREATE REL TABLE IF NOT EXISTS DEFINES(FROM File TO Symbol)",
+    "CREATE REL TABLE IF NOT EXISTS USES(FROM Ref TO Symbol)",
+    "CREATE REL TABLE IF NOT EXISTS IN_SYMBOL(FROM Ref TO Symbol)",
+    "CREATE REL TABLE IF NOT EXISTS IMPORTS(FROM File TO File)",
+)
+
+
+class StoreLockedError(RuntimeError):
+    """The store or recovery lock stayed held past the bounded wait budget."""
+
+    def __init__(self, path: str | Path, budget_s: float, detail: str | None = None) -> None:
+        self.path = str(path)
+        self.budget_s = budget_s
+        self.detail = detail
+        msg = f"store lock {self.path} stayed held past {budget_s:g}s"
+        super().__init__(f"{msg} ({detail})" if detail else msg)
+
+
+class _SchemaMismatchError(RuntimeError):
+    def __init__(self, previous: str | None) -> None:
+        self.previous = previous
+        super().__init__(
+            f"store schema version {previous!r} != {STORE_SCHEMA_VERSION!r}"
+        )
+
+
+@dataclass
+class GraphStore:
+    """Embedded Ladybug database handle, per-repo RLock, and warm caches."""
+
+    db: ladybug.Database
+    conn: ladybug.Connection
+    path: Path
+    root: Path | None = None
+    lock: threading.RLock = field(default_factory=threading.RLock)
+    rebuilt: dict[str, Any] | None = None
+    needs_resolve_langs: set[str] = field(default_factory=set)
+    _np_cache: dict[str, list[int]] | None = None
+    _file_cache: dict[str, tuple[str, int, int]] | None = None
+    _ref_cache: dict[str, tuple[list[list[Any]], dict[int, str]]] | None = None
+    _vcache: dict[int, Any] | None = None
+    _files_gen: int = 0
+    _map_memo: dict[tuple[str, str], dict[str, str | None]] | None = None
+    _map_memo_gen: int = -1
+    _module_paths: dict[str, dict[str, set[str]]] | None = None
+    _meta_cache: dict[str, tuple[str, str]] | None = None
+    _defs_cache: dict[str, list[tuple[int, str]]] | None = None
+
+
+# --- Core-owned bounded LRU parse/extract/analyze caches -------------------
+
+_CACHE_LOCK = threading.RLock()
+_SOURCE_MAX = 128
+_ITEM_MAX = 256
+_SOURCE_CACHE: OrderedDict[str, bytes] = OrderedDict()
+_TREE_CACHE: OrderedDict[tuple[str, ...], Any] = OrderedDict()
+_EXTRACT_CACHE: OrderedDict[tuple[str, ...], Extraction] = OrderedDict()
+_ANALYSIS_CACHE: OrderedDict[tuple[str, ...], Analysis] = OrderedDict()
+
+
+def grammar_suffix(path: str) -> str:
+    return Path(path).suffix.lower()
+
+
+def remember_source(source: bytes) -> str:
+    digest = hashlib.sha256(source).hexdigest()
+    with _CACHE_LOCK:
+        _SOURCE_CACHE[digest] = source
+        _SOURCE_CACHE.move_to_end(digest)
+        while len(_SOURCE_CACHE) > _SOURCE_MAX:
+            _SOURCE_CACHE.popitem(last=False)
+    return digest
+
+
+def cached_source(digest: str) -> bytes | None:
+    with _CACHE_LOCK:
+        data = _SOURCE_CACHE.get(digest)
+        if data is not None:
+            _SOURCE_CACHE.move_to_end(digest)
+        return data
+
+
+def _lru_get(cache: OrderedDict, key: tuple[str, ...]) -> Any:
+    with _CACHE_LOCK:
+        hit = cache.get(key)
+        if hit is not None:
+            cache.move_to_end(key)
+        return hit
+
+
+def _lru_put(cache: OrderedDict, key: tuple[str, ...], val: Any) -> Any:
+    with _CACHE_LOCK:
+        cache[key] = val
+        cache.move_to_end(key)
+        while len(cache) > _ITEM_MAX:
+            cache.popitem(last=False)
+    return val
+
+
+def parse_cached(pack: BaseLanguagePack, path: str, source: bytes) -> Any:
+    digest = remember_source(source)
+    key = (pack.language_id, pack.extract_version, path, digest)
+    hit = _lru_get(_TREE_CACHE, key)
+    if hit is not None:
+        return hit
+    return _lru_put(_TREE_CACHE, key, pack.parse(path, source))
+
+
+def extract_cached(pack: BaseLanguagePack, path: str, source: bytes) -> Extraction:
+    digest = remember_source(source)
+    key = (pack.language_id, pack.extract_version, grammar_suffix(path), digest)
+    hit = _lru_get(_EXTRACT_CACHE, key)
+    if hit is not None:
+        return hit
+    tree = parse_cached(pack, path, source)
+    return _lru_put(_EXTRACT_CACHE, key, pack.extract(tree, source))
+
+
+def analyze_cached(pack: BaseLanguagePack, path: str, source: bytes) -> Analysis:
+    digest = remember_source(source)
+    key = (
+        pack.language_id,
+        pack.extract_version,
+        pack.resolution_version,
+        grammar_suffix(path),
+        digest,
+    )
+    hit = _lru_get(_ANALYSIS_CACHE, key)
+    if hit is not None:
+        return hit
+    tree = parse_cached(pack, path, source)
+    return _lru_put(_ANALYSIS_CACHE, key, pack.analyze(tree))
+
+
+def source_for_file(store: GraphStore, file: str, digest: str) -> bytes | None:
+    source = cached_source(digest)
+    if source is not None:
+        return source
+    if store.root is not None:
+        target = store.root / file
+        if target.is_file():
+            try:
+                data = target.read_bytes()
+            except OSError:
+                return None
+            if hashlib.sha256(data).hexdigest() == digest:
+                return data
+    return None
+
+
+# --- Store lifecycle, locks & recovery -------------------------------------
+
+
+def rows(store: GraphStore, query: str, params: dict[str, Any] | None = None) -> list[list[Any]]:
+    with store.lock:
+        result = store.conn.execute(query, params or {})
+        out: list[list[Any]] = []
+        while result.has_next():
+            out.append(result.get_next())
+        return out
+
+
+def close_store(store: GraphStore) -> None:
+    with store.lock:
+        try:
+            store.conn.close()
+        finally:
+            store.db.close()
+
+
+def _is_lock_error(exc: BaseException) -> bool:
+    return isinstance(exc, RuntimeError) and "could not set lock" in str(exc).lower()
+
+
+@contextmanager
+def _recovery_lock(store_path: Path, budget_s: float):
+    lock_path = store_path.with_name(store_path.name + ".recovery.lock")
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    fh = open(lock_path, "a+b")
+    deadline = time.monotonic() + budget_s
+    delay = _LOCK_WAIT_INITIAL
+    try:
+        while True:
+            try:
+                fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except OSError as exc:
+                if exc.errno not in (errno.EACCES, errno.EAGAIN):
+                    raise
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise StoreLockedError(
+                        lock_path, budget_s, detail=str(exc)
+                    ) from exc
+                time.sleep(min(delay, remaining))
+                delay = min(delay * 2, _LOCK_WAIT_MAX_DELAY)
+        yield
+    finally:
+        try:
+            fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+        finally:
+            fh.close()
+
+
+def _open_db_wait(store_path: Path, budget_s: float) -> GraphStore:
+    store_path.parent.mkdir(parents=True, exist_ok=True)
+    deadline = time.monotonic() + budget_s
+    delay = _LOCK_WAIT_INITIAL
+    while True:
+        try:
+            db = ladybug.Database(store_path)
+            return GraphStore(db=db, conn=ladybug.Connection(db), path=store_path)
+        except RuntimeError as exc:
+            if not _is_lock_error(exc):
+                raise
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise StoreLockedError(store_path, budget_s, detail=str(exc)) from exc
+            time.sleep(min(delay, remaining))
+            delay = min(delay * 2, _LOCK_WAIT_MAX_DELAY)
+
+
+def _init_schema(store: GraphStore) -> None:
+    for stmt in _SCHEMA:
+        store.conn.execute(stmt)
+    ver_rows = rows(
+        store, "MATCH (m:Meta {k: $k}) RETURN m.v", {"k": SCHEMA_VERSION_KEY}
+    )
+    if ver_rows:
+        if ver_rows[0][0] != STORE_SCHEMA_VERSION:
+            raise _SchemaMismatchError(str(ver_rows[0][0]))
+    else:
+        has_existing = (
+            rows(store, "MATCH (f:File) RETURN count(f)")[0][0] > 0
+            or rows(store, "MATCH (m:Meta) RETURN count(m)")[0][0] > 0
+        )
+        if has_existing:
+            raise _SchemaMismatchError("1")
+        store.conn.execute(
+            "CREATE (m:Meta {k: $k, v: $v})",
+            {"k": SCHEMA_VERSION_KEY, "v": STORE_SCHEMA_VERSION},
+        )
+    try:
+        store.conn.execute("LOAD EXTENSION FTS")
+    except Exception:
+        try:
+            store.conn.execute("INSTALL FTS")
+            store.conn.execute("LOAD EXTENSION FTS")
+        except Exception as exc:
+            raise RuntimeError(
+                f"Ladybug FTS extension unavailable (offline or load failure): {exc}"
+            ) from exc
+    try:
+        store.conn.execute(
+            "CALL CREATE_FTS_INDEX('Symbol', 'symbol_fts', ['name_path'])"
+        )
+    except Exception as exc:
+        if "already exists" not in str(exc).lower():
+            raise
+
+
+def _quarantine(store_path: Path, reason: str, exc: BaseException, previous: str | None) -> dict[str, Any]:
+    stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
+    quarantined: list[str] = []
+    # Never touch sibling *.journal* files — only the Ladybug WAL and DB path.
+    for src in (store_path.with_name(store_path.name + ".wal"), store_path):
+        if not src.exists():
+            continue
+        dst = src.with_name(f"{src.name}.bad-{stamp}")
+        idx = 1
+        while dst.exists():
+            dst = src.with_name(f"{src.name}.bad-{stamp}.{idx}")
+            idx += 1
+        src.rename(dst)
+        quarantined.append(str(dst))
+    return {
+        "reason": reason,
+        "detail": str(exc),
+        "quarantined": quarantined,
+        "previous_version": previous,
+    }
+
+
+def _rebuild_reason(exc: BaseException, existed_before: bool) -> tuple[str | None, str | None]:
+    if isinstance(exc, _SchemaMismatchError):
+        return "schema_version_mismatch", exc.previous
+    if isinstance(exc, StoreLockedError):
+        return None, None
+    msg = str(exc).lower()
+    if "different version" in msg or "storage version" in msg:
+        return "storage_version_mismatch", None
+    if "wal" in msg and "corrupt" in msg:
+        return "corrupted_wal", None
+    if existed_before and isinstance(exc, RuntimeError) and "fts extension unavailable" not in msg:
+        return "corrupted_store", None
+    return None, None
+
+
+def open_store(
+    store_path: str | Path,
+    *,
+    pack_registry: PackRegistry | None = None,
+    lock_budget_s: float = _LOCK_WAIT_BUDGET,
+) -> tuple[GraphStore, dict[str, Any] | None]:
+    """Open/initialize a v2 Ladybug store, quarantining incompatible/corrupt stores."""
+    path = Path(store_path)
+    rebuilt: dict[str, Any] | None = None
+    with _recovery_lock(path, lock_budget_s):
+        existed = path.exists() or path.with_name(path.name + ".wal").exists()
+        try:
+            store = _open_db_wait(path, lock_budget_s)
+            try:
+                _init_schema(store)
+            except BaseException:
+                close_store(store)
+                raise
+        except Exception as exc:
+            reason, prev = _rebuild_reason(exc, existed)
+            if reason is None:
+                raise
+            rebuilt = _quarantine(path, reason, exc, prev)
+            store = _open_db_wait(path, lock_budget_s)
+            try:
+                _init_schema(store)
+            except BaseException:
+                close_store(store)
+                raise
+    store.rebuilt = rebuilt
+    sync_pack_stamps(store, pack_registry)
+    return store, rebuilt
+
+
+# --- Per-pack extract_version & resolution_version stamps ------------------
+
+
+def _meta_get(store: GraphStore, key: str) -> str | None:
+    res = rows(store, "MATCH (m:Meta {k: $k}) RETURN m.v", {"k": key})
+    return str(res[0][0]) if res else None
+
+
+def _meta_set(store: GraphStore, key: str, value: str) -> None:
+    store.conn.execute("MERGE (m:Meta {k: $k}) SET m.v = $v", {"k": key, "v": value})
+
+
+def sync_pack_stamps(
+    store: GraphStore, pack_registry: PackRegistry | None = None
+) -> None:
+    """Check active packs' ``extract_version`` and ``resolution_version`` stamps."""
+    reg = default_registry() if pack_registry is None else pack_registry
+    with store.lock:
+        for pack in reg.packs.values():
+            lang = pack.language_id
+            ekey = EXTRACT_STAMP_PREFIX + lang
+            if _meta_get(store, ekey) != pack.extract_version:
+                store.conn.execute(
+                    "MATCH (f:File) WHERE f.lang = $lang SET f.sha256 = ''",
+                    {"lang": lang},
+                )
+                reset_warm_maps(store)
+                _meta_set(store, ekey, pack.extract_version)
+            rkey = RESOLVE_STAMP_PREFIX + lang
+            if _meta_get(store, rkey) != pack.resolution_version:
+                store.needs_resolve_langs.add(lang)
+
+
+def mark_pack_resolved(store: GraphStore, lang: str, resolution_version: str) -> None:
+    with store.lock:
+        _meta_set(store, RESOLVE_STAMP_PREFIX + lang, resolution_version)
+        store.needs_resolve_langs.discard(lang)
+
+
+# --- Warm in-memory caches & graph write primitives ------------------------
+
+
+def reset_warm_maps(store: GraphStore) -> None:
+    store._np_cache = None
+    store._file_cache = None
+    store._ref_cache = None
+    store._meta_cache = None
+    store._defs_cache = None
+    store._files_gen += 1
+
+
+def invalidate_symbol_cache(store: GraphStore) -> None:
+    store._np_cache = None
+    store._files_gen += 1
+
+
+def file_map(store: GraphStore) -> dict[str, tuple[str, int, int]]:
+    if store._file_cache is None:
+        store._file_cache = {
+            p: (sha, mt, sz)
+            for p, sha, mt, sz in rows(
+                store, "MATCH (f:File) RETURN f.path, f.sha256, f.mtime_ns, f.size"
+            )
+        }
+    return store._file_cache
+
+
+def file_meta_map(store: GraphStore) -> dict[str, tuple[str, str]]:
+    if store._meta_cache is None:
+        store._meta_cache = {
+            p: (lang, sha)
+            for p, lang, sha in rows(
+                store, "MATCH (f:File) RETURN f.path, f.lang, f.sha256"
+            )
+        }
+    return store._meta_cache
+
+
+def defs_map(store: GraphStore) -> dict[str, list[tuple[int, str]]]:
+    if store._defs_cache is None:
+        out: dict[str, list[tuple[int, str]]] = {}
+        for f, sid, np in rows(
+            store, "MATCH (f:File)-[:DEFINES]->(s:Symbol) RETURN f.path, s.id, s.name_path"
+        ):
+            out.setdefault(f, []).append((sid, np))
+        store._defs_cache = out
+    return store._defs_cache
+
+
+def name_path_map(store: GraphStore) -> dict[str, list[int]]:
+    if store._np_cache is None:
+        out: dict[str, list[int]] = {}
+        for sid, np in rows(store, "MATCH (s:Symbol) RETURN s.id, s.name_path"):
+            out.setdefault(np, []).append(sid)
+        store._np_cache = out
+    return store._np_cache
+
+
+def symbol_signature(source: bytes | None, sym: ExtractedSymbol, limit: int = 240) -> str:
+    """Bounded single-line header signature from pack override or verified source slice."""
+    raw = (
+        sym.signature
+        if sym.signature is not None
+        else (
+            source[sym.start_byte : sym.body_start].decode("utf-8", "replace")
+            if source is not None
+            else ""
+        )
+    )
+    compact = " ".join(raw.split())
+    return compact[:limit]
+
+
+def symbol_id(file: str, sym: ExtractedSymbol) -> int:
+    digest = hashlib.sha256(f"{file}:{sym.name_path}:{sym.start_byte}".encode()).digest()
+    return int.from_bytes(digest[:8]) & _ID_MASK
+
+
+def ref_id(file: str, ref: ExtractedRef) -> int:
+    digest = hashlib.sha256(f"{file}:{ref.target_name}:{ref.start_byte}".encode()).digest()
+    return int.from_bytes(digest[:8]) & _ID_MASK
+
+
+def enclosing_for(symbols: Sequence[ExtractedSymbol], ref: ExtractedRef) -> str | None:
+    if ref.in_symbol is None:
+        return None
+    for s in symbols:
+        if (
+            s.name_path == ref.in_symbol
+            and s.start_byte <= ref.start_byte
+            and ref.end_byte <= s.end_byte
+        ):
+            return ref.in_symbol
+    return None
+
+
+def set_resolved(store: GraphStore, rid: int, target_sid: int | None) -> None:
+    with store.lock:
+        if target_sid is None:
+            store.conn.execute("MATCH (r:Ref {id: $rid}) SET r.resolved = false", {"rid": rid})
+            store.conn.execute("MATCH (r:Ref {id: $rid})-[e:USES]->() DELETE e", {"rid": rid})
+            return
+        if not rows(store, "MATCH (s:Symbol {id: $sid}) RETURN s.id", {"sid": target_sid}):
+            raise ValueError(f"set_resolved: unknown symbol id {target_sid}")
+        store.conn.execute("MATCH (r:Ref {id: $rid}) SET r.resolved = true", {"rid": rid})
+        store.conn.execute(
+            "MATCH (r:Ref {id: $rid})-[e:USES]->(s:Symbol) WHERE s.id <> $sid DELETE e",
+            {"rid": rid, "sid": target_sid},
+        )
+        store.conn.execute(
+            "MATCH (r:Ref {id: $rid}), (s:Symbol {id: $sid}) MERGE (r)-[:USES]->(s)",
+            {"rid": rid, "sid": target_sid},
+        )
+
+
+def replace_file(
+    store: GraphStore,
+    path: str,
+    lang: str,
+    sha256: str,
+    mtime_ns: int,
+    symbols: Sequence[ExtractedSymbol],
+    refs: Sequence[ExtractedRef],
+    imports: Sequence[ExtractedImport],
+    resolve: Callable[[str, ExtractedRef], int | None],
+    imports_mapper: Callable[[str], str | None],
+) -> None:
+    """Atomically replace one file's File/Symbol/Ref nodes and outgoing edges."""
+    with store.lock:
+        source = source_for_file(store, path, sha256)
+        size = -1
+        if store.root is not None:
+            try:
+                size = (store.root / path).stat().st_size
+            except OSError:
+                size = -1
+        conn = store.conn
+        try:
+            invalidate_symbol_cache(store)
+            for cache in (store._file_cache, store._ref_cache, store._meta_cache, store._defs_cache):
+                if cache is not None:
+                    cache.pop(path, None)
+            conn.execute("BEGIN TRANSACTION")
+            conn.execute(
+                "MATCH (f:File {path: $p})-[:DEFINES]->(s:Symbol)<-[:USES]-(r:Ref) "
+                "WHERE r.file <> $p SET r.resolved = false",
+                {"p": path},
+            )
+            conn.execute(
+                "MATCH (f:File {path: $p})-[:DEFINES]->(s:Symbol) DETACH DELETE s", {"p": path}
+            )
+            conn.execute("MATCH (r:Ref {file: $f}) DETACH DELETE r", {"f": path})
+            conn.execute("MATCH (f:File {path: $p})-[e:IMPORTS]->() DELETE e", {"p": path})
+            conn.execute(
+                "MERGE (f:File {path: $p}) "
+                "SET f.lang = $lang, f.sha256 = $sha, f.mtime_ns = $mt, f.size = $size, "
+                "f.indexed_at = $iat",
+                {
+                    "p": path, "lang": lang, "sha": sha256,
+                    "mt": mtime_ns, "size": size, "iat": time.time_ns(),
+                },
+            )
+            sids = [symbol_id(path, s) for s in symbols]
+            if store._file_cache is not None:
+                store._file_cache[path] = (sha256, mtime_ns, size)
+            if store._meta_cache is not None:
+                store._meta_cache[path] = (lang, sha256)
+            if store._defs_cache is not None:
+                store._defs_cache[path] = list(zip(sids, [s.name_path for s in symbols]))
+            store._files_gen += 1
+            if symbols:
+                conn.execute(
+                    "UNWIND range(1, size($ids)) AS i CREATE (s:Symbol {"
+                    "id: $ids[i], file: $files[i], name_path: $nps[i], kind: $kinds[i], "
+                    "start_byte: $sbs[i], end_byte: $ebs[i], body_start: $bss[i], "
+                    "body_end: $bes[i], sig_hash: $sigs[i], body_status: $bsts[i], "
+                    "signature: CASE WHEN $hdrs[i] = '' THEN NULL ELSE $hdrs[i] END})",
+                    {
+                        "ids": sids,
+                        "files": [path] * len(symbols),
+                        "nps": [s.name_path for s in symbols],
+                        "kinds": [s.kind for s in symbols],
+                        "sbs": [s.start_byte for s in symbols],
+                        "ebs": [s.end_byte for s in symbols],
+                        "bss": [s.body_start for s in symbols],
+                        "bes": [s.body_end for s in symbols],
+                        "bsts": [s.body_status for s in symbols],
+                        "sigs": [
+                            hashlib.sha256(source[s.start_byte : s.body_start]).hexdigest()
+                            if source is not None
+                            else ""
+                            for s in symbols
+                        ],
+                        "hdrs": [symbol_signature(source, s) for s in symbols],
+                    },
+                )
+                for sid in sids:
+                    conn.execute(
+                        "MATCH (f:File {path: $p}), (s:Symbol {id: $id}) CREATE (f)-[:DEFINES]->(s)",
+                        {"p": path, "id": sid},
+                    )
+            rids = [ref_id(path, r) for r in refs]
+            if refs:
+                conn.execute(
+                    "UNWIND range(1, size($ids)) AS i CREATE (r:Ref {"
+                    "id: $ids[i], file: $files[i], target_name: $tns[i], kind: $kinds[i], "
+                    "start_byte: $sbs[i], end_byte: $ebs[i], resolved: false})",
+                    {
+                        "ids": rids,
+                        "files": [path] * len(refs),
+                        "tns": [r.target_name for r in refs],
+                        "kinds": [r.kind for r in refs],
+                        "sbs": [r.start_byte for r in refs],
+                        "ebs": [r.end_byte for r in refs],
+                    },
+                )
+            insym_pairs: set[tuple[int, int]] = set()
+            for r, rid in zip(refs, rids):
+                if r.in_symbol is not None:
+                    for s, sid in zip(symbols, sids):
+                        if (
+                            s.name_path == r.in_symbol
+                            and s.start_byte <= r.start_byte
+                            and r.end_byte <= s.end_byte
+                        ):
+                            insym_pairs.add((rid, sid))
+                target = resolve(path, r)
+                if target is not None:
+                    conn.execute("MATCH (r:Ref {id: $rid}) SET r.resolved = true", {"rid": rid})
+                    conn.execute(
+                        "MATCH (r:Ref {id: $rid}), (s:Symbol {id: $sid}) CREATE (r)-[:USES]->(s)",
+                        {"rid": rid, "sid": target},
+                    )
+            for rid, sid in sorted(insym_pairs):
+                conn.execute(
+                    "MATCH (r:Ref {id: $rid}), (s:Symbol {id: $sid}) CREATE (r)-[:IN_SYMBOL]->(s)",
+                    {"rid": rid, "sid": sid},
+                )
+            for imp in imports:
+                target_file = imports_mapper(imp.module)
+                if target_file is not None:
+                    conn.execute(
+                        "MATCH (a:File {path: $p}), (b:File {path: $t}) MERGE (a)-[:IMPORTS]->(b)",
+                        {"p": path, "t": target_file},
+                    )
+            conn.execute("COMMIT")
+            if store._ref_cache is not None:
+                store._ref_cache[path] = (
+                    [
+                        [rid, r.target_name, r.kind, r.start_byte, r.end_byte]
+                        for r, rid in zip(refs, rids)
+                    ],
+                    {
+                        rid: enc
+                        for r, rid in zip(refs, rids)
+                        if (enc := enclosing_for(symbols, r)) is not None
+                    },
+                )
+        except BaseException:
+            try:
+                conn.execute("ROLLBACK")
+            except Exception:
+                pass
+            reset_warm_maps(store)
+            raise
+
+
+def remove_file(store: GraphStore, path: str) -> None:
+    """Remove a File node plus all its Symbols, Refs, and incident edges."""
+    with store.lock:
+        conn = store.conn
+        try:
+            invalidate_symbol_cache(store)
+            for cache in (store._file_cache, store._ref_cache, store._meta_cache, store._defs_cache):
+                if cache is not None:
+                    cache.pop(path, None)
+            conn.execute("BEGIN TRANSACTION")
+            conn.execute(
+                "MATCH (f:File {path: $p})-[:DEFINES]->(s:Symbol)<-[:USES]-(r:Ref) "
+                "WHERE r.file <> $p SET r.resolved = false",
+                {"p": path},
+            )
+            conn.execute(
+                "MATCH (f:File {path: $p})-[:DEFINES]->(s:Symbol) DETACH DELETE s", {"p": path}
+            )
+            conn.execute("MATCH (r:Ref {file: $f}) DETACH DELETE r", {"f": path})
+            conn.execute("MATCH (f:File {path: $p})-[e:IMPORTS]->() DELETE e", {"p": path})
+            conn.execute("MATCH (f:File {path: $p}) DETACH DELETE f", {"p": path})
+            conn.execute("COMMIT")
+        except BaseException:
+            try:
+                conn.execute("ROLLBACK")
+            except Exception:
+                pass
+            reset_warm_maps(store)
+            raise
