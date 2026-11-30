@@ -103,22 +103,23 @@ def _active_or_refusal(ctx: Context, root: str | None = None):
 @server.tool(
     name="activate_repo",
     description=(
-        "Activate a repository (one active repo per client session): open its "
-        "graph and index it (bulk cold / incremental warm). START HERE — the "
-        "navigate -> address -> edit -> validate loop needs an active repo. "
-        "Returns {repo, files, symbols, refs, unresolved, external, stale}. "
-        "An unreadable store (storage-version mismatch or corrupted WAL) is "
-        "quarantined and rebuilt (`rebuilt` notice); only THIS session switches."
+        "Activate a repository: open, index (bulk cold / incremental warm) and "
+        "add it to the roots active on THIS connection. START HERE — the "
+        "navigate -> address -> edit -> validate loop needs one. Several repos "
+        "may be active here; only this connection switches and earlier roots "
+        "stay held, so pass root=<absolute repo path> when more than one is "
+        "active. Returns {repo, files, symbols, refs, unresolved, external, "
+        "stale}. An unreadable store is quarantined and rebuilt (`rebuilt`)."
     ),
     structured_output=False,
 )
 def activate_repo(ctx: Context, path: str) -> CallToolResult:
     try:
         repo = activate_session(ctx, path, _state_dir())
-    except read.StoreLockedError:
-        # m3.md §3.5 (bug 0c93f84): the store lock stayed held past the bounded
-        # wait. Structured refusal; this session's previous repo was released.
-        return _err("store_locked")
+    except read.StoreLockedError as exc:
+        # m3.md §3.5 (bug 0c93f84): bounded wait expired. Carry the lock path
+        # and wait budget (#84) so the refusal is actionable, not a slogan.
+        return _err("store_locked", detail=str(exc))
     payload = {"repo": str(repo.root), **read.status(repo)}
     if repo.rebuilt:
         payload["rebuilt"] = repo.rebuilt

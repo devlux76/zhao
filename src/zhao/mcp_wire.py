@@ -23,7 +23,13 @@ _MESSAGES = {
     "syntax_rejected": "The replacement body does not parse. Fix the code (see validation.errors) and retry.",
     "check_failed": "The container check blocked the write. See check for diagnostics.",
     "unindexed_file": "The path is not in the index. Run activate_repo or reindex, then retry.",
-    "store_locked": "Another process holds this repo's store lock. Wait for it to finish (serialize calls), then retry activate_repo.",
+    "store_locked": (
+        "Another client session or the zhao-mcp server already serving this repo "
+        "holds its store lock. Retry activate_repo once that client releases, or "
+        "address the repo the server already holds by passing root=<absolute repo "
+        "path> on calls instead of re-activating. Calls that name another root are "
+        "unaffected."
+    ),
     "outside_active_root": "The target path resolves outside the repo this session activated. Address files inside that root, or activate the repo that owns the file.",
     "ambiguous_root": "Several repos are active on this connection. Pass root=<absolute repo path> to name the one this call is for.",
 }
@@ -74,6 +80,7 @@ def _err(
     uncertainty=None,
     check=None,
     roots=None,
+    detail: str | None = None,
 ) -> CallToolResult:
     """Structured refusal; actionable attachments live INSIDE ``error``.
 
@@ -92,6 +99,8 @@ def _err(
         envelope["error"]["uncertainty"] = uncertainty
     if roots:
         envelope["error"]["roots"] = roots
+    if detail:
+        envelope["error"]["detail"] = detail
     if validation is not None:  # syntax_rejected: top-level sibling of error
         envelope["validation"] = _val(validation)
     envelope.update(check_block(check))

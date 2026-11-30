@@ -23,9 +23,18 @@ class StoreLockedError(RuntimeError):
     """The store lock stayed held past the bounded activate wait (bug 0c93f84).
 
     Raised by ``activate_repo`` only after the ~5s exponential retry budget is
-    exhausted; the MCP layer maps it to a structured ``store_locked`` refusal.
-    A non-lock open error propagates unchanged (never masked as a lock).
+    exhausted; the MCP layer maps it to a structured ``store_locked`` refusal
+    that carries ``path`` and ``budget_s`` in its detail (#84), never only a
+    static sentence. A non-lock open error propagates unchanged (never masked
+    as a lock).
     """
+
+    def __init__(self, path, budget_s: float, detail: str | None = None) -> None:
+        self.path = str(path)
+        self.budget_s = budget_s
+        self.detail = detail
+        message = f"store lock {self.path} stayed held past {budget_s:g}s"
+        super().__init__(f"{message} ({detail})" if detail else message)
 
 
 # m3.md §3.5: bounded lock-wait/retry in the activate path (~5s, exponential).
@@ -55,7 +64,9 @@ def _open_graph_wait(store: Path) -> Graph:
                 raise
             remaining = deadline - time.monotonic()
             if remaining <= 0:
-                raise StoreLockedError(str(exc)) from exc
+                raise StoreLockedError(
+                    store, _LOCK_WAIT_BUDGET, detail=str(exc)
+                ) from exc
             time.sleep(min(delay, remaining))
             delay = min(delay * 2, _LOCK_WAIT_MAX_DELAY)
 
@@ -120,10 +131,7 @@ def _recovery_lock(store: Path):
                     raise
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
-                    raise StoreLockedError(
-                        f"store recovery lock {path} stayed held past "
-                        f"{_LOCK_WAIT_BUDGET}s"
-                    ) from exc
+                    raise StoreLockedError(path, _LOCK_WAIT_BUDGET) from exc
                 time.sleep(min(delay, remaining))
                 delay = min(delay * 2, _LOCK_WAIT_MAX_DELAY)
         yield

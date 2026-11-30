@@ -29,7 +29,8 @@ import pytest
 from mcp import StdioServerParameters
 
 from zhao.state import repo_store_dir
-from m2.mcp_util import connected, ok, run
+from zhao.store_recovery import _LOCK_WAIT_BUDGET
+from m2.mcp_util import activate, connected, err, ok, run
 
 SAMPLE = b"def ping():\n    return 1\n"
 
@@ -140,7 +141,23 @@ def test_activate_held_past_bound_returns_store_locked(lock_env):
                 assert isinstance(payload, dict), (
                     f"store_locked refusal was not a structured JSON envelope: {raw!r}"
                 )
-                assert payload.get("error", {}).get("code") == "store_locked", payload
+                error = payload.get("error", {})
+                assert error.get("code") == "store_locked", payload
+                # #84: the refusal carries the facts it already had — the lock
+                # path and the wait budget — not only the static sentence.
+                detail = error.get("detail")
+                assert isinstance(detail, str) and detail, (
+                    f"store_locked refusal dropped its detail: {payload}"
+                )
+                assert str(lock_env.store) in detail, (
+                    f"detail names no lock path: {detail!r}"
+                )
+                assert f"{_LOCK_WAIT_BUDGET:g}s" in detail, (
+                    f"detail names no wait budget: {detail!r}"
+                )
+                assert error.get("message") != detail, (
+                    "detail must add facts, not repeat the static message"
+                )
 
         run(body())
     finally:
@@ -172,3 +189,31 @@ def test_activate_waits_for_release_then_succeeds(lock_env):
         run(body())
     finally:
         _release_holder(lock_env, holder)
+
+
+# --- several roots on one connection -> explicit root= -----------------------
+
+
+def test_second_activation_keeps_two_roots_and_names_them(lock_env):
+    """#84: activation adds a root instead of switching; unnamed calls refuse."""
+    other = lock_env.root.parent / "other"
+    other.mkdir()
+    (other / "pong.py").write_bytes(b"def pong():\n    return 2\n")
+    # Roots are echoed as the server resolved them (mcp_session.activate).
+    root_key, other_key = str(lock_env.root.resolve()), str(other.resolve())
+
+    async def body():
+        async with connected(lock_env.params) as (session, _):
+            await ok(session, "activate_repo", {"path": str(lock_env.root)})
+            second = await activate(session, other)
+            assert second["repo"] == other_key
+            assert sorted((await ok(session, "status"))["roots"]) == sorted(
+                [root_key, other_key]
+            )
+            error = await err(session, "where", {"name": "ping"})
+            assert error["code"] == "ambiguous_root", error
+            assert sorted(error["roots"]) == sorted([root_key, other_key]), error
+            qualified = await ok(session, "where", {"name": "pong", "root": other_key})
+            assert "pong" in json.dumps(qualified), qualified
+
+    run(body())
