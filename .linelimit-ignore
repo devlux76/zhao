@@ -1,0 +1,5 @@
+# Files already over the 500-line ratchet and in scope for v2 Slice 1B (#91).
+# Splitting them is not part of this slice; remove entries when they are split.
+src/zhao/indexer.py
+src/zhao/store.py
+tests/core/test_store_and_indexer.py

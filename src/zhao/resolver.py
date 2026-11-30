@@ -137,7 +137,8 @@ def _visible_imports(
     hit = vcache.get(key)
     if hit is None or hit[0] is not bindings:
         module_sites: list[ExtractedImport] = []
-        by_scope: dict[Any, list[ExtractedImport]] = {}
+        # Scope objects (pack-owned) need not be hashable; key buckets by identity.
+        by_scope: dict[int, tuple[Any, list[ExtractedImport]]] = {}
         for sb, _eb, imp in import_sites:
             enc = None
             for sc in bindings.functions:
@@ -147,13 +148,17 @@ def _visible_imports(
             if enc is None:
                 module_sites.append(imp)
             else:
-                by_scope.setdefault(enc, []).append(imp)
+                bucket = by_scope.get(id(enc))
+                if bucket is None:
+                    bucket = (enc, [])
+                    by_scope[id(enc)] = bucket
+                bucket[1].append(imp)
         hit = (bindings, module_sites, by_scope)
         if len(vcache) > 512:
             vcache.clear()
         vcache[key] = hit
     visible = list(hit[1])
-    for sc, sites in hit[2].items():
+    for sc, sites in hit[2].values():
         if sc.start_byte <= ref.start_byte < sc.end_byte:
             visible.extend(sites)
     return visible
@@ -214,17 +219,21 @@ def resolve_core(
     if len(eligible) > 1:
         return None
 
-    # Rule 2: cross-file import / re-export hop; unique symbol id wins.
-    found: set[int] = set()
-    for imp in imports:
-        if t not in imp.names:
-            continue
-        idx = list(imp.names).index(t)
-        source_name = imp.source_names[idx] if idx < len(imp.source_names) else t
-        target = mapper(imp.module)
-        if target is None:
-            continue
-        found.update(target_ids(target, source_name))
+    # Rule 2: cross-file import / re-export hop; refuse unless exactly one
+    # visible import can bind `t` (an unindexed module or star import still
+    # competes, so a known plus unknown candidate never resolves).
+    matching = [imp for imp in imports if t in imp.names or "*" in imp.names]
+    if len(matching) != 1:
+        return None
+    imp = matching[0]
+    if "*" in imp.names or t not in imp.names:
+        return None
+    idx = list(imp.names).index(t)
+    source_name = imp.source_names[idx] if idx < len(imp.source_names) else t
+    target = mapper(imp.module)
+    if target is None:
+        return None
+    found = set(target_ids(target, source_name))
     return next(iter(found)) if len(found) == 1 else None
 
 

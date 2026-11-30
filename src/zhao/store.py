@@ -9,6 +9,7 @@ from __future__ import annotations
 import errno
 import fcntl
 import hashlib
+import json
 import threading
 import time
 from collections import OrderedDict
@@ -45,7 +46,7 @@ _LOCK_WAIT_MAX_DELAY = 1.0
 _SCHEMA = (
     "CREATE NODE TABLE IF NOT EXISTS File("
     "path STRING, lang STRING, sha256 STRING, mtime_ns INT64, size INT64, "
-    "indexed_at INT64, PRIMARY KEY(path))",
+    "indexed_at INT64, imports_json STRING, PRIMARY KEY(path))",
     "CREATE NODE TABLE IF NOT EXISTS Symbol("
     "id INT64, file STRING, name_path STRING, kind STRING, "
     "start_byte INT64, end_byte INT64, body_start INT64, body_end INT64, "
@@ -582,10 +583,11 @@ def replace_file(
             conn.execute(
                 "MERGE (f:File {path: $p}) "
                 "SET f.lang = $lang, f.sha256 = $sha, f.mtime_ns = $mt, f.size = $size, "
-                "f.indexed_at = $iat",
+                "f.indexed_at = $iat, f.imports_json = $ij",
                 {
                     "p": path, "lang": lang, "sha": sha256,
                     "mt": mtime_ns, "size": size, "iat": time.time_ns(),
+                    "ij": json.dumps([imp.module for imp in imports]),
                 },
             )
             sids = [symbol_id(path, s) for s in symbols]
