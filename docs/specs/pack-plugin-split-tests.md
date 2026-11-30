@@ -1,80 +1,136 @@
-# Test Spec — Standalone Language-Pack Plugin Split (Issue #79)
+# Acceptance Test Spec — Zhao Clean Rewrite & Standalone Packs (Issue #79)
 
-Status: draft v1.0 · Author: Carbon · Tests implement
-[pack-plugin-split.md](pack-plugin-split.md).
-Red-first; hermetic (`tmp_path`, `monkeypatch`); all 812+ existing tests must
-stay green across every phase.
+Status: v2.0 (Source of Truth) · Author: Carbon · Tests verify
+[pack-plugin-split.md](pack-plugin-split.md) per Sol's Revised Architecture
+Decision (#79). Legacy v1 store migrations and v1 internal module parity are
+explicitly **not** release criteria; the gates below define release readiness.
 
 ---
 
-## 1. Plugin Discovery & Fault Isolation — `tests/m3/test_pack_discovery.py`
+## 1. Zero-Pack Free Core Suite — `tests/core/`
 
-| Case | Given | Then |
+Runs in an environment with **zero `zhao-pack-*` plugins** and **zero
+`tree-sitter-<lang>` grammar wheels** installed:
+
+| Suite / Case | Given | Required Outcome |
 |---|---|---|
-| Entry-point discovery | Mock `importlib.metadata.entry_points(group="zhao.packs")` returning 2 valid packs | Both registered in deterministic order; `supported_extensions()` is their union; `pack_errors()` is `[]` |
-| Zero packs (`ZHAO_ENABLED_PACKS=none`) | Empty discovery / `ZHAO_ENABLED_PACKS="none"` | `supported_extensions() == frozenset()`; `activate_repo` + `index_repo` succeed with `files=0`; `status` includes `packs=[]`, `pack_errors=[]` |
-| Allowlist & blocklist | `ZHAO_ENABLED_PACKS="python"` or `ZHAO_DISABLED_PACKS="elixir,go"` | Only permitted packs load; disabled extensions return `pack_for_path(...) is None` |
-| Broken entry point import | Entry point raises `ImportError` or `RuntimeError` on load | Server/discovery does **not** raise; healthy packs remain usable; `pack_errors()` records `{entry_point, code: "load_failed", message}` |
-| Incompatible `api_version` | Pack sets `api_version = 999` | Rejected without crash; `pack_errors()` records `code: "incompatible_api_version"` |
-| Extension collision | Two packs both claim `".py"` | First sorted pack wins; second rejected with `code: "extension_conflict"` in `pack_errors()`; never silent overwrite |
-| Core owns source cache | Minimal `BaseLanguagePack` subclass whose `parse()` does **not** call `remember_source` | `parse_source(pack, "x.toy", b"fn a() {}")` populates `cached_source(sha256)` automatically |
-| Thread-safe `ThreadLocalParser` | 8 threads concurrently parsing 50 snippets via one `ThreadLocalParser` | Distinct per-thread `Parser` instances; zero parse corruption or crashes |
-| CLI `zhao packs list` | 0 packs vs. workspace packs installed | Exit code 0; human + `--json` output matches `status()["packs"]` and `pack_errors` |
+| Cold boot & `status` | Fresh MCP stdio session on `zhao-mcp` | `status` returns `surface`, `repo: null`, `packs: []`, `pack_errors: []` |
+| CLI `zhao packs list` | `zhao packs list` & `zhao packs list --json` | Exit 0; JSON returns `{"packs": [], "pack_errors": []}` |
+| CLI `zhao images refresh` | Zero packs with `CheckSpec` | Exit 0 cleanly with informational message (no Docker error) |
+| Repo activation (0 packs) | Repo with `.py`, `.md`, `.toml` files (git and non-git, relative & canonicalized paths) | `activate_repo` succeeds (`files: 0`, `symbols: 0`, `packs: []`) |
+| Path containment | `outline`, `inspect`, `diagnostics`, `text_edit`, `undo` given `../outside` or symlink escape | Refuses `outside_active_root` with zero disk reads/writes outside root |
+| Zero-pack `text_edit` & `undo` | `README.md` or `config.toml` (or unpacked `.py`) | Preview (`apply=False`) returns exact diff & mutates nothing; `apply=True` journals, writes atomically, updates revision; `undo(apply=True)` restores byte-identically |
+| Zero-pack multi-file `apply_batch` | 2 files edited in one transaction; plus 1 failing op case | Success commits under one `batch_id` & undoes atomically; failing op refuses entire batch with zero mutation |
+| Actionable `unsupported_language` | `outline("app.py")`, `inspect`, `replace_body`, `insert_adjacent`, `delete`, `rename`, `diagnostics` with 0 packs | Structured refusal `code: "unsupported_language"` naming `.py` and indicating no language pack is installed |
+| Missing file on disk | File removed before `text_edit` preview or apply | Structured `stale_revision` / `missing_file` refusal (never unhandled `FileNotFoundError`) |
+| Journal & rollback resilience | Fault-inject `OSError` on `atomic_write` (single-file & mid-batch) and on rollback | Unlanded write removes its pending journal row so earlier valid `undo` still works; partial batch rolls back written files; failed rollback returns `rollback_failed` and preserves pre-images |
+| Store version rebuild | Pre-populate store dir with `STORE_SCHEMA_VERSION = "1"` or corrupt bytes + valid journal | `activate_repo` quarantines & rebuilds graph store cleanly (`rebuilt` populated) while preserving SQLite undo journal |
+| HTTP concurrency isolation | Two `asyncio.gather` HTTP sessions against same repo & distinct repos | Per-session active repo isolated; per-repo `RLock` prevents concurrent graph/cache races |
 
 ---
 
-## 2. Core Language-Neutrality & Import-DAG Gate — `tests/m3/test_core_language_neutrality.py`
+## 2. Plugin Loader & Fault Isolation Suite — `tests/core/test_plugins.py`
 
-Replaces and strengthens `tests/m3/test_rename_pack_contract.py`:
-
-| Check | Scope | Assertion |
+| Case | Given | Required Outcome |
 |---|---|---|
-| Zero pack implementations in core | `src/zhao/` (excluding `spike/` if not yet deleted) | No `python.py`, `typescript.py`, `go.py`, `elixir*.py`, `resolve_ts.py`, `elixir_modrename.py`, or `stamp.py` under `src/zhao/` |
-| Zero `tree_sitter_<lang>` or `zhao_pack_<lang>` imports | AST `Import` / `ImportFrom` across all `src/zhao/**/*.py` | Core imports `tree_sitter`, never `tree_sitter_*` or `zhao_pack_*` |
-| Zero language names or extensions in code & Cypher | All string constants (outside module/function docstrings) in `src/zhao/**/*.py` | None equal or contain Cypher literals for `"python"`, `"typescript"`, `"javascript"`, `"go"`, `"elixir"`, `".py"`, `".ts"`, `".tsx"`, `".go"`, `".ex"`, `".exs"`, `"__init__.py"`, `"elixir_extract"`, `"ts_suffix_analysis"` (except documented one-line legacy migration aliases if kept in a dedicated migration table) |
-| Zero `getattr(pack, ...)` probes | AST `Call` walk across `src/zhao/**/*.py` | Zero `getattr(...)` calls whose target is `pack` or `pack_for_path(...)` |
-| Strict `BaseLanguagePack` conformance | Every discovered pack in workspace | `isinstance(pack, BaseLanguagePack)` (or structural `mypy`/`pyright` protocol check) + every method callable with typed return shapes |
-| Fresh-process import order (#29) | Every `.py` module in `src/zhao/` | Subprocess `python -c "import zhao.<mod>"` exits 0 for **every** module individually in alphabetical and reverse-alphabetical order |
+| Entry-point discovery | Mock `entry_points(group="zhao.packs")` with 2 valid `BaseLanguagePack` factories | Deterministic registration; `supported_extensions()` matches union; `pack_errors` empty |
+| Env filtering | `ZHAO_ENABLED_PACKS="python"` / `"none"` and `ZHAO_DISABLED_PACKS="elixir"` | Only allowed packs active; `"none"` yields zero active packs |
+| Broken plugin import/init | Entry point raises `ImportError` or `RuntimeError` | Caught into `pack_errors` (`code: "load_failed"`); server & healthy packs unaffected |
+| `PACK_API_VERSION` mismatch | Pack declares `api_version = 99` | Rejected into `pack_errors` (`code: "incompatible_api_version"`) |
+| Extension collision | Two packs claim `".py"` | First sorted pack wins; second recorded in `pack_errors` (`code: "extension_conflict"`) |
+| Per-pack `extract_version` stamp | Bump SyntheticPack `extract_version` `"1"` → `"2"` on warm store | Only that pack's `File.sha256` rows clear and re-extract; other packs' files skip |
+| Per-pack `resolution_version` stamp | Bump SyntheticPack `resolution_version` `"1"` → `"2"` on warm store | Stored `Ref`s for that pack re-resolve once; cold bulk index stamps `"2"` directly |
+| `ThreadLocalParser` concurrency | 8 threads parsing concurrently through one `ThreadLocalParser` | Distinct per-thread `Parser` instances; zero parse races |
 
 ---
 
-## 3. Generic Per-Pack Store Versioning — `tests/m3/test_pack_store_stamps.py`
+## 3. Static Architecture & Wheel-Hygiene Gates — `tests/core/test_architecture_gates.py`
 
-| Case | Given | Then |
-|---|---|---|
-| `extract_version` bump invalidates only that pack | Repo indexed with `python` (`extract_version="1"`) and `go` (`extract_version="1"`); reopen with `python.extract_version="2"` | Python `File.sha256` cleared and re-extracted on next `index_repo`; Go files skipped (`sha256` preserved); `Meta {k: "pack_extract:python"}` updated to `"2"` |
-| Warm reopen with unchanged `extract_version` | Reopen same store with matching `extract_version` | Zero `File.sha256` resets; `index_repo` skips all files |
-| `resolution_version` bump re-resolves only that pack | Repo indexed with `typescript` (`resolution_version="2"`) and `python`; bump `typescript.resolution_version="3"` | Stored TS `Ref`s re-resolved once on `index_repo`; Python `Ref`s untouched; cold `bulk_index` stamps `"3"` directly |
-| Legacy `elixir_extract = "8"` migration | Store holding `Meta {k: "elixir_extract", v: "8"}` opened after split (`ElixirPack.extract_version == "8"`) | Migrates to `pack_extract:elixir = "8"` without wiping valid v8 hashes; older `"7"` store still clears Elixir hashes as required by existing migration tests |
-| Legacy `ts_suffix_analysis = "1"` migration | Store holding `Meta {k: "ts_suffix_analysis", v: "1"}` | Recognized as satisfied for `resolution_version="2"`; unstamped legacy store still triggers the one-time TS ref repair (#44) |
-
----
-
-## 4. Standalone Wheel & Zero-Pack E2E Smoke — `tests/m3/test_standalone_pack_wheels.py`
-
-Run in CI (and locally via `pytest -m wheel_smoke` or dedicated CI step):
-
-1. **Build wheels:** `uv build --package zhao` and `uv build --package zhao-pack-python` (plus TS, Go, Elixir).
-2. **Wheel hygiene:**
-   - `zhao-*.whl` contains **no** `zhao/spike/*`, **no** `zhao_pack_*`, and its `METADATA` `Requires-Dist` contains **no** `tree-sitter-*` grammar wheels and **no** `qdrant-client`.
-3. **Zero-pack venv smoke:**
-   - Create fresh `uv venv` outside repo; install **only** `zhao-*.whl`.
-   - Run `zhao packs list --json` → `{"packs": [], "pack_errors": []}`.
-   - Connect MCP stdio client to `zhao-mcp`: `status` → `packs: []`; `activate_repo` on a sample Python repo → `files: 0, symbols: 0`; `outline("app.py")` refuses cleanly without crashing.
-4. **Dynamic plugin install smoke:**
-   - Install `zhao_pack_python-*.whl` into the **same** venv.
-   - Restart `zhao-mcp` → `status` lists `python` pack; `activate_repo` indexes `app.py`; `outline` → `inspect` → `replace_body(apply=False)` → `replace_body(apply=True)` → `undo(apply=True)` round-trips byte-identically.
+1. **`zhao.sdk` purity:** AST import scan of `src/zhao/sdk.py` asserts imports
+   come **only** from Python stdlib and `tree_sitter` (zero imports from any
+   `zhao.*` module, `ladybug`, or `mcp`).
+2. **Zero language marriage in `src/zhao/`:**
+   - Zero `tree_sitter_*` or `zhao_pack_*` imports anywhere in `src/zhao/`.
+   - Zero `getattr(pack, ...)` probes in `src/zhao/`.
+   - Zero non-docstring string literals matching language ids (`"python"`,
+     `"typescript"`, `"javascript"`, `"go"`, `"elixir"`), pack extensions
+     (`".py"`, `".ts"`, `".tsx"`, `".go"`, `".ex"`, `".exs"`), or language
+     filenames (`"__init__.py"`).
+3. **Strict downward import DAG:** Subprocess `python -c "import zhao.<mod>"`
+   exits 0 for every module in `src/zhao/` individually in forward and reverse
+   alphabetical order.
+4. **Core wheel inspection (`uv build`):**
+   - `zhao-*.whl` `METADATA` `Requires-Dist` lists **only** `tree-sitter`,
+     `ladybug`, `mcp`, `platformdirs` (zero `tree-sitter-*`, zero
+     `qdrant-client`).
+   - Wheel archive contains only `zhao/*` and `zhao-*.dist-info/*` (no `spike/`,
+     no pack modules).
 
 ---
 
-## 5. Checklist of Existing Tests Importing Pack Internals
+## 4. Release Slice E2E Gate (Separate Checkouts → Wheels → Live MCP)
 
-Builders moving modules into `packages/zhao-pack-*/` must update (or provide thin test-only re-exports for) these exact call sites:
+This is the **primary release gate** for the rewrite:
 
-1. `tests/m1/test_m14.py:418,444` — uses `zhao.packs._REGISTRY`; keep `_REGISTRY` / `register_pack` in `zhao.packs`.
-2. `tests/m1/test_review_fixes.py:255` — imports `analyze_bindings` from `zhao.packs.python` → `zhao_pack_python.python`.
-3. `tests/m1/test_pack_elixir.py:13,454` & `tests/m1/test_elixir_gen_dispatch.py:27,267` — imports `LOCAL_HOP`, `target_ids`, `_walk` from `zhao.packs.elixir*` → `zhao_pack_elixir.*`.
-4. `tests/m3/test_body_status_migration.py:22,67`, `tests/m3/test_elixir_exunit.py:18`, `tests/m3/test_elixir_plug_guard.py:20` — imports `ELIXIR_EXTRACT_STAMP` / `invalidate_stale_elixir` from `zhao.stamp` → update to assert `ElixirPack.extract_version` and generic `Meta` stamp migration (note `test_body_status_migration.py:67` checks historic git archive commit, which remains valid).
-5. `tests/test_check_images.py:5` & `tests/test_container_check.py:146,231` — imports `CheckSpec` (`zhao.pack_api`) and `PYTHON_CHECK` (`zhao_pack_python.checks`).
-6. `eval/dogfood/tasks-m3.json:91` — references `src/zhao/packs/__init__.py` (`pack_for_path`); keep `pack_for_path` in `src/zhao/packs/__init__.py`.
-7. `tests/test_rebrand.py:36-38` — asserts `tool.hatch.build.targets.wheel.packages == ["src/zhao"]`; keep `packages = ["src/zhao"]` in root `pyproject.toml` and use `exclude = ["src/zhao/spike"]` for wheel hygiene.
+1. **Isolated builds from separate checkouts:**
+   - Build `zhao-*.whl` from the `zhao` core checkout.
+   - From a **separate checkout** (no shared `uv` workspace or relative path
+     imports), build `zhao_pack_python-*.whl` against `zhao-*.whl`.
+2. **Phase 1 — Fresh Zero-Pack Install:**
+   - Create a fresh `uv venv` outside all checkouts; install **only**
+     `zhao-*.whl`.
+   - Start `zhao-mcp` over stdio: verify `status` (`packs: []`), `text_edit`
+     preview/apply/undo on a config file, and `unsupported_language` refusal on
+     `outline("pkg/core.py")`.
+3. **Phase 2 — Install Reference Pack #1 (`zhao-pack-python`):**
+   - Install `zhao_pack_python-*.whl` into the venv and connect MCP stdio:
+     - `status` lists `python` (`extensions: [".py"]`, `pack_errors: []`).
+     - `activate_repo` cold-indexes a multi-file Python fixture (`pkg/__init__.py`,
+       `pkg/core.py`, `app.py`, plus an untracked `.py` file).
+     - **Navigate & Resolve:** `where`, `uses`, `impact`, `search`, and
+       `diagnostics` match 100% precision / 100% recall on the resolution corpus
+       (zero false positives on local shadow & ambiguous multi-candidate).
+     - **Address (`inspect`):** returns `revision` + exact symbol `body` slice;
+       unchanged `replace_body` round-trip produces `bytes_changed == 0`.
+     - **Structural Edits:** `replace_body`, `insert_adjacent` (+ `collision`
+       guard), and `delete` (`has_callers` refusal on live symbol + clean delete
+       on unreferenced symbol) pass preview-is-a-promise and I1 byte fidelity.
+     - **Cross-file `rename`:** rewrites definition + callers + import source
+       names (preserving aliases); refuses `strict=True` on real dynamic/shadow
+       code uncertainty; **allows** `strict=True` when the old name appears only
+       in a `# comment` or docstring (`is_non_code_span`).
+     - **Undo & Graph Identity:** `undo(batch_id=..., apply=True)` restores
+       every file byte-identically and leaves a Ladybug graph identical to a
+       fresh cold index of the restored repo.
+
+---
+
+## 5. Second-Pack SDK Freeze Gate (`zhao-pack-elixir`, Separate Checkout)
+
+Before `PACK_API_VERSION = 1` is declared frozen, build `zhao-pack-elixir` from
+its own separate checkout against `zhao-*.whl` and pass over live MCP:
+
+1. **Indexed-module resolution (`uses_indexed_modules = True`):** resolves
+   `defmodule` definitions living in non-conventional file paths; refuses
+   ambiguously duplicated modules (0-FP).
+2. **Arity & bare-name addressing:** `where("note")` finds `Keeper/note/2`;
+   `uses("Keeper/note/2")` reports callers and excludes `def` clause heads
+   (`is_declaration_head`).
+3. **Multi-clause & peer-line write guards:** `replace_body` refuses
+   `ambiguous_target` on multi-clause `BODY_AMBIGUOUS` and `empty_body` on
+   `BODY_EMPTY`; `delete` refuses shared single-line statements
+   (`delete_line_has_peers`).
+4. **Elixir rename contracts:** `route` / `test` kinds refuse via
+   `is_renameable_symbol`; `Keeper/note/2` → `record` preserves `/2` via
+   `rename_identifier` / `renamed_name_path`; `defmodule` rename triggers
+   whole-corpus `extra_rename_uncertainty(RenameContext)` with zero Elixir logic
+   in `zhao` core.
+
+### Shared Pack Conformance Harness (`zhao.sdk.testing` or `pytest` plugin)
+Ship a lightweight reusable conformance helper so **every** standalone pack
+repository (`python`, `elixir`, `typescript`, `go`, `java`, …) runs the same
+contract checks in <5 seconds:
+- Valid `BaseLanguagePack` metadata & `api_version == PACK_API_VERSION`.
+- Tolerant `parse` & `extract` on malformed/truncated bytes (fuzz/property gate).
+- Cold bulk vs. incremental per-file graph shape identity.
+- 8-thread concurrent `parse` + `extract` + `analyze` stress check.

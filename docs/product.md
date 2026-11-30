@@ -48,7 +48,7 @@ and service contracts rather than entangling core internals.
 
 - **The razor** — the full structural engine (`zhao` / `zhao-mcp`): embedded
   Ladybug graph, conservative resolution engine, structural byte-splice editing,
-  validation gate, undo journal, and the public Pack SDK (`zhao.pack_api`).
+  validation gate, undo journal, and the public Pack SDK (`zhao.sdk`).
   Ships free and works in `none` embedding mode ([embeddings.md](embeddings.md)).
 - **Language-pack blades (`zhao-pack-<lang>`)** — standalone, separately
   packaged and separately marketed plugins discovered via standard entry points
@@ -71,7 +71,7 @@ configs stay free so adoption of the core engine is frictionless.
 
 The **Zhao core engine** (`zhao`) and reference harness adapters are dedicated
 to the **public domain**: no copyright is claimed on the core engine, maximizing
-frictionless adoption of the runtime and `zhao.pack_api` plugin standard. The
+frictionless adoption of the runtime and `zhao.sdk` plugin standard. The
 name **Zhao** is fixed.
 
 **Standalone language packs (`zhao-pack-*`) are separate distributions** with
@@ -85,7 +85,7 @@ core's public-domain status ([supply-chain.md](supply-chain.md)).
 - Core (`zhao`) stays language-neutral, free, and operational with zero
   language packs or paid services installed.
 - Paid/marketed layers attach exclusively at clean public seams:
-  1. `zhao.pack_api` + `entry_points(group="zhao.packs")` for language packs
+  1. `zhao.sdk` + `entry_points(group="zhao.packs")` for language packs
      ([specs/pack-plugin-split.md](specs/pack-plugin-split.md)).
   2. The embedding provider interface ([embeddings.md](embeddings.md)).
   3. The batch report/journal event stream ([edit-engine.md](edit-engine.md)).

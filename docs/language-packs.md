@@ -1,17 +1,18 @@
 # Zhao — Language Packs
 
-Status: draft v0.3 · Standalone per-language plugins (`zhao-pack-<lang>`)
-discovered via `importlib.metadata.entry_points(group="zhao.packs")`. The core
-Zhao engine (`zhao`) ships free with zero bundled grammars; each language pack
-is packaged and marketed separately against the public `zhao.pack_api` SDK.
-Full plugin contract, store-stamp versioning, and migration spec:
-**[specs/pack-plugin-split.md](specs/pack-plugin-split.md)** (tests:
+Status: draft v2.0 · Standalone per-language plugins (`zhao-pack-<lang>`) built
+from separate checkouts/repositories and discovered via
+`importlib.metadata.entry_points(group="zhao.packs")`. The core Zhao engine
+(`zhao`) ships free with zero bundled grammars; each language pack is packaged,
+licensed, and marketed separately against the public `zhao.sdk` API.
+Clean-rewrite specification (source of truth):
+**[specs/pack-plugin-split.md](specs/pack-plugin-split.md)** (acceptance tests:
 [specs/pack-plugin-split-tests.md](specs/pack-plugin-split-tests.md)).
 
-## 1. Pack contract (`zhao.pack_api`, `PACK_API_VERSION = 1`)
+## 1. Pack contract (`zhao.sdk`, `PACK_API_VERSION = 1`)
 
-Every pack subclasses `BaseLanguagePack` (or satisfies the full typed
-`LanguagePack` protocol — zero `getattr` probes in core):
+Every pack subclasses `BaseLanguagePack` (zero `getattr` probes in core; core
+owns all source/tree/analysis caching):
 
 ```python
 class BaseLanguagePack(ABC):
@@ -23,26 +24,27 @@ class BaseLanguagePack(ABC):
     resolution_version: str = "1"
     extensions: tuple[str, ...]
     uses_indexed_modules: bool = False
+    default_indent: str = "    "
 
-    def parse(self, source: bytes) -> Tree: ...
-    def parse_path(self, path: str, source: bytes) -> Tree: ...
+    def parse(self, path: str, source: bytes) -> Tree: ...
     def extract(self, tree: Tree, source: bytes) -> Extraction: ...
     def analyze(self, tree: Tree) -> Analysis: ...
-    def module_candidates(self, file: str, module: str) -> list[str]: ...
+    def module_candidates(self, file: str, module: str) -> Sequence[str]: ...
     def map_module(self, file: str, module: str, exists: Callable[[str], bool]) -> str | None: ...
-    def target_ids(self, file: str, name: str, plain_ids, analysis_for, hop_mapper) -> list[int]: ...
+    def target_ids(self, file: str, name: str, plain_ids, analysis_for, hop_mapper) -> Sequence[int]: ...
     def definition_name_range(self, tree: Tree, byte: int) -> tuple[int, int] | None: ...
     def reference_name_node(self, node: Node) -> Node | None: ...
     def check_spec(self) -> CheckSpec | None: ...
     # + defaulted addressing/rename hooks (matches_bare_name, sibling_scope,
     #   rename_identifier, renamed_name_path, is_renameable_symbol,
-    #   is_reexport_import, extra_rename_uncertainty — see pack-plugin-split.md)
+    #   is_reexport_import, is_non_code_span, extra_rename_uncertainty —
+    #   see specs/pack-plugin-split.md)
 ```
 
 tree-sitter is the source of truth for structure and addressing. The core rule
 engine resolves references; everything uncertain is reported, never guessed (I2).
-Packs depend only on `zhao.pack_api`, `tree-sitter`, and their grammar wheel;
-core never imports any pack package.
+Packs depend only on `zhao` (`zhao.sdk`), `tree-sitter`, and their grammar
+wheel; core never imports any pack package.
 
 ### Container checks
 
