@@ -117,11 +117,11 @@ def imports_mapper_for(
 
 
 def _visible_imports(
-    bindings: Any,
-    import_sites: Sequence[tuple[int, int, ExtractedImport]],
+    analysis: Analysis,
     ref: ExtractedRef,
     vcache: dict[int, Any] | None = None,
 ) -> list[ExtractedImport]:
+    bindings, import_sites = analysis.bindings, analysis.import_sites
     if vcache is None:
         visible: list[ExtractedImport] = []
         for sb, _eb, imp in import_sites:
@@ -133,9 +133,11 @@ def _visible_imports(
             if enc is None or (enc.start_byte <= ref.start_byte < enc.end_byte):
                 visible.append(imp)
         return visible
-    key = id(bindings)
+    # Analyses may share one bindings object with different import sites, so
+    # key by the complete analysis identity and keep a strong reference to it.
+    key = id(analysis)
     hit = vcache.get(key)
-    if hit is None or hit[0] is not bindings:
+    if hit is None or hit[0] is not analysis:
         module_sites: list[ExtractedImport] = []
         # Scope objects (pack-owned) need not be hashable; key buckets by identity.
         by_scope: dict[int, tuple[Any, list[ExtractedImport]]] = {}
@@ -153,7 +155,7 @@ def _visible_imports(
                     bucket = (enc, [])
                     by_scope[id(enc)] = bucket
                 bucket[1].append(imp)
-        hit = (bindings, module_sites, by_scope)
+        hit = (analysis, module_sites, by_scope)
         if len(vcache) > 512:
             vcache.clear()
         vcache[key] = hit
@@ -174,8 +176,8 @@ def resolve_core(
 ) -> int | None:
     """Pure conservative zero-false-positive resolution rule engine."""
     t = ref.target_name
-    bindings, import_sites = analysis.bindings, analysis.import_sites
-    imports = _visible_imports(bindings, import_sites, ref, vcache)
+    bindings = analysis.bindings
+    imports = _visible_imports(analysis, ref, vcache)
 
     # Rule 0a: enclosing function scope local/param/star shadow.
     for scope in bindings.functions:

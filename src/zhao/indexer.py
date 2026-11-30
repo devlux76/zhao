@@ -18,6 +18,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterable
 
+from zhao.graphdeps import repair_imports, reverse_importers
 from zhao.paths import canonical_root, contains
 from zhao.plugins import (
     PackRegistry,
@@ -398,103 +399,6 @@ def _count_unresolved(store: GraphStore) -> int:
     )
 
 
-def _reverse_importers(store: GraphStore, seeds: Iterable[str]) -> set[str]:
-    """Cycle-safe transitive reverse `IMPORTS` closure of `seeds`."""
-    start = {p for p in seeds if p}
-    seen = set(start)
-    frontier = set(start)
-    while frontier:
-        nxt = {
-            r[0]
-            for r in rows(
-                store,
-                "MATCH (a:File)-[:IMPORTS]->(b:File) WHERE b.path IN $fs RETURN a.path",
-                {"fs": sorted(frontier)},
-            )
-        }
-        frontier = nxt - seen
-        seen |= frontier
-    return seen - start
-
-
-def _repair_imports(store: GraphStore, reg: PackRegistry) -> set[str]:
-    """Recompute `IMPORTS` edges from persisted module specifiers (no disk reads)."""
-    changed: set[str] = set()
-    for path, _lang, raw in rows(
-        store, "MATCH (f:File) RETURN f.path, f.lang, f.imports_json"
-    ):
-        if not raw:
-            continue
-        try:
-            modules = json.loads(raw)
-        except (TypeError, ValueError):
-            continue
-        if not isinstance(modules, list) or not modules:
-            continue
-        mapper = imports_mapper_for(store, path, reg)
-        want = {t for t in (mapper(str(m)) for m in modules) if t is not None}
-        have = {
-            r[0]
-            for r in rows(
-                store,
-                "MATCH (a:File {path: $p})-[:IMPORTS]->(b:File) RETURN b.path",
-                {"p": path},
-            )
-        }
-        add, drop = want - have, have - want
-        if not add and not drop:
-            continue
-        with store.lock:
-            store.conn.execute("BEGIN TRANSACTION")
-            try:
-                for t in sorted(drop):
-                    store.conn.execute(
-                        "MATCH (a:File {path: $p})-[e:IMPORTS]->(b:File {path: $t}) DELETE e",
-                        {"p": path, "t": t},
-                    )
-                for t in sorted(add):
-                    store.conn.execute(
-                        "MATCH (a:File {path: $p}), (b:File {path: $t}) MERGE (a)-[:IMPORTS]->(b)",
-                        {"p": path, "t": t},
-                    )
-                store.conn.execute("COMMIT")
-            except BaseException:
-                try:
-                    store.conn.execute("ROLLBACK")
-                except Exception:
-                    pass
-                raise
-        changed.add(path)
-    return changed
-
-
-def _refresh_candidates(store: GraphStore) -> set[str]:
-    """Stored files with refs that a module-membership change could re-resolve."""
-    ref_files = {
-        r[0] for r in rows(store, "MATCH (r:Ref) RETURN DISTINCT r.file")
-    }
-    if not ref_files:
-        return set()
-    candidates = {
-        r[0]
-        for r in rows(
-            store, "MATCH (r:Ref) WHERE r.resolved = false RETURN DISTINCT r.file"
-        )
-    }
-    candidates |= {
-        p
-        for p, raw in rows(store, "MATCH (f:File) RETURN f.path, f.imports_json")
-        if raw and raw != "[]"
-    }
-    candidates |= {
-        r[0]
-        for r in rows(
-            store, "MATCH (a:File)-[:IMPORTS]->(b:File) RETURN DISTINCT a.path"
-        )
-    }
-    return ref_files & candidates
-
-
 def _apply_resolution_stamps(store: GraphStore, reg: PackRegistry) -> None:
     pending = set(store.needs_resolve_langs)
     if not pending:
@@ -558,7 +462,7 @@ def _index_per_file(
                 prior_modules[pack.language_id] = modules_by_file(store, pack.language_id)
 
     # Collect importers while the removed files' incoming edges still exist.
-    importers_to_refresh = _reverse_importers(store, removed_paths)
+    importers_to_refresh = reverse_importers(store, removed_paths)
 
     written: list[tuple[str, tuple[Any, ...], dict[int, int | None]]] = []
     skipped = symbols_n = refs_n = 0
@@ -626,9 +530,9 @@ def _index_per_file(
         )
 
     if membership_changed:
-        # Materialize persisted import specifiers before walking reverse edges.
-        _repair_imports(store, reg)
-        extra_refresh = _refresh_candidates(store) & walk_paths
+        # Re-resolve only sources whose stored import mapping actually changed.
+        changed_imports = repair_imports(store, reg)
+        extra_refresh = changed_imports & walk_paths
     else:
         extra_refresh = {
             r[0]
@@ -636,7 +540,7 @@ def _index_per_file(
                 store, "MATCH (r:Ref) WHERE r.resolved = false RETURN DISTINCT r.file"
             )
         } & walk_paths
-    importers_to_refresh |= _reverse_importers(store, written_set | removed_paths)
+    importers_to_refresh |= reverse_importers(store, written_set | removed_paths)
     extra_refresh |= importers_to_refresh & walk_paths
     extra_refresh -= written_set
     for rel in sorted(extra_refresh):
@@ -688,7 +592,7 @@ def index_paths(
             disk_path = root / rel
             if pack is None or not disk_path.is_file():
                 if rel in stored:
-                    importers |= _reverse_importers(store, {rel})
+                    importers |= reverse_importers(store, {rel})
                     remove_file(store, rel)
                     removed_paths.add(rel)
                     removed += 1
@@ -699,7 +603,7 @@ def index_paths(
                 st = disk_path.stat()
             except OSError:
                 if rel in stored:
-                    importers |= _reverse_importers(store, {rel})
+                    importers |= reverse_importers(store, {rel})
                     remove_file(store, rel)
                     removed_paths.add(rel)
                     removed += 1
@@ -758,16 +662,12 @@ def index_paths(
                 current=per_ref,
             )
 
-        if membership_changed:
-            # Materialize persisted import specifiers before walking reverse edges.
-            _repair_imports(store, reg)
-        importers |= _reverse_importers(store, written_set | removed_paths)
+        changed_imports = repair_imports(store, reg) if membership_changed else set()
+        importers |= reverse_importers(store, written_set | removed_paths)
         current_stored = set(file_map(store))
-        affected = importers & current_stored
-        if membership_changed:
-            # Only re-resolve files whose stored refs could actually change;
-            # reads stay bounded to the affected set (no full-repo hashing).
-            affected |= _refresh_candidates(store) & current_stored
+        # Re-resolve changed import mappings plus both reverse closures; never
+        # blanket-refresh unrelated unresolved or already-resolved files.
+        affected = (importers | changed_imports) & current_stored
         affected -= written_set
         _refresh_stored_files(store, affected, reg)
         _apply_resolution_stamps(store, reg)
