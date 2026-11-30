@@ -18,7 +18,7 @@ from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from typing import Any, Callable, Collection, Iterable, Mapping, Protocol, Sequence
 
-from tree_sitter import Node, Parser, Tree
+from tree_sitter import Language, Node, Parser, Tree
 
 PACK_API_VERSION = 1
 
@@ -300,7 +300,16 @@ class ThreadLocalParser:
         """This thread's parser instance (created on first use)."""
         parser = self._local.__dict__.get("parser")
         if parser is None:
-            parser = self._language() if callable(self._language) else Parser(self._language)
+            language = self._language
+            if callable(language):
+                target = language()
+                if isinstance(target, Language):
+                    parser = Parser(target)
+                else:
+                    # A test parser factory: use the ready-made parser as-is.
+                    parser = target
+            else:
+                parser = Parser(language)
             self._local.parser = parser
         return parser
 

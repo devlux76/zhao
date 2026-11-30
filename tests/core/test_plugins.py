@@ -9,6 +9,7 @@ from types import SimpleNamespace
 from zhao.plugins import (
     PackRegistry,
     discover_packs,
+    get_pack,
     pack_for_extension,
     pack_for_path,
     reset_registry,
@@ -298,6 +299,82 @@ def test_module_level_helpers_use_the_reset_registry():
     assert pack_for_path("x.a") is not None
 
 
+# --- selection and ambient-registry regressions ---------------------------
+
+def test_explicit_empty_registry_never_leaks_ambient_packs():
+    entries = [
+        FakeEntryPoint(
+            "alpha", "pkg:a", factory(language_id="alpha", extensions=(".a",))
+        )
+    ]
+    reset_registry(discover_packs(entries, environ={}))
+    assert supported_extensions() == frozenset({".a"})
+
+    empty = PackRegistry({}, ())
+    assert len(empty) == 0
+    assert supported_extensions(empty) == frozenset()
+    assert pack_for_extension(".a", empty) is None
+    assert pack_for_path("x.a", empty) is None
+    assert get_pack("alpha", empty) is None
+
+
+def test_enabled_packs_match_language_id_when_entry_point_name_differs():
+    loaded: list[str] = []
+
+    class RecordingEntryPoint(FakeEntryPoint):
+        def load(self):
+            loaded.append(self.name)
+            return super().load()
+
+    entries = [
+        RecordingEntryPoint(
+            "dist-alpha", "pkg:a", factory(language_id="alpha", extensions=(".a",))
+        ),
+        RecordingEntryPoint(
+            "dist-beta", "pkg:b", factory(language_id="beta", extensions=(".b",))
+        ),
+    ]
+    registry = _discover(entries, ZHAO_ENABLED_PACKS="alpha")
+
+    assert list(registry.packs) == ["alpha"]
+    assert registry.pack_errors == ()
+    # beta must be loaded to learn its language_id, then filtered out.
+    assert set(loaded) == {"dist-alpha", "dist-beta"}
+
+
+def test_enabled_none_never_loads_an_entry_point():
+    loaded: list[str] = []
+
+    class RecordingEntryPoint(FakeEntryPoint):
+        def load(self):
+            loaded.append(self.name)
+            return super().load()
+
+    entries = [
+        RecordingEntryPoint(
+            "alpha", "pkg:a", factory(language_id="alpha", extensions=(".a",))
+        )
+    ]
+    registry = _discover(entries, ZHAO_ENABLED_PACKS="none")
+
+    assert registry.packs == {}
+    assert registry.pack_errors == ()
+    assert loaded == []
+
+
+def test_unselected_entry_point_failure_is_silent():
+    entries = [
+        FakeEntryPoint("other", "pkg:o", error=ImportError("nope")),
+        FakeEntryPoint(
+            "alpha", "pkg:a", factory(language_id="alpha", extensions=(".a",))
+        ),
+    ]
+    registry = _discover(entries, ZHAO_ENABLED_PACKS="alpha")
+
+    assert list(registry.packs) == ["alpha"]
+    assert registry.pack_errors == ()
+
+
 # --- ThreadLocalParser concurrency ----------------------------------------
 
 
@@ -341,6 +418,36 @@ def test_thread_local_parser_gives_each_thread_its_own_instance():
     all_ids = [next(iter(ids)) for ids in observations.values()]
     assert len(set(all_ids)) == threads
     assert id(shared.parser()) not in all_ids
+
+
+def test_thread_local_parser_wraps_a_language_factory(monkeypatch):
+    import zhao.sdk as sdk
+
+    class _FakeLanguage:
+        pass
+
+    created: list[object] = []
+
+    class _FakeParser:
+        def __init__(self, language) -> None:
+            self.language = language
+            created.append(self)
+
+        def parse(self, source: bytes):
+            return (self.language, source)
+
+    monkeypatch.setattr(sdk, "Language", _FakeLanguage)
+    monkeypatch.setattr(sdk, "Parser", _FakeParser)
+
+    shared = sdk.ThreadLocalParser(lambda: _FakeLanguage())
+    first = shared.parser()
+    second = shared.parser()
+
+    assert first is second
+    assert isinstance(first, _FakeParser)
+    assert isinstance(first.language, _FakeLanguage)
+    assert created == [first]
+    assert shared.parse(b"x") == (first.language, b"x")
 
 
 # --- sdk_testing conformance harness --------------------------------------

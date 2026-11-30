@@ -170,23 +170,99 @@ def _instantiate(loaded: object) -> object:
     return loaded()
 
 
-def _metadata_error(pack: BaseLanguagePack) -> str | None:
-    language_id = pack.language_id
-    if not isinstance(language_id, str) or not language_id.strip():
-        return "pack.language_id must be a non-empty string"
-    if not isinstance(pack.display_name, str) or not pack.display_name.strip():
-        return "pack.display_name must be a non-empty string"
-    extensions = pack.extensions
-    if not isinstance(extensions, tuple) or not extensions:
-        return "pack.extensions must be a non-empty tuple"
-    for extension in extensions:
-        if not isinstance(extension, str) or not extension.startswith("."):
-            return f"invalid extension {extension!r}: expected a string with a leading dot"
-        if extension != extension.lower():
-            return f"invalid extension {extension!r}: must be lowercase"
-        if len(extension) < 2:
-            return f"invalid extension {extension!r}: expected a suffix after the dot"
-    return None
+@dataclass(frozen=True)
+class _PackMetadata:
+    """Metadata read and validated in one fault-isolation boundary."""
+
+    language_id: str
+    display_name: str
+    pack_version: str
+    extensions: tuple[str, ...]
+    api_version: int
+
+
+class _InvalidMetadata(Exception):
+    """A pack's declared metadata is missing or malformed."""
+
+    def __init__(self, message: str, language_id: str | None = None) -> None:
+        super().__init__(message)
+        # Best-effort id so selection can still honour the allow/denylist.
+        self.language_id = language_id
+
+
+def _validate_pack(pack: BaseLanguagePack) -> _PackMetadata:
+    """Read and validate every declared attribute inside a fault boundary.
+
+    Attribute access itself is unsafe: an incomplete BaseLanguagePack
+    subclass may omit a required attribute (AttributeError) or expose a
+    property that raises. Every read therefore happens here, so the caller
+    can turn any failure into one invalid_metadata error without losing its
+    healthy siblings.
+    """
+    hint: str | None = None
+    try:
+        language_id = pack.language_id
+        if isinstance(language_id, str):
+            hint = language_id.lower()
+        if not isinstance(language_id, str) or not language_id.strip():
+            raise _InvalidMetadata(
+                "pack.language_id must be a non-empty string", hint
+            )
+        display_name = pack.display_name
+        if not isinstance(display_name, str) or not display_name.strip():
+            raise _InvalidMetadata(
+                "pack.display_name must be a non-empty string", hint
+            )
+        pack_version = pack.pack_version
+        if not isinstance(pack_version, str) or not pack_version.strip():
+            raise _InvalidMetadata(
+                "pack.pack_version must be a non-empty string", hint
+            )
+        extract_version = pack.extract_version
+        if not isinstance(extract_version, str) or not extract_version.strip():
+            raise _InvalidMetadata(
+                "pack.extract_version must be a non-empty string", hint
+            )
+        resolution_version = pack.resolution_version
+        if (
+            not isinstance(resolution_version, str)
+            or not resolution_version.strip()
+        ):
+            raise _InvalidMetadata(
+                "pack.resolution_version must be a non-empty string", hint
+            )
+        extensions = pack.extensions
+        if not isinstance(extensions, tuple) or not extensions:
+            raise _InvalidMetadata(
+                "pack.extensions must be a non-empty tuple", hint
+            )
+        for extension in extensions:
+            if not isinstance(extension, str) or not extension.startswith("."):
+                raise _InvalidMetadata(
+                    f"invalid extension {extension!r}: expected a string with a leading dot",
+                    hint,
+                )
+            if extension != extension.lower():
+                raise _InvalidMetadata(
+                    f"invalid extension {extension!r}: must be lowercase", hint
+                )
+            if len(extension) < 2:
+                raise _InvalidMetadata(
+                    f"invalid extension {extension!r}: expected a suffix after the dot",
+                    hint,
+                )
+        api_version = pack.api_version
+    except _InvalidMetadata:
+        raise
+    except Exception as exc:  # missing attribute, raising property, ...
+        raise _InvalidMetadata(_message(exc), hint) from exc
+    return _PackMetadata(
+        language_id=language_id,
+        display_name=display_name,
+        pack_version=pack_version,
+        extensions=tuple(extensions),
+        api_version=api_version,
+    )
 
 
 def discover_packs(
@@ -204,6 +280,10 @@ def discover_packs(
     enabled = _selector(env.get(ENABLED_PACKS_ENV))
     disabled = _selector(env.get(DISABLED_PACKS_ENV)) or frozenset()
 
+    if enabled is not None and not enabled:
+        # ZHAO_ENABLED_PACKS="none" must not import (or even load) a pack.
+        return PackRegistry({}, ())
+
     if entry_points is None:
         entry_points = metadata.entry_points(group=ENTRY_POINT_GROUP)
     entries = sorted(
@@ -217,54 +297,73 @@ def discover_packs(
     for entry_point in entries:
         name = str(entry_point.name)
         value = str(entry_point.value)
-        selectors = {name.lower()}
+        entry_name = name.lower()
 
-        if enabled is not None and not _matches(selectors, enabled):
+        # A denylisted entry point is skipped before any import happens.
+        if _matches({entry_name}, disabled):
             continue
-        if _matches(selectors, disabled):
-            continue
+        # Selected by name: its own failures are reportable. Selected only by
+        # language_id: it must be loaded first, so a load failure is silent.
+        pre_selected = enabled is None or _matches({entry_name}, enabled)
 
         try:
             pack = _instantiate(entry_point.load())
         except Exception as exc:  # ImportError, RuntimeError, bad factory, ...
-            errors.append(PackError("load_failed", name, value, _message(exc)))
+            if pre_selected:
+                errors.append(
+                    PackError("load_failed", name, value, _message(exc))
+                )
             continue
 
         if not isinstance(pack, BaseLanguagePack):
-            errors.append(
-                PackError(
-                    "load_failed",
-                    name,
-                    value,
-                    "entry point did not produce a BaseLanguagePack",
+            if pre_selected:
+                errors.append(
+                    PackError(
+                        "load_failed",
+                        name,
+                        value,
+                        "entry point did not produce a BaseLanguagePack",
+                    )
                 )
+            continue
+
+        try:
+            metadata_view = _validate_pack(pack)
+        except _InvalidMetadata as exc:
+            hint = exc.language_id
+            selectors = {entry_name}
+            if hint is not None:
+                selectors.add(hint)
+            if enabled is not None and not _matches(selectors, enabled):
+                continue
+            if _matches(selectors, disabled):
+                continue
+            if not pre_selected and hint is None:
+                continue
+            errors.append(
+                PackError("invalid_metadata", name, value, str(exc))
             )
             continue
 
-        language_id = pack.language_id
-        if isinstance(language_id, str):
-            selectors.add(language_id.lower())
+        selectors = {entry_name, metadata_view.language_id.lower()}
         if enabled is not None and not _matches(selectors, enabled):
             continue
         if _matches(selectors, disabled):
             continue
 
-        problem = _metadata_error(pack)
-        if problem is not None:
-            errors.append(PackError("invalid_metadata", name, value, problem))
-            continue
-
-        if pack.api_version != PACK_API_VERSION:
+        if metadata_view.api_version != PACK_API_VERSION:
             errors.append(
                 PackError(
                     "incompatible_api_version",
                     name,
                     value,
-                    f"pack api_version {pack.api_version!r} != {PACK_API_VERSION}",
+                    f"pack api_version {metadata_view.api_version!r} "
+                    f"!= {PACK_API_VERSION}",
                 )
             )
             continue
 
+        language_id = metadata_view.language_id
         if language_id in registry:
             errors.append(
                 PackError(
@@ -277,7 +376,9 @@ def discover_packs(
             )
             continue
 
-        collisions = [ext for ext in pack.extensions if ext in claimed]
+        collisions = [
+            ext for ext in metadata_view.extensions if ext in claimed
+        ]
         if collisions:
             errors.append(
                 PackError(
@@ -291,7 +392,7 @@ def discover_packs(
             continue
 
         registry[language_id] = pack
-        for extension in pack.extensions:
+        for extension in metadata_view.extensions:
             claimed[extension] = language_id
 
     return PackRegistry(registry, errors)
@@ -320,25 +421,29 @@ def reset_registry(discovered: PackRegistry | None = None) -> PackRegistry:
 def supported_extensions(
     pack_registry: PackRegistry | None = None,
 ) -> frozenset[str]:
-    return (pack_registry or registry()).supported_extensions()
+    resolved = registry() if pack_registry is None else pack_registry
+    return resolved.supported_extensions()
 
 
 def pack_for_extension(
     extension: str, pack_registry: PackRegistry | None = None
 ) -> BaseLanguagePack | None:
-    return (pack_registry or registry()).pack_for_extension(extension)
+    resolved = registry() if pack_registry is None else pack_registry
+    return resolved.pack_for_extension(extension)
 
 
 def pack_for_path(
     path: str | Path, pack_registry: PackRegistry | None = None
 ) -> BaseLanguagePack | None:
-    return (pack_registry or registry()).pack_for_path(path)
+    resolved = registry() if pack_registry is None else pack_registry
+    return resolved.pack_for_path(path)
 
 
 def get_pack(
     language_id: str, pack_registry: PackRegistry | None = None
 ) -> BaseLanguagePack | None:
-    return (pack_registry or registry()).get_pack(language_id)
+    resolved = registry() if pack_registry is None else pack_registry
+    return resolved.get_pack(language_id)
 
 
 __all__ = [
