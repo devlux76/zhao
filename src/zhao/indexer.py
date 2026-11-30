@@ -34,7 +34,6 @@ from zhao.graph import (
     _rows,
     enclosing_for,
     file_map,
-    file_meta_map,
     ref_id,
     refresh_resolution,
     remove_file,
@@ -59,11 +58,10 @@ _EXCLUDE_DIRS = {".git", "__pycache__", ".venv", "venv", "node_modules", "dist",
 _USES_SINGLE_EDGE_MARKER = "uses_single_edge"
 
 # 71cadd9: one-time repair marker for stores written before the analysis cache
-# was keyed by (lang, SUFFIX, digest). The old (lang, digest) key let a
-# byte-identical .ts/.tsx pair share one analysis, so stored TS refs can be
-# unresolved or point at the wrong symbol. Absent ⇒ ONE re-resolution of the
-# stored TypeScript ref population; stamped only after that pass succeeds.
-# Fresh stores are stamped directly (no pre-fix edges can exist).
+# was keyed by (lang, SUFFIX, digest). The old key let a byte-identical
+# .ts/.tsx pair share one analysis, so stored TS refs can be unresolved or
+# wrong. Absent ⇒ ONE re-resolution of the stored TypeScript ref population,
+# stamped only after success; fresh stores are stamped directly.
 _TS_ANALYSIS_MARKER = "ts_suffix_analysis"
 _TS_ANALYSIS_VERSION = "1"
 
@@ -128,23 +126,28 @@ def _ts_analysis_stamped(g) -> bool:
 
 
 def _ts_legacy_files(g, stored: dict) -> list[str]:
-    """Stored TypeScript files holding refs, for ONE legacy re-resolution.
+    """Stored files whose language opts into the 71cadd9 legacy analysis repair.
 
-    The old analysis key could leave a TS ref unresolved OR resolved against
-    the wrong symbol, so BOTH resolved and unresolved refs are re-resolved.
-    ``stored`` restricts the scan to the current File set; only TypeScript
-    files enter the result, so no non-TS ref is re-resolved.
+    The old analysis key could leave a ref unresolved OR resolved against the
+    wrong symbol, so BOTH resolved and unresolved refs are re-resolved. The
+    pack-owned marker keeps the selection out of core language-name branches;
+    ``stored`` restricts the scan to the current File set, and only opted-in
+    packs' files enter the result, so no other pack's ref is re-resolved.
     """
-    meta = file_meta_map(g)
-    ts = {rel for rel in stored if meta.get(rel, (None,))[0] == "typescript"}
-    if not ts:
+    opted_in = {
+        rel
+        for rel in stored
+        if (pack := pack_for_path(rel)) is not None
+        and getattr(pack, "legacy_analysis_suffix_repair", False)
+    }
+    if not opted_in:
         return []
     return [
         r[0]
         for r in _rows(
             g,
             "MATCH (r:Ref) WHERE r.file IN $fs RETURN DISTINCT r.file",
-            {"fs": sorted(ts)},
+            {"fs": sorted(opted_in)},
         )
     ]
 
