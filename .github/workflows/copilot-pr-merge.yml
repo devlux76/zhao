@@ -1,0 +1,59 @@
+name: copilot-pr-merge
+
+on:
+  pull_request_target:
+    types: [labeled]
+
+permissions:
+  contents: write
+  pull-requests: write
+  checks: read
+
+concurrency:
+  group: copilot-pr-merge-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  merge:
+    if: github.event.label.name == 'copilot-review-clean'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Wait for the reviewed head and tests
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          REVIEWED_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          deadline=$((SECONDS + 900))
+          while (( SECONDS < deadline )); do
+            pr="$(gh api "repos/$REPOSITORY/pulls/$PR_NUMBER")"
+            head_sha="$(jq -r '.head.sha' <<<"$pr")"
+            labels="$(jq -r '[.labels[].name] | join(",")' <<<"$pr")"
+            state="$(jq -r '.state' <<<"$pr")"
+            if [[ "$state" != "open" || "$head_sha" != "$REVIEWED_SHA" || "$labels" != *"copilot-review-clean"* || "$labels" == *"copilot-review-failed"* || "$labels" == *"copilot-rereview"* ]]; then
+              echo "PR changed or is no longer clean; refusing to merge."
+              exit 0
+            fi
+            conclusion="$(gh api "repos/$REPOSITORY/commits/$head_sha/check-runs" --jq '[.check_runs[] | select(.name == "pytest")][0].conclusion // ""')"
+            if [[ "$conclusion" == "success" ]]; then
+              break
+            fi
+            if [[ "$conclusion" == "failure" || "$conclusion" == "cancelled" || "$conclusion" == "timed_out" ]]; then
+              echo "pytest did not pass: $conclusion"
+              exit 1
+            fi
+            sleep 15
+          done
+          if (( SECONDS >= deadline )); then
+            echo "Timed out waiting for pytest."
+            exit 1
+          fi
+
+      - name: Merge the clean PR
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_URL: ${{ github.event.pull_request.html_url }}
+        run: gh pr merge "$PR_URL" --squash --delete-branch
