@@ -34,12 +34,12 @@ Work only on the pull request associated with the submitted review.
 
 If the review author is `github-actions` and the review state is `COMMENTED`, do
 nothing; that is the clean review emitted by the independent review workflow.
-For a review from `copilot-pull-request-reviewer`, or a `REQUEST_CHANGES` review
-from `github-actions`, inspect the complete change and surrounding code, run the
-repository's relevant tests, and fix concrete correctness, reliability, test, or
-maintainability problems identified by the review. Do not merge the pull request
-and do not weaken tests, security controls, repository settings, or workflow
-protections.
+For a review from `copilot-pull-request-reviewer`, or any `REQUEST_CHANGES`
+review other than the clean `github-actions` review, inspect the complete change
+and surrounding code, run the repository's relevant tests, and fix concrete
+correctness, reliability, test, or maintainability problems identified by the
+review. Do not merge the pull request and do not weaken tests, security controls,
+repository settings, or workflow protections.
 
 Commit any fixes to the pull request branch. If you changed the branch, push the
 commit with `push-to-pull-request-branch`. If there are no fixes to make, do not
