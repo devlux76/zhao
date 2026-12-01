@@ -49,12 +49,16 @@ zhao/
     paths.py                # Canonical root + symlink-safe path containment
     store.py                # Ladybug schema v2, locks, generic per-pack Meta stamps
     resolver.py             # Shared conservative 0-FP rule engine (cold + incremental)
+    graphdeps.py            # Import-graph repair & reverse IMPORTS closure
     indexer.py              # Repo walk, cold bulk load, targeted index_paths()
-    nav.py                  # status, outline, inspect (+body), where, uses, impact, search, diagnostics
-    journal.py              # SQLite pre-image undo journal + recovery
-    tx.py                   # Unified atomic multi-file repo transaction + rename
-    checks.py               # Read-only Docker snapshot check runner
-    mcp_server.py           # MCP stdio + --http server (per-session repo, per-repo RLock)
+    journal.py              # SQLite pre-image (bytes | None) undo journal, retention & recovery
+    nav.py                  # activate_repo, status, outline, inspect (+source/+body), where, uses, impact, search, diagnostics
+    checks.py               # Read-only Docker snapshot check runner + refresh_images
+    tx_commit.py            # Shared atomic multi-file commit/preview/validate/rollback pipeline
+    tx.py                   # create_file, text_edit, replace_body, insert_adjacent, delete, apply_batch
+    rename.py               # Graph-checked cross-file preview_rename & apply_rename
+    mcp_session.py          # Per-connection active repo state, refcounted handles, JSON wire envelopes
+    mcp_server.py           # MCP stdio + --http server (mcp 2.3 MCPServer, 19 language-neutral tools)
     cli.py                  # `zhao packs list`, `zhao images refresh`
 
 # Separate checkout / repository per language pack (own license & release)
@@ -67,9 +71,10 @@ zhao-pack-elixir/
   src/zhao_pack_elixir/     # imports ONLY zhao.sdk, tree_sitter, tree_sitter_elixir
 ```
 
-### Strict Dependency DAG
-`sdk` → `plugins` / `paths` → `store` → `resolver` → `indexer` → `nav` →
-`journal` → `tx` / `checks` → `mcp_server` / `cli`.
+### Strict Dependency DAG (`<=500` lines per file, zero `.linelimit-ignore`)
+`sdk` → `plugins` / `paths` → `store` → `resolver` → `graphdeps` → `indexer` →
+`journal` → `nav` → `checks` → `tx_commit` → `tx` / `rename` → `mcp_session` →
+`mcp_server` / `cli`.
 - **Zero upward or circular imports.** Every `src/zhao/*.py` imports cleanly as
   the first module in a fresh Python process.
 - **`zhao.sdk` imports zero other `zhao.*` modules.** Packs never see Ladybug,
@@ -330,29 +335,36 @@ class BaseLanguagePack(ABC):
      --cached --others --exclude-standard -z` in Git worktrees; `os.scandir`
      with standard build/venv excludes outside Git) so newly created files are
      immediately indexable without `git add`.
-   - **Bounded signatures & pinned body slices (`zhao.nav`):** `outline` and
-     `inspect` include a bounded `signature` derived from
-     `source[start_byte:body_start]` (whitespace-normalized/trimmed, or
-     `ExtractedSymbol.signature` when provided by the pack), and `inspect`
-     returns `revision` + opt-in pinned `body` (`include_body: bool = True`
-     default) from the verified snapshot so agents never need raw file reads.
-4. **One Unified Repo Transaction (`zhao.tx`):**
-   - Single-file ops (`replace_body`, `insert_adjacent`, `delete`, `text_edit`),
-     `apply_batch` (supporting multi-file op lists as well as single-path), and
-     cross-file `rename` share **one** transaction pipeline:
+   - **Bounded signatures & pinned source/body slices (`zhao.nav`):** `outline`
+     and `inspect` include a bounded `signature` (`Symbol.signature` /
+     `source[start_byte:body_start]`), and `inspect` returns `revision` +
+     opt-in `source` (`start_byte..end_byte`, `include_source: bool = True`
+     default) + opt-in pinned `body` (`body_start..body_end` when
+     `body_status == BODY_OK`, `include_body: bool = True` default) from the
+     verified snapshot so agents never need raw file reads (`#77`).
+4. **One Unified Repo Transaction (`zhao.tx_commit` → `zhao.tx` / `zhao.rename`):**
+   - Pack-free `create_file(..., overwrite=False)` (journaled with
+     `pre_image = None` so `undo` unlinks newly created files cleanly),
+     `text_edit(..., replace_all=False)`, pack-backed `replace_body(...,
+     include_signature=False)` (`True` splices `start_byte..end_byte`),
+     `insert_adjacent(..., before|after|first_in_body|last_in_body)`,
+     `delete(..., force=False)`, multi-file `apply_batch` (including
+     `create_file` ops; refusing `empty_batch` and `overlap_conflict`), and
+     cross-file `rename` share **one** transaction pipeline (`tx_commit.py`):
      1. Read & verify pre-images against indexed/pinned revisions under the
         per-repo `RLock`.
      2. Compute byte-exact post-images (omitting byte-identical files from
         writes and journal entries).
-     3. Validate every touched pack-supported file via `pack.parse` (`ERROR` /
-        `MISSING` ⇒ `syntax_rejected`) and optional `checks.check_repo`.
+     3. Validate every touched pack-supported file via `pack.parse(rel, bytes)`
+        (`ERROR` / `MISSING` ⇒ `syntax_rejected`) and optional `checks.check_repo`.
      4. Preview (`apply=False`, default) returns `{ok, diff, bytes_changed,
         validation}` and mutates nothing.
-     5. Apply (`apply=True`) records pre-images under one `batch_id` in SQLite,
-        writes atomically via `tmp+replace`, rolls back and cleans uncommitted
-        journal rows on `OSError` (preserving recoverable history if rollback
-        itself fails), and runs **targeted `index_paths`** on mutated paths
-        rather than re-hashing the entire repository.
+     5. Apply (`apply=True`) records pre-images (`bytes | None`) under one
+        `batch_id` in SQLite (pruning oldest committed batches beyond
+        `max_batches = 20` / `ZHAO_UNDO_ENTRIES`), writes atomically via
+        `tmp+replace`, rolls back and cleans uncommitted journal rows on
+        `OSError` (preserving recoverable history on `rollback_failed`), and
+        runs **targeted `index_paths`** on mutated paths.
 5. **Generic Per-Pack Store Stamps (`zhao.store`):**
    - `Meta {k: "pack_extract:<lang>", v: pack.extract_version}`: mismatch clears
      `File.sha256` for `f.lang = $lang` so next index re-extracts that pack's
@@ -365,22 +377,32 @@ class BaseLanguagePack(ABC):
 
 ## 5. Rollout Sequence & SDK Freeze Gate
 
-1. **Slice 1 — Clean Free Core (`zhao`):** Implement `src/zhao/` with zero
-   packs and zero grammar wheels; pass all zero-pack unit, transaction, fault
-   isolation, and wheel-hygiene gates.
-2. **Slice 2 — Reference Pack #1 (`zhao-pack-python`, Separate Checkout):**
+1. **Slice 1 — Clean Free Core (`zhao`):**
+   - **1A (`#82`, merged) & 1B (`#91`, merged):** `sdk`, `sdk_testing`,
+     `plugins`, `paths`, `store`, `resolver`, `graphdeps`, `indexer` (77 tests
+     green on `v2`).
+   - **1C (`#92`):** `journal` + `nav` (`test_journal.py`, `test_nav.py`).
+   - **1D (`#93`):** `checks` → `tx_commit` → `tx` / `rename`
+     (`test_tx_and_checks.py`, `test_rename.py`).
+   - **1E (`#94`):** `cli` + `mcp_session` → `mcp_server` + out-of-tree
+     Zero-Pack Wheel E2E Gate (`test_mcp_and_cli.py`,
+     `test_zero_pack_wheel_e2e.py`).
+2. **Slice 2 — Reference Pack #1 (`zhao-pack-python`, Separate Checkout, `#85` / `#87`–`#90`):**
    Build `zhao-pack-python` in an independent checkout against the installed
-   `zhao` wheel (reusing proven Python AST/scope adapters and resolution
-   fixtures where they fit `zhao.sdk`). Install its wheel and pass the full MCP
-   `activate_repo` → `index` → `resolve` → `inspect` → `edit` → `rename` →
-   `undo` E2E gate.
-3. **Slice 3 — Structurally Different Pack #2 (`zhao-pack-elixir`, Separate
-   Checkout) → Freeze `PACK_API_VERSION = 1`:** Build `zhao-pack-elixir`
-   against `zhao.sdk` to prove `uses_indexed_modules`, `Mod/fun/arity`
-   addressing, `BODY_AMBIGUOUS`, clause-head filtering, non-renameable kinds,
-   and whole-corpus module rename uncertainty require zero core special cases.
-   Freeze `zhao.sdk` (`PACK_API_VERSION = 1`) only after both Python and Elixir
-   pass.
-4. **Slice 4 — Remaining Packs (`zhao-pack-typescript`, `zhao-pack-go`,
-   `zhao-pack-java`):** Build each in its own standalone checkout against the
-   frozen SDK.
+   `zhao` wheel; pass `zhao.sdk_testing.assert_conformance` and the live MCP E2E
+   gate (`#90`).
+3. **Slice 3 — Structurally Different Pack #2 (`zhao-pack-elixir`, Separate Checkout, `#95`) → Freeze `PACK_API_VERSION = 1`:**
+   Self-host on **Zhao v2 + `zhao-pack-python`** (`activate_repo` →
+   `create_file` → `outline`/`inspect` → `replace_body`/`apply_batch`/`rename` →
+   `diagnostics` → `undo`) to build `zhao-pack-elixir` against `zhao.sdk` and
+   pass §5 of `pack-plugin-split-tests.md` before freezing `PACK_API_VERSION = 1`.
+4. **Slice 4 — Remaining Packs (`zhao-pack-typescript`, `zhao-pack-go`, `zhao-pack-java`):**
+   Build each in its own standalone checkout against the frozen SDK.
+
+---
+
+## 6. Verified Seam Pins for Remaining Core Slices (`#92`–`#94`)
+
+- **State & Journal Paths (`#92`):** `<state_dir>/repos/<sha256(str(canonical_root))[:16]>` (`ZHAO_STATE_DIR` or `platformdirs.user_data_dir("zhao")`) with sibling `<store_path>.journal/journal.db`; `activate_repo` preserves full `str(exc)` on `StoreLockedError` and runs `journal.recover_on_activate` **before** `indexer.index_repo`.
+- **v2 `zhao.sdk` Signatures (`#92`, `#93`):** `pack.parse(path, source)` takes **2 args** (use `store.parse_cached(pack, rel, source)`); `pack.extract(tree, source)` returns an `Extraction` dataclass (`.symbols`, `.refs`, `.imports`, not a 3-tuple); `pack.rename_import_sites(tree)` yields `RenameImportSite` dataclasses; `pack.has_global_symbol_name` (not v1 `has_global_function_name`); zero `getattr(pack, ...)` probes (`test_architecture_gates.py` enforced); `DYNAMIC_REF_KIND` excluded from `unresolved` and `external`.
+- **`mcp>=2.3,<3` Server Contract (`#94`):** Import `Context, MCPServer` from `mcp.server.mcpserver` (`FastMCP` does not exist in `mcp 2.x`) and `CallToolResult, TextContent, ToolAnnotations` from `mcp.types`; return `CallToolResult` directly with `structured_output=False`; key session state on `ctx.session._connection.state` + `exit_stack`; never place `".py"` or language names in `@server.tool(description=...)` string literals (`test_no_language_literals_in_core`).
