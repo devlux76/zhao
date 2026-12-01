@@ -13,6 +13,9 @@ two sessions work on the same repo.
 
 from __future__ import annotations
 
+import fcntl
+import json
+import os
 import threading
 from dataclasses import dataclass
 from pathlib import Path
@@ -22,12 +25,22 @@ from mcp.server.mcpserver import Context
 from zhao import read
 from zhao.indexer import index_repo
 from zhao.journal import recover
+from zhao.state import repo_store_dir
 
 _ACTIVE_KEY = "zhao_active"
 _HELD_KEY = "zhao_held"
 _CLEANUP_KEY = "zhao_cleanup"
+_ROOTS_FILE = "activated_roots.json"
+_ROOTS_LOCK = "activated_roots.lock"
 _LOCK = threading.Lock()
 _GLOBAL_STATE: dict = {}  # fallback when the framework exposes no connection
+_http_mode: bool = False
+
+
+def set_transport_mode(*, http: bool) -> None:
+    """Configure whether this process serves HTTP (strict) or stdio (re-attach)."""
+    global _http_mode
+    _http_mode = bool(http)
 
 
 @dataclass
@@ -55,40 +68,151 @@ class AmbiguousRootError(RuntimeError):
         )
 
 
-def get_active(ctx: Context, root: str | None = None) -> read.Repo | None:
+def _record_activated_root(key: str, state_dir: Path) -> None:
+    """Persist an activated canonical root under ``state_dir`` atomically."""
+    state_dir = Path(state_dir)
+    state_dir.mkdir(parents=True, exist_ok=True)
+    lock_path = state_dir / _ROOTS_LOCK
+    roots_path = state_dir / _ROOTS_FILE
+    with lock_path.open("a+", encoding="utf-8") as lock_fh:
+        fcntl.flock(lock_fh.fileno(), fcntl.LOCK_EX)
+        roots: set[str] = set()
+        if roots_path.is_file():
+            try:
+                data = json.loads(roots_path.read_text(encoding="utf-8"))
+                if isinstance(data, dict) and isinstance(data.get("roots"), list):
+                    roots.update(r for r in data["roots"] if isinstance(r, str))
+            except (OSError, ValueError):
+                pass
+        if key not in roots:
+            roots.add(key)
+            tmp = state_dir / f".{_ROOTS_FILE}.{os.getpid()}.{threading.get_ident()}.tmp"
+            tmp.write_text(json.dumps({"roots": sorted(roots)}) + "\n", encoding="utf-8")
+            os.replace(tmp, roots_path)
+
+
+def _persisted_roots(state_dir: Path | None) -> list[str]:
+    """Return sorted existing persisted roots that still have a store in ``state_dir``."""
+    if state_dir is None:
+        return []
+    state_dir = Path(state_dir)
+    roots_path = state_dir / _ROOTS_FILE
+    if not roots_path.is_file():
+        return []
+    try:
+        data = json.loads(roots_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    if not isinstance(data, dict) or not isinstance(data.get("roots"), list):
+        return []
+    valid: set[str] = set()
+    for raw in data["roots"]:
+        if not isinstance(raw, str):
+            continue
+        p = Path(raw)
+        if p.is_dir() and repo_store_dir(p, state_dir).exists():
+            valid.add(str(p))
+    return sorted(valid)
+
+
+def _bind_connection(ctx: Context, state: dict, key: str) -> None:
+    """Attach ``key`` to ``state`` and register connection cleanup once."""
+    held = state.get(_HELD_KEY)
+    if held is None:
+        held = state[_HELD_KEY] = []
+    if key not in held:
+        held.append(key)
+    state[_ACTIVE_KEY] = key
+    conn = getattr(getattr(ctx, "session", None), "_connection", None)
+    if conn is not None and not state.get(_CLEANUP_KEY):
+        conn.exit_stack.callback(_release_connection, state)
+        state[_CLEANUP_KEY] = True
+
+
+def _reattach(ctx: Context, key: str, state_dir: Path) -> read.Repo:
+    """Re-open a persisted repo handle for this connection without forcing a cold reindex."""
+    state = conn_state(ctx)
+    held = state.get(_HELD_KEY) or []
+    with _LOCK:
+        entry = _shared.get(key)
+        if entry is not None:
+            if key not in held:
+                entry.refs += 1
+        else:
+            repo = read.activate_repo(Path(key), state_dir=state_dir)
+            recover(repo)
+            if repo.rebuilt:
+                index_repo(repo.root, repo.graph)
+            entry = _SharedRepo(repo)
+            _shared[key] = entry
+        repo = entry.repo
+    _bind_connection(ctx, state, key)
+    return repo
+
+
+def get_active(
+    ctx: Context, root: str | None = None, state_dir: Path | None = None
+) -> read.Repo | None:
     """The caller's repo, or a refusal signal.
 
-    ``root`` names one of the roots this connection activated (explicit-root
-    fallback). Without it, one held root is unambiguous; several held roots
-    raise ``AmbiguousRootError`` instead of silently picking the last one.
+    ``root`` names one of the roots this connection activated (or persisted in
+    ``state_dir``). Without ``root``, one held root is unambiguous; several held
+    roots raise ``AmbiguousRootError``. Over stdio (never ``--http``), an
+    ephemeral process with no held roots falls back to a unique persisted root
+    in ``state_dir`` or raises ``AmbiguousRootError`` if several exist.
     """
     state = conn_state(ctx)
     held = state.get(_HELD_KEY) or []
     if root is not None:
         key = str(Path(root).resolve())
-        if key not in held:
-            return None
-        entry = _shared.get(key)
-        return entry.repo if entry is not None else None
+        if key in held:
+            entry = _shared.get(key)
+            return entry.repo if entry is not None else None
+        if state_dir is not None and key in _persisted_roots(state_dir):
+            return _reattach(ctx, key, state_dir)
+        return None
     if not held:
+        if not _http_mode and state_dir is not None:
+            persisted = _persisted_roots(state_dir)
+            if len(persisted) == 1:
+                return _reattach(ctx, persisted[0], state_dir)
+            if len(persisted) > 1:
+                raise AmbiguousRootError(persisted)
         return None
     if len(held) > 1:
-        raise AmbiguousRootError(held)
+        raise AmbiguousRootError(sorted(held))
     entry = _shared.get(held[0])
     return entry.repo if entry is not None else None
 
 
-def active_roots() -> list[str]:
-    """Every root currently activated in this server process (sorted)."""
+def active_roots(state_dir: Path | None = None) -> list[str]:
+    """Every root active in this server process (plus persisted stdio roots)."""
     with _LOCK:
-        return sorted(_shared)
+        roots = set(_shared)
+    if not _http_mode and state_dir is not None:
+        roots.update(_persisted_roots(state_dir))
+    return sorted(roots)
 
 
-def current_active(ctx: Context) -> read.Repo | None:
+def current_active(ctx: Context, state_dir: Path | None = None) -> read.Repo | None:
     """The most recently activated root on this connection (status display)."""
     key = conn_state(ctx).get(_ACTIVE_KEY)
     entry = _shared.get(key) if key is not None else None
-    return entry.repo if entry is not None else None
+    if entry is not None:
+        return entry.repo
+    if not _http_mode and state_dir is not None:
+        persisted = _persisted_roots(state_dir)
+        if len(persisted) == 1:
+            return _reattach(ctx, persisted[0], state_dir)
+    return None
+
+
+def status_repo(
+    ctx: Context, root: str | None = None, state_dir: Path | None = None
+) -> tuple[read.Repo | None, list[str]]:
+    """Resolve the repo and active roots list for ``status``."""
+    repo = get_active(ctx, root, state_dir) if root is not None else current_active(ctx, state_dir)
+    return repo, active_roots(state_dir)
 
 
 def _close_repo(repo: read.Repo) -> None:
@@ -135,14 +259,12 @@ def activate(ctx: Context, path: str, state_dir: Path) -> read.Repo:
     root = Path(path).resolve()  # absolute: every echoed write path is absolute
     key = str(root)
     state = conn_state(ctx)
-    conn = getattr(getattr(ctx, "session", None), "_connection", None)
-    held = state.get(_HELD_KEY)
-    if held is None:
-        held = state[_HELD_KEY] = []
+    held = state.get(_HELD_KEY) or []
     if key in held:
         state[_ACTIVE_KEY] = key
         entry = _shared.get(key)
         if entry is not None:
+            _record_activated_root(key, state_dir)
             return entry.repo
     with _LOCK:
         entry = _shared.get(key)
@@ -155,10 +277,6 @@ def activate(ctx: Context, path: str, state_dir: Path) -> read.Repo:
             entry = _SharedRepo(repo)
             _shared[key] = entry
         repo = entry.repo
-    if key not in held:
-        held.append(key)
-    state[_ACTIVE_KEY] = key
-    if conn is not None and not state.get(_CLEANUP_KEY):
-        conn.exit_stack.callback(_release_connection, state)
-        state[_CLEANUP_KEY] = True
+    _bind_connection(ctx, state, key)
+    _record_activated_root(key, state_dir)
     return repo

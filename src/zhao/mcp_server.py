@@ -40,10 +40,10 @@ from zhao.indexer import index_repo
 from zhao.journal import (
     UndoResult, open_repo_journal, peek_last, undo_batch, undo_last,
 )
-from zhao.mcp_session import activate as activate_session
-from zhao.mcp_session import active_roots, current_active
-from zhao.mcp_session import AmbiguousRootError
-from zhao.mcp_session import get_active as _get_active
+from zhao.mcp_session import (
+    AmbiguousRootError, activate as activate_session,
+    get_active as _get_active, set_transport_mode, status_repo,
+)
 from zhao.paths import OutsideRepoError, resolve_target
 from zhao.state import default_state_dir
 from zhao.mcp_wire import (
@@ -89,9 +89,11 @@ def _no_active() -> CallToolResult:
 def _active_or_refusal(ctx: Context, root: str | None = None):
     """(repo, None) or (None, structured refusal) for the caller's active repo."""
     try:
-        repo = _get_active(ctx, root)
+        repo = _get_active(ctx, root, _state_dir())
     except AmbiguousRootError as exc:
         return None, _err("ambiguous_root", roots=exc.roots)
+    except read.StoreLockedError as exc:
+        return None, _err("store_locked", detail=str(exc))
     if repo is None:
         return None, _no_active()
     return repo, None
@@ -137,17 +139,17 @@ def activate_repo(ctx: Context, path: str) -> CallToolResult:
     ),
     structured_output=False,
 )
-def status(ctx: Context) -> CallToolResult:
-    repo = current_active(ctx)
-    roots = active_roots()
+def status(ctx: Context, root: str | None = None) -> CallToolResult:
+    try:
+        repo, roots = status_repo(ctx, root, _state_dir())
+    except read.StoreLockedError as exc:
+        return _err("store_locked", detail=str(exc))
+    if root is not None and repo is None:
+        return _no_active()
     if repo is None:
-        return _ok(
-            {"files": 0, "symbols": 0, "refs": 0, "unresolved": 0,
-             "external": 0, "stale": [], "surface": SURFACE, "repo": None,
-             "roots": roots}
-        )
-    return _ok({**read.status(repo), "surface": SURFACE, "repo": str(repo.root),
-                "roots": roots})
+        return _ok({"files": 0, "symbols": 0, "refs": 0, "unresolved": 0, "external": 0,
+                    "stale": [], "surface": SURFACE, "repo": None, "roots": roots})
+    return _ok({**read.status(repo), "surface": SURFACE, "repo": str(repo.root), "roots": roots})
 
 
 @server.tool(
@@ -455,13 +457,8 @@ def reindex(ctx: Context, root: str | None = None) -> CallToolResult:
 from zhao.mcp_surface import check_block, register_surface  # noqa: E402
 
 register_surface(
-    server,
-    active_or_refusal=_active_or_refusal,
-    no_active=_no_active,
-    ok=_ok,
-    err=_err,
-    val=_val,
-    write_refusal=_write_refusal,
+    server, active_or_refusal=_active_or_refusal, no_active=_no_active,
+    ok=_ok, err=_err, val=_val, write_refusal=_write_refusal,
 )
 
 _DEFAULT_HTTP_HOST = "127.0.0.1"
@@ -489,6 +486,7 @@ def main() -> None:
         help="port for --http (env ZHAO_HTTP_PORT)",
     )
     args = parser.parse_args()
+    set_transport_mode(http=args.http)
     if args.http:
         asyncio.run(server.run_streamable_http_async(host=args.host, port=args.port))
     else:
