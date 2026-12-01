@@ -26,6 +26,7 @@ Runs in an environment with **zero `zhao-pack-*` plugins** and **zero
 | Journal & rollback resilience | Fault-inject `OSError` on `atomic_write` (single-file & mid-batch) and on rollback | Unlanded write removes its pending journal row so earlier valid `undo` still works; partial batch rolls back written files; failed rollback returns `rollback_failed` and preserves pre-images |
 | Store version rebuild | Pre-populate store dir with `STORE_SCHEMA_VERSION = "1"` or corrupt bytes + valid journal | `activate_repo` quarantines & rebuilds graph store cleanly (`rebuilt` populated) while preserving SQLite undo journal |
 | HTTP concurrency isolation | Two `asyncio.gather` HTTP sessions against same repo & distinct repos | Per-session active repo isolated; per-repo `RLock` prevents concurrent graph/cache races |
+| Ephemeral stdio re-attachment (`#98`) | Separate short-lived `zhao-mcp` stdio subprocesses sharing one `ZHAO_STATE_DIR`, each spawned from a neutral CWD outside the repo: activate A in one, then unnamed `status`/`outline` in another, then activate B, then unnamed calls, then explicit `root=A` `replace_body` preview | Unnamed call after one activation serves A; after two activations returns `ambiguous_root` listing `[A, B]` while `status` lists both roots; explicit `root=A` serves `replace_body` without re-activation; a never-activated root refuses `no_active_repo`; `--http` unnamed calls still refuse `no_active_repo` |
 
 ---
 

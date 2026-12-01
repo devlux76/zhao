@@ -360,6 +360,20 @@ class BaseLanguagePack(ABC):
    - `Meta {k: "pack_resolve:<lang>", v: pack.resolution_version}`: mismatch
      re-resolves stored `Ref`s for `f.lang = $lang` once on warm open and stamps
      directly on cold bulk index.
+6. **Persisted Activation for Ephemeral Stdio Clients (`zhao.mcp_session`):**
+   - Harnesses that spawn a short-lived `zhao-mcp` stdio process per tool call
+     (CWD outside the workspace) must not lose the active repo between calls.
+   - `activate_repo` atomically records each canonical activated root in
+     `<ZHAO_STATE_DIR>/activated_roots.json` (flock-guarded `tmp` + `os.replace`).
+   - **stdio only:** when a connection holds no root and `root` is omitted, the
+     server re-attaches the unique persisted root that still has a store
+     (recover + warm open, no forced cold reindex). Several persisted roots
+     return `ambiguous_root` with `roots: [...]`, so concurrent desktop sessions
+     pass explicit `root="<repo>"` with zero cross-repo clobbering.
+   - An explicit `root="<repo>"` re-attaches any persisted root in the same way;
+     a root never passed to `activate_repo` still refuses `no_active_repo`.
+   - `--http` never auto-attaches persisted roots: per-connection isolation
+     stays strict (explicit `root=` still resolves against a warm store).
 
 ---
 
