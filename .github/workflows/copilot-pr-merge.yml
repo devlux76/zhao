@@ -6,19 +6,62 @@ on:
 
 permissions:
   contents: write
-  pull-requests: write
+  pull-requests: read
+  checks: read
 
 concurrency:
   group: copilot-pr-merge-${{ github.event.pull_request.number }}
   cancel-in-progress: true
 
 jobs:
-  enable-auto-merge:
+  merge:
     if: github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
-      - name: Enable squash auto-merge
+      - name: Wait for current pytest and Copilot review
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          REVIEWED_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          deadline=$((SECONDS + 900))
+          while (( SECONDS < deadline )); do
+            pr="$(gh api "repos/$REPOSITORY/pulls/$PR_NUMBER")"
+            head_sha="$(jq -r '.head.sha' <<<"$pr")"
+            state="$(jq -r '.state' <<<"$pr")"
+            if [[ "$state" != "open" || "$head_sha" != "$REVIEWED_SHA" ]]; then
+              echo "PR changed or closed; this merge attempt is stale."
+              exit 0
+            fi
+
+            pytest="$(gh api "repos/$REPOSITORY/commits/$head_sha/check-runs" --jq '[.check_runs[] | select(.name == "pytest")][0].conclusion // ""')"
+            if [[ "$pytest" == "failure" || "$pytest" == "cancelled" || "$pytest" == "timed_out" ]]; then
+              echo "pytest did not pass: $pytest"
+              exit 0
+            fi
+
+            review="$(gh api "repos/$REPOSITORY/pulls/$PR_NUMBER/reviews" --jq '[.[] | select(.user.login == "copilot-pull-request-reviewer")] | last // empty')"
+            review_sha=""
+            review_body=""
+            if [[ -n "$review" ]]; then
+              review_sha="$(jq -r '.commit_id // ""' <<<"$review")"
+              review_body="$(jq -r '.body // ""' <<<"$review")"
+            fi
+            if [[ "$pytest" == "success" && "$review_sha" == "$head_sha" && "$review_body" != *"Changes recommended"* && "$review_body" != *"open issue"* ]]; then
+              break
+            fi
+            sleep 15
+          done
+          if (( SECONDS >= deadline )); then
+            echo "Timed out waiting for current tests and review."
+            exit 0
+          fi
+
+      - name: Merge the clean PR
         env:
           GH_TOKEN: ${{ github.token }}
           PR_URL: ${{ github.event.pull_request.html_url }}
-        run: gh pr merge "$PR_URL" --auto --squash --delete-branch
+        run: gh pr merge "$PR_URL" --squash --delete-branch
