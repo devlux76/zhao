@@ -102,6 +102,93 @@ flagged uncertain. Strict mode refuses apply while any affected file has
 uncertain sites; non-strict applies with explicit warnings. String literals and
 comments are not refs and are not auto-renamed (listed informationally).
 
+### 4.1 Lean 4 (v2 plan)
+
+**Priority:** after the v2 core, Python reference pack, and Elixir SDK-freeze
+gate, before the other remaining packs
+([rollout](specs/pack-plugin-split.md#5-rollout-sequence--sdk-freeze-gate)).
+This is a plan, not an implemented pack. Build `zhao-pack-lean` as a separate
+distribution using `zhao.sdk`, discovered through `zhao.packs`, with
+`language_id = "lean"` and extension `.lean`; do not add a grammar or Lean
+special cases to core.
+
+**Parser feasibility is a release gate.** Evaluate a maintained Lean 4
+tree-sitter grammar, including [tree-sitter-lean](https://github.com/Julian/tree-sitter-lean),
+against pinned Lean toolchains and real projects before choosing and pinning a
+grammar. Lean syntax is extensible by imports, notation and macros; this
+grammar explicitly cannot model arbitrary extensions. Test both false errors
+on valid code and false clean parses on invalid code, including custom syntax
+and tactics. A clean static tree alone does not establish Lean validity.
+Preserve I5 and byte-accurate boundaries: reject writes when coverage or
+boundaries cannot be established, never silently accept an unvalidated edit.
+If the tree-sitter SDK cannot express that safely, stop for a core contract
+design review; an optional LSP or check cannot silently weaken parse-or-reject.
+Record supported syntax and limitations rather than claiming full support
+until the gate is met.
+
+**Structure and resolution (to be verified against the chosen grammar):**
+
+- Extract named `def`, `theorem`, `lemma`, `structure`, `inductive`, `class`
+  and named `instance` declarations, including their original byte ranges and
+  body ranges only where unambiguous. Track `namespace` nesting for qualified
+  slash-delimited name-paths; `section` affects scope but is not assumed to be
+  a namespace. Test reopened/nested namespaces, qualified names, private
+  declarations, anonymous instances, and declarations without a replaceable
+  body. Refuse ambiguous addresses or unsafe body edits rather than inventing
+  names or ranges.
+- Extract imports and syntactically identifiable references into the SDK's
+  `Extraction`/`Analysis` for the existing graph. Resolve module names only
+  against proven project source roots and a unique present candidate; do not
+  guess dependencies or conflate modules with namespaces. Model local binders,
+  shadowing, `open` and aliases conservatively. Notation, macros, generated
+  declarations, type-class inference, and tactic references may hide uses:
+  report unresolved/uncertain sites, and refuse strict rename when completeness
+  cannot be proved. Do not equate graph callers with all proof dependencies.
+- Lean's `lean --server` is a candidate for optional semantic enrichment,
+  not a required service or a substitute for the parser safety gate. Its
+  project/toolchain setup, lifecycle, diagnostics, and rename completeness
+  need a separate integration design and tests; no LSP backend is assumed to
+  exist in v2 today.
+
+**Dependencies and optional check:** Audit the grammar, Lean toolchain, Lake,
+and any corpus/dependency licenses and transitive closure under
+[supply-chain.md](supply-chain.md); pin exact versions and hashes or image
+digests at implementation, not floating toolchains. Lean projects select a
+toolchain via `lean-toolchain` and may have `lakefile.lean` or
+`lakefile.toml`, `lake-manifest.json`, source roots, and external packages.
+Investigate a pack-owned `CheckSpec` only if a project can be checked in the
+existing offline, read-only snapshot runner with all matching toolchains,
+dependencies and build artifacts provisioned beforehand. Do not fetch or
+execute project configuration on the host. A Lean check can elaborate and
+typecheck proofs, unlike a syntax-only check, but is not a guarantee of
+correctness (for example, `sorry` may be accepted). If the runner cannot
+support this safely and reproducibly, leave `check_spec()` as `None` and
+document the limitation rather than reporting a successful check.
+
+**Proof and acceptance plan:**
+
+1. Establish license-cleared, pinned corpora: small original multi-file Lake
+   fixtures plus representative samples from
+   [Lean 4](https://github.com/leanprover/lean4) and
+   [mathlib4](https://github.com/leanprover-community/mathlib4). Record source
+   revisions, licenses, toolchains and dependency setup; do not vendor code
+   until reviewed. Include custom notation, tactics and imports, not just
+   trivial theorem files.
+2. Measure parser coverage and false-clean/false-error cases against the
+   matching Lean toolchain; characterize unsupported constructs and block the
+   pack if safe edit validation is not achievable. Audit dependency pins.
+3. Run `zhao.sdk_testing.assert_conformance` and pack-specific tests for
+   tolerant extraction, symbol paths, namespace/section scope, cross-file
+   imports, shadowing and ambiguity. Report resolution precision and recall;
+   require zero false-positive resolutions and conservative strict-rename
+   refusal for uncertain or generated references.
+4. Exercise live MCP indexing, outline/inspect/uses, byte-preserving theorem
+   and definition edits, stale revisions, invalid-edit rejection and atomic
+   rollback; compare cold and incremental graphs. If a check is offered,
+   test offline dependency availability, diagnostics, failed-check rollback,
+   missing toolchains and project-version mismatches. Missing prerequisites
+   must be an explicit failure, never a successful check.
+
 ## 5. Coverage target: TIOBE top 20
 
 **Target (operator, 2026-11-23):** support at least the TIOBE top 20 without

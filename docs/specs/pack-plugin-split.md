@@ -396,7 +396,12 @@ class BaseLanguagePack(ABC):
    `create_file` → `outline`/`inspect` → `replace_body`/`apply_batch`/`rename` →
    `diagnostics` → `undo`) to build `zhao-pack-elixir` against `zhao.sdk` and
    pass §5 of `pack-plugin-split-tests.md` before freezing `PACK_API_VERSION = 1`.
-4. **Slice 4 — Remaining Packs (`zhao-pack-typescript`, `zhao-pack-go`, `zhao-pack-java`):**
+4. **Slice 4 — Lean 4 (`zhao-pack-lean`):**
+   After the core, Python and Elixir gates, prioritize the Lean pack over the
+   remaining packs. First retire the parser and project-check feasibility
+   risks in [language-packs.md §4.1](../language-packs.md#41-lean-4-v2-plan);
+   build it in its own checkout against the frozen SDK.
+5. **Slice 5 — Remaining Packs (`zhao-pack-typescript`, `zhao-pack-go`, `zhao-pack-java`):**
    Build each in its own standalone checkout against the frozen SDK.
 
 ---
