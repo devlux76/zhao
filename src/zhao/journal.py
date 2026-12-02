@@ -12,6 +12,7 @@ back in-progress batches before activation reindexes the repo.
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import sqlite3
 import stat
@@ -35,6 +36,7 @@ _SCHEMA = (
     "recorded_at INTEGER NOT NULL DEFAULT 0)",
     "CREATE INDEX IF NOT EXISTS undo_entries_batch ON undo_entries(batch_id)",
     "CREATE INDEX IF NOT EXISTS undo_entries_path ON undo_entries(path, id)",
+    "CREATE TABLE IF NOT EXISTS batch_checks (batch_id TEXT PRIMARY KEY, metadata TEXT NOT NULL)",
 )
 _ROW_COLS = "id, batch_id, path, pre_image, pre_sha256, post_sha256, recorded_at"
 
@@ -203,12 +205,17 @@ def _prune(j: Journal, max_batches: int | None) -> int:
     ).fetchall()
     for row in rows:
         j.conn.execute("DELETE FROM undo_entries WHERE batch_id = ?", (row["batch_id"],))
+    j.conn.execute(
+        "DELETE FROM batch_checks WHERE batch_id NOT IN "
+        "(SELECT DISTINCT batch_id FROM undo_entries)"
+    )
     return len(rows)
 
 
 def record_batch(
     j: Journal, batch_id: str, entries: Iterable[Any], *,
     committed: bool = True, max_batches: int | None = None,
+    check_metadata: Mapping[str, Any] | None = None,
 ) -> int:
     """Record pre-images (write-ahead); committed batches are pruned to retention."""
     items = [_coerce_entry(entry) for entry in entries]
@@ -229,6 +236,11 @@ def record_batch(
                 for e in items
             ],
         )
+        if check_metadata is not None:
+            j.conn.execute(
+                "INSERT INTO batch_checks (batch_id, metadata) VALUES (?, ?)",
+                (batch_id, json.dumps(check_metadata, sort_keys=True)),
+            )
         if committed:
             _prune(j, max_batches)
         j.conn.commit()
@@ -254,8 +266,26 @@ def commit_batch(j: Journal, batch_id: str, *, max_batches: int | None = None) -
 def delete_batch(j: Journal, batch_id: str) -> bool:
     """Drop every row of ``batch_id`` (used after a clean rollback)."""
     cursor = j.conn.execute("DELETE FROM undo_entries WHERE batch_id = ?", (batch_id,))
+    j.conn.execute("DELETE FROM batch_checks WHERE batch_id = ?", (batch_id,))
     j.conn.commit()
     return cursor.rowcount > 0
+
+
+def pending_batches(j: Journal) -> list[str]:
+    """Return write-ahead batches that still need crash recovery."""
+    rows = j.conn.execute(
+        "SELECT batch_id FROM undo_entries WHERE committed = 0 "
+        "GROUP BY batch_id ORDER BY MIN(id)"
+    ).fetchall()
+    return [str(row["batch_id"]) for row in rows]
+
+
+def batch_check_metadata(j: Journal, batch_id: str) -> dict[str, Any] | None:
+    """Read persisted container-check metadata for an undo batch."""
+    row = j.conn.execute(
+        "SELECT metadata FROM batch_checks WHERE batch_id = ?", (batch_id,)
+    ).fetchone()
+    return None if row is None else json.loads(row["metadata"])
 
 
 def _row_for_path(j: Journal, path: str) -> sqlite3.Row | None:
@@ -464,5 +494,6 @@ __all__ = [
     "Journal", "JournalEntry", "UndoResult", "repo_journal_path", "journal_path",
     "open_journal", "open_repo_journal", "close_journal", "sha256_bytes", "atomic_write",
     "max_batches_default", "record_batch", "commit_batch", "delete_batch",
+    "pending_batches", "batch_check_metadata",
     "peek_last", "peek_batch", "undo_last", "undo_batch", "recover_on_activate",
 ]

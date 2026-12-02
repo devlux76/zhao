@@ -10,6 +10,9 @@ checks, optional container checks, 2-phase write-ahead journaling, rollback
 from __future__ import annotations
 
 import difflib
+import errno
+import os
+import stat
 import uuid
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -53,16 +56,18 @@ def error_envelope(code: str, message: str, **extra: Any) -> dict[str, Any]:
 def _collect_syntax_errors(node: Any, out: list[dict[str, Any]]) -> None:
     if node is None:
         return
-    if node.type == "ERROR" or node.is_missing:
-        out.append(
-            {
-                "start_byte": node.start_byte,
-                "end_byte": node.end_byte,
-                "type": node.type,
-            }
-        )
-    for child in node.children:
-        _collect_syntax_errors(child, out)
+    stack = [node]
+    while stack:
+        current = stack.pop()
+        if current.type == "ERROR" or current.is_missing:
+            out.append(
+                {
+                    "start_byte": current.start_byte,
+                    "end_byte": current.end_byte,
+                    "type": current.type,
+                }
+            )
+        stack.extend(reversed(current.children))
 
 
 def validate_bytes(
@@ -83,7 +88,7 @@ def validate_bytes(
 
 
 def _split_lf(data: bytes) -> list[str]:
-    text = data.decode("utf-8", "replace")
+    text = data.decode("utf-8")
     if not text:
         return []
     parts = text.split("\n")
@@ -96,6 +101,11 @@ def unified_diff(path: str, old: bytes, new: bytes) -> str:
     """Unified diff splitting strictly on LF so CRLF/CR changes stay visible."""
     if old == new:
         return ""
+    try:
+        old.decode("utf-8")
+        new.decode("utf-8")
+    except UnicodeDecodeError:
+        return f"Binary files a/{path} and b/{path} differ\n"
     raw = difflib.unified_diff(
         _split_lf(old),
         _split_lf(new),
@@ -125,10 +135,14 @@ def bytes_changed(old: bytes, new: bytes) -> int:
         suffix += 1
     a = old[prefix : len(old) - suffix]
     b = new[prefix : len(new) - suffix]
+    if len(a) + len(b) > 1_000_000:
+        return max(len(a), len(b))
     a_lines = a.splitlines(keepends=True)
     b_lines = b.splitlines(keepends=True)
     total = 0
-    line_sm = difflib.SequenceMatcher(None, a_lines, b_lines, autojunk=False)
+    if len(a_lines) + len(b_lines) > 20_000:
+        return max(len(a), len(b))
+    line_sm = difflib.SequenceMatcher(None, a_lines, b_lines)
     for tag, i1, i2, j1, j2 in line_sm.get_opcodes():
         if tag == "equal":
             continue
@@ -139,7 +153,10 @@ def bytes_changed(old: bytes, new: bytes) -> int:
         elif tag == "insert":
             total += len(bb)
         else:
-            byte_sm = difflib.SequenceMatcher(None, ab, bb, autojunk=False)
+            if len(ab) + len(bb) > 64_000:
+                total += max(len(ab), len(bb))
+                continue
+            byte_sm = difflib.SequenceMatcher(None, ab, bb)
             for btag, bi1, bi2, bj1, bj2 in byte_sm.get_opcodes():
                 if btag == "delete":
                     total += bi2 - bi1
@@ -150,19 +167,158 @@ def bytes_changed(old: bytes, new: bytes) -> int:
     return total
 
 
-def _verify_pre_images(resolved: Sequence[_ResolvedPlan]) -> dict[str, Any] | None:
+def _open_parent(root: Path, rel: str, *, create: bool) -> tuple[int, str]:
+    parts = Path(rel).parts
+    directory = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        for part in parts[:-1]:
+            try:
+                child = os.open(
+                    part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=directory
+                )
+            except FileNotFoundError:
+                if not create:
+                    raise
+                os.mkdir(part, dir_fd=directory)
+                child = os.open(
+                    part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=directory
+                )
+            os.close(directory)
+            directory = child
+        return directory, parts[-1]
+    except BaseException:
+        os.close(directory)
+        raise
+
+
+def _safe_exists(root: Path, rel: str) -> bool:
+    directory, name = _open_parent(root, rel, create=False)
+    try:
+        try:
+            os.stat(name, dir_fd=directory, follow_symlinks=False)
+        except FileNotFoundError:
+            return False
+        return True
+    finally:
+        try:
+            os.unlink(temp, dir_fd=directory)
+        except FileNotFoundError:
+            pass
+        os.close(directory)
+
+
+def _safe_read(root: Path, rel: str) -> bytes | None:
+    directory, name = _open_parent(root, rel, create=False)
+    try:
+        try:
+            fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
+        except FileNotFoundError:
+            return None
+        try:
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                raise OSError(errno.EINVAL, "transaction target is not a regular file", rel)
+            with os.fdopen(fd, "rb") as source:
+                fd = -1
+                return source.read()
+        finally:
+            if fd >= 0:
+                os.close(fd)
+    finally:
+        os.close(directory)
+
+
+def _safe_write(
+    root: Path, rel: str, data: bytes, *, expected_current: bytes | None
+) -> None:
+    directory, name = _open_parent(root, rel, create=True)
+    temp = f".{name}.{uuid.uuid4().hex}.tmp"
+    try:
+        mode = 0o666
+        try:
+            target = os.stat(name, dir_fd=directory, follow_symlinks=False)
+        except FileNotFoundError:
+            pass
+        else:
+            if not stat.S_ISREG(target.st_mode):
+                raise OSError(errno.ELOOP, "transaction target is not a regular file", rel)
+            mode = stat.S_IMODE(target.st_mode)
+        fd = os.open(
+            temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, mode, dir_fd=directory
+        )
+        try:
+            os.fchmod(fd, mode)
+            with os.fdopen(fd, "wb") as output:
+                output.write(data)
+                output.flush()
+                os.fsync(output.fileno())
+        except BaseException:
+            try:
+                os.unlink(temp, dir_fd=directory)
+            except FileNotFoundError:
+                pass
+            raise
+        if expected_current is None:
+            os.link(
+                temp, name, src_dir_fd=directory, dst_dir_fd=directory,
+                follow_symlinks=False,
+            )
+            os.unlink(temp, dir_fd=directory)
+        else:
+            try:
+                target_fd = os.open(
+                    name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory
+                )
+            except FileNotFoundError as exc:
+                raise OSError(errno.ESTALE, "transaction target disappeared", rel) from exc
+            try:
+                if not stat.S_ISREG(os.fstat(target_fd).st_mode):
+                    raise OSError(errno.ELOOP, "transaction target is not a regular file", rel)
+                with os.fdopen(target_fd, "rb") as current_file:
+                    target_fd = -1
+                    current = current_file.read()
+            finally:
+                if target_fd >= 0:
+                    os.close(target_fd)
+            if current != expected_current:
+                raise OSError(errno.ESTALE, "transaction target changed before replacement", rel)
+            os.replace(temp, name, src_dir_fd=directory, dst_dir_fd=directory)
+        os.fsync(directory)
+    finally:
+        os.close(directory)
+
+
+def _safe_unlink(root: Path, rel: str) -> None:
+    directory, name = _open_parent(root, rel, create=False)
+    try:
+        os.unlink(name, dir_fd=directory)
+        os.fsync(directory)
+    finally:
+        os.close(directory)
+
+
+def _verify_pre_images(
+    root: Path, resolved: Sequence[_ResolvedPlan]
+) -> dict[str, Any] | None:
     for item in resolved:
-        if item.plan.pre_image is None:
-            if item.disk_path.exists():
+        try:
+            if item.plan.pre_image is None:
+                if _safe_exists(root, item.rel):
+                    return error_envelope(
+                        "already_exists",
+                        f"{item.rel!r} already exists",
+                        path=item.rel,
+                    )
+                continue
+            disk = _safe_read(root, item.rel)
+        except OSError as exc:
+            if exc.errno in (errno.ELOOP, errno.ENOTDIR, errno.EISDIR):
                 return error_envelope(
-                    "already_exists",
-                    f"{item.rel!r} already exists",
+                    "outside_active_root",
+                    f"{item.rel!r} no longer resolves through safe repository directories",
                     path=item.rel,
                 )
-            continue
-        try:
-            disk = item.disk_path.read_bytes()
-        except OSError:
+            disk = None
+        if disk is None:
             return error_envelope(
                 "stale_revision",
                 f"{item.rel!r} is missing or unreadable on disk",
@@ -182,7 +338,25 @@ def _verify_pre_images(resolved: Sequence[_ResolvedPlan]) -> dict[str, Any] | No
     return None
 
 
-def commit_plan(
+def _pending_error(repo: Repo) -> dict[str, Any] | None:
+    try:
+        j = repo.open_journal()
+    except Exception as exc:
+        return error_envelope("journal_failed", f"cannot inspect undo journal: {exc}")
+    try:
+        pending = journal.pending_batches(j)
+    finally:
+        journal.close_journal(j)
+    if pending:
+        return error_envelope(
+            "recovery_required",
+            "an interrupted transaction must be recovered before further writes",
+            batch_ids=pending,
+        )
+    return None
+
+
+def _commit_plan_locked(
     repo: Repo,
     plans: Sequence[PlannedWrite],
     *,
@@ -262,7 +436,19 @@ def commit_plan(
             **extras,
         }
 
-    pre_err = _verify_pre_images(resolved)
+    pending = _pending_error(repo)
+    if pending is not None:
+        return pending
+    if repo.store.needs_reindex:
+        return error_envelope(
+            "recovery_required", "repository index requires recovery before transactions"
+        )
+
+    if repo.store.needs_reindex:
+        return error_envelope(
+            "recovery_required", "repository index requires recovery before transactions"
+        )
+    pre_err = _verify_pre_images(repo.root, resolved)
     if pre_err is not None:
         return pre_err
 
@@ -293,7 +479,7 @@ def commit_plan(
             }
 
     with repo.store.lock:
-        pre_err = _verify_pre_images(resolved)
+        pre_err = _verify_pre_images(repo.root, resolved)
         if pre_err is not None:
             return pre_err
 
@@ -336,22 +522,52 @@ def commit_plan(
             )
             for item in to_write
         ]
-        j = repo.open_journal()
-        written: list[_ResolvedPlan] = []
         try:
-            journal.record_batch(j, batch_id, entries, committed=False)
+            j = repo.open_journal()
+        except Exception as exc:
+            return error_envelope("journal_failed", f"cannot open undo journal: {exc}")
+        written: list[_ResolvedPlan] = []
+        write_error: dict[str, Any] | None = None
+        journal_error: Exception | None = None
+        try:
             try:
-                for item in to_write:
-                    journal.atomic_write(item.disk_path, item.plan.post_image)
+                journal.record_batch(
+                    j, batch_id, entries, committed=False, check_metadata=check_dict
+                )
+            except Exception as exc:
+                return error_envelope(
+                    "journal_failed", f"cannot record undo batch: {exc}", batch_id=batch_id
+                )
+            for item in to_write:
+                write_error = _verify_pre_images(repo.root, [item])
+                if write_error is not None:
+                    break
+                try:
+                    _safe_write(
+                        repo.root, item.rel, item.plan.post_image,
+                        expected_current=item.plan.pre_image,
+                    )
                     written.append(item)
-            except OSError as write_exc:
+                except OSError as write_exc:
+                    write_error = (
+                        _verify_pre_images(repo.root, [item])
+                        if write_exc.errno == errno.ESTALE
+                        else None
+                    ) or error_envelope(
+                        "write_failed", f"atomic write failed: {write_exc}", path=item.rel
+                    )
+                    break
+            if write_error is not None:
                 rollback_errors: list[str] = []
                 for item in reversed(written):
                     try:
                         if item.plan.pre_image is None:
-                            item.disk_path.unlink(missing_ok=True)
+                            _safe_unlink(repo.root, item.rel)
                         else:
-                            journal.atomic_write(item.disk_path, item.plan.pre_image)
+                            _safe_write(
+                                repo.root, item.rel, item.plan.pre_image,
+                                expected_current=item.plan.post_image,
+                            )
                     except OSError as rb_exc:
                         rollback_errors.append(f"{item.rel}: {rb_exc}")
                 if rollback_errors:
@@ -362,17 +578,30 @@ def commit_plan(
                         batch_id=batch_id,
                     )
                 journal.delete_batch(j, batch_id)
-                return error_envelope("write_failed", f"atomic write failed: {write_exc}")
-            journal.commit_batch(j, batch_id)
+                return {**write_error, "error": {**write_error["error"], "batch_id": batch_id}}
+            try:
+                if not journal.commit_batch(j, batch_id):
+                    raise RuntimeError("write-ahead batch disappeared before commit")
+            except Exception as exc:
+                journal_error = exc
         finally:
             journal.close_journal(j)
 
-        indexer.index_paths(
-            repo.root,
-            repo.store,
-            [item.rel for item in to_write],
-            pack_registry=reg,
-        )
+        index_error: Exception | None = None
+        try:
+            indexer.index_paths(
+                repo.root,
+                repo.store,
+                [item.rel for item in to_write],
+                pack_registry=reg,
+            )
+        except Exception as exc:
+            index_error = exc
+            try:
+                indexer.index_repo(repo.root, repo.store, pack_registry=reg)
+                repo.store.needs_reindex = False
+            except Exception:
+                repo.store.needs_reindex = True
 
     payload = {
         "ok": True,
@@ -391,7 +620,53 @@ def commit_plan(
         payload["path"] = str(resolved[0].disk_path)
     if check_dict is not None:
         payload["check"] = check_dict
+    if journal_error is not None:
+        return {
+            **error_envelope(
+                "journal_commit_failed",
+                f"files were applied but the undo batch could not be committed: {journal_error}",
+                batch_id=batch_id,
+                applied=True,
+                needs_recovery=True,
+            ),
+            "batch_id": batch_id,
+            "applied": True,
+            "paths": payload["paths"],
+            "index_repaired": index_error is None,
+        }
+    if index_error is not None and repo.store.needs_reindex:
+        return {
+            **error_envelope(
+                "reindex_failed",
+                f"files were applied but the repository index could not be repaired: {index_error}",
+                batch_id=batch_id,
+                applied=True,
+                needs_reindex=True,
+            ),
+            "batch_id": batch_id,
+            "applied": True,
+            "paths": payload["paths"],
+            "check": check_dict,
+        }
+    if index_error is not None:
+        payload["index_rebuilt"] = True
     return payload
+
+
+def commit_plan(
+    repo: Repo,
+    plans: Sequence[PlannedWrite],
+    *,
+    apply: bool = False,
+    check: bool = False,
+    pack_registry: PackRegistry | None = None,
+    extra: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Validate, preview, or atomically commit a multi-file transaction plan."""
+    with repo.store.lock:
+        return _commit_plan_locked(
+            repo, plans, apply=apply, check=check, pack_registry=pack_registry, extra=extra
+        )
 
 
 __all__ = [

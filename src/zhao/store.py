@@ -101,6 +101,7 @@ class GraphStore:
     _module_paths: dict[str, dict[str, set[str]]] | None = None
     _meta_cache: dict[str, tuple[str, str]] | None = None
     _defs_cache: dict[str, list[tuple[int, str]]] | None = None
+    needs_reindex: bool = False
 
 
 # --- Core-owned bounded LRU parse/extract/analyze caches -------------------
