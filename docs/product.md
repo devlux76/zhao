@@ -56,8 +56,8 @@ and service contracts rather than entangling core internals.
   grammar pin, scope/resolution rules, rename hooks, and container check spec,
   and can be distributed, licensed, and priced per language or bundle.
 - **Hosted semantic blade** — hosted EmbeddingGemma2 embeddings (~$10/seat,
-  placeholder), served via Cloudflare. Zero-setup semantic retrieval, with
-  self-setup documented as an alternative.
+  placeholder), served via Cloudflare Workers AI (`embeddinggemma-2`). Zero-setup
+  semantic retrieval, with self-setup documented as an alternative.
 - **Services** — custom per-harness integration, bespoke/proprietary language
   packs, enterprise onboarding, support/SLAs.
 - **Future team/SaaS layer** — hosted shared graph, policy gates, audit logs,

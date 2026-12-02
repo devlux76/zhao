@@ -48,9 +48,10 @@ evaluation published.
 
 ### M5 — Distribution + hosted blade
 Nix-built catalog image + compose packaging; Docker MCP Catalog submission;
-adapter SDK + conformance suite; docs site. **Cloudflare hosted embedding
-endpoint built here (near the end)** with auth/metering/seat layer; contract
-negotiation + one-year sunset mechanics tested.
+adapter SDK + conformance suite; docs site. **Cloudflare Workers AI
+(`embeddinggemma-2`) hosted embedding endpoint built here (near the end)** with
+auth/metering/seat layer; contract negotiation + one-year sunset mechanics
+tested.
 **Exit:** M5 gate.
 
 ### M6 — Final review meeting: TypeScript port

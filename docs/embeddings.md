@@ -21,7 +21,8 @@ collections within a version, no silent hosted/local divergence.
 
 ## 2. Three states
 
-- **`hosted`** — our Cloudflare-fronted endpoint (the subscription blade).
+- **`hosted`** — our Cloudflare Workers AI endpoint serving `embeddinggemma-2`
+  (the subscription blade).
 - **`local`** — the user's own verified EmbeddingGemma2 endpoint.
 - **`none`** — graph-only mode, **fully functional** structural editing;
   semantic features gracefully absent. This is the razor; it is never held
@@ -71,7 +72,7 @@ provider layer is one HTTP client + per-backend setup helpers.
 
 | Option | What | Best for | Caveat |
 |---|---|---|---|
-| Hosted subscription | Our Cloudflare endpoint | Catalog installs, zero setup | The blade; built M5 |
+| Hosted subscription | Cloudflare Workers AI (`embeddinggemma-2`) | Catalog installs, zero setup | The blade; built M5 |
 | Docker Model Runner | `ai/embeddinggemma-2` (official Docker artifact) | Docker Desktop users | Needs Model Runner; not plain `docker run` |
 | vLLM container | `vllm/vllm-openai`, `serve google/embeddinggemma-2` | GPU owners | Heavier image; v2 confirmed, MRL control |
 | Ollama | Assisted install, `embeddinggemma-2` in library | Existing Ollama users | General-purpose runner |
@@ -81,10 +82,14 @@ compose snippet for the user.
 
 ## 7. Hosted service (M5)
 
-Cloudflare in front of **our own EmbeddingGemma2 endpoint** (model parity with
-the local path; Workers AI catalog models would break parity). Requires an
-**auth/metering/seat layer** the local core deliberately lacks — API keys, seat
-management, usage tracking. A separate workstream, built near the end.
+Served via **Cloudflare Workers AI** running **`embeddinggemma-2`**
+(`https://developers.cloudflare.com/workers-ai/models/embeddinggemma-2/`) behind
+our **auth/metering/seat layer** (API keys, seat management, usage tracking —
+which the local core deliberately lacks). Workers AI runs the same
+EmbeddingGemma2 model as local runtimes, preserving vector parity across hosted
+and local deployments (even quantized local variants stay within ~0.99 cosine
+similarity of the hosted endpoint). Built as a separate workstream at M5 (or
+stood up earlier as a dev endpoint when semantic work begins).
 
 ## 8. Stability policy: model change = major version
 
