@@ -23,5 +23,7 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
       - run: uv sync --extra dev
       - run: uv run pytest -q -p no:cacheprovider
