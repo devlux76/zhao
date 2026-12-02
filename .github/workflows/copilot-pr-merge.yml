@@ -1,67 +1,112 @@
 name: copilot-pr-merge
 
 on:
+  pull_request_review:
+    types: [submitted]
+  workflow_run:
+    workflows: ["tests"]
+    types: [completed]
   pull_request_target:
-    types: [opened, synchronize, reopened]
+    types: [ready_for_review, reopened]
+  workflow_dispatch:
+    inputs:
+      pr_number:
+        description: "Pull request number to evaluate and merge"
+        required: true
+        type: string
 
 permissions:
   contents: write
-  pull-requests: read
+  pull-requests: write
   checks: read
 
 concurrency:
-  group: copilot-pr-merge-${{ github.event.pull_request.number }}
-  cancel-in-progress: true
+  group: copilot-pr-merge-${{ github.event.pull_request.number || github.event.workflow_run.head_sha || inputs.pr_number }}
+  cancel-in-progress: false
 
 jobs:
   merge:
-    if: github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 5
     steps:
-      - name: Wait for current pytest and Copilot review
+      - name: Evaluate tests, Copilot review, threads, and merge
         env:
           GH_TOKEN: ${{ github.token }}
           REPOSITORY: ${{ github.repository }}
-          PR_NUMBER: ${{ github.event.pull_request.number }}
-          REVIEWED_SHA: ${{ github.event.pull_request.head.sha }}
+          EVENT_NAME: ${{ github.event_name }}
+          EVENT_PR: ${{ github.event.pull_request.number || '' }}
+          DISPATCH_PR: ${{ inputs.pr_number || '' }}
+          WORKFLOW_HEAD_SHA: ${{ github.event.workflow_run.head_sha || '' }}
+          WORKFLOW_PR: ${{ github.event.workflow_run.pull_requests[0].number || '' }}
         run: |
           set -euo pipefail
-          deadline=$((SECONDS + 900))
-          while (( SECONDS < deadline )); do
-            pr="$(gh api "repos/$REPOSITORY/pulls/$PR_NUMBER")"
-            head_sha="$(jq -r '.head.sha' <<<"$pr")"
-            state="$(jq -r '.state' <<<"$pr")"
-            if [[ "$state" != "open" || "$head_sha" != "$REVIEWED_SHA" ]]; then
-              echo "PR changed or closed; this merge attempt is stale."
-              exit 0
-            fi
 
-            pytest="$(gh api "repos/$REPOSITORY/commits/$head_sha/check-runs" --jq '[.check_runs[] | select(.name == "pytest")][0].conclusion // ""')"
-            if [[ "$pytest" == "failure" || "$pytest" == "cancelled" || "$pytest" == "timed_out" ]]; then
-              echo "pytest did not pass: $pytest"
-              exit 0
-            fi
+          pr_number="${EVENT_PR:-${DISPATCH_PR:-${WORKFLOW_PR:-}}}"
+          if [[ -z "$pr_number" && -n "$WORKFLOW_HEAD_SHA" ]]; then
+            pr_number="$(gh api "repos/$REPOSITORY/pulls?state=open&per_page=50" \
+              --jq "[.[] | select(.head.sha == \"$WORKFLOW_HEAD_SHA\")][0].number // empty")"
+          fi
 
-            review="$(gh api "repos/$REPOSITORY/pulls/$PR_NUMBER/reviews" --jq '[.[] | select(.user.login == "copilot-pull-request-reviewer")] | last // empty')"
-            review_sha=""
-            review_body=""
-            if [[ -n "$review" ]]; then
-              review_sha="$(jq -r '.commit_id // ""' <<<"$review")"
-              review_body="$(jq -r '.body // ""' <<<"$review")"
-            fi
-            if [[ "$pytest" == "success" && "$review_sha" == "$head_sha" && "$review_body" != *"Changes recommended"* && "$review_body" != *"open issue"* ]]; then
-              break
-            fi
-            sleep 15
-          done
-          if (( SECONDS >= deadline )); then
-            echo "Timed out waiting for current tests and review."
+          if [[ -z "$pr_number" ]]; then
+            echo "No open pull request associated with event ($EVENT_NAME); skipping."
             exit 0
           fi
 
-      - name: Merge the clean PR
-        env:
-          GH_TOKEN: ${{ github.token }}
-          PR_URL: ${{ github.event.pull_request.html_url }}
-        run: gh pr merge "$PR_URL" --squash --delete-branch
+          pr="$(gh api "repos/$REPOSITORY/pulls/$pr_number")"
+          state="$(jq -r '.state' <<<"$pr")"
+          draft="$(jq -r '.draft' <<<"$pr")"
+          head_repo="$(jq -r '.head.repo.full_name // ""' <<<"$pr")"
+          head_sha="$(jq -r '.head.sha' <<<"$pr")"
+
+          if [[ "$state" != "open" || "$draft" == "true" || "$head_repo" != "$REPOSITORY" ]]; then
+            echo "PR #$pr_number not eligible (state=$state draft=$draft head_repo=$head_repo)."
+            exit 0
+          fi
+
+          checks="$(gh api "repos/$REPOSITORY/commits/$head_sha/check-runs")"
+          pytest_status="$(jq -r '[.check_runs[] | select(.name == "pytest")][0].status // ""' <<<"$checks")"
+          pytest_conclusion="$(jq -r '[.check_runs[] | select(.name == "pytest")][0].conclusion // ""' <<<"$checks")"
+          bad_checks="$(jq -r '[.check_runs[] | select(.name != "merge" and (.conclusion == "failure" or .conclusion == "cancelled" or .conclusion == "timed_out" or .conclusion == "action_required"))] | length' <<<"$checks")"
+
+          if [[ "$pytest_status" != "completed" || "$pytest_conclusion" != "success" || "$bad_checks" != "0" ]]; then
+            echo "Checks not ready on $head_sha (pytest=$pytest_status/$pytest_conclusion bad_checks=$bad_checks)."
+            exit 0
+          fi
+
+          review="$(gh api "repos/$REPOSITORY/pulls/$pr_number/reviews" \
+            --jq '[.[] | select(.user.login == "copilot-pull-request-reviewer[bot]" or .user.login == "copilot-pull-request-reviewer")] | last // empty')"
+
+          if [[ -z "$review" ]]; then
+            echo "Waiting for Copilot review on PR #$pr_number."
+            exit 0
+          fi
+
+          review_sha="$(jq -r '.commit_id // ""' <<<"$review")"
+          review_state="$(jq -r '.state // ""' <<<"$review")"
+          review_body="$(jq -r '.body // ""' <<<"$review")"
+
+          if [[ "$review_sha" != "$head_sha" ]]; then
+            echo "Latest Copilot review is on $review_sha, current head is $head_sha."
+            exit 0
+          fi
+
+          if [[ "$review_state" == "CHANGES_REQUESTED" || "$review_body" == *"Changes recommended"* || "$review_body" == *"open issue"* ]]; then
+            echo "Copilot review requested changes on $head_sha; holding merge."
+            exit 0
+          fi
+
+          owner="${REPOSITORY%/*}"
+          name="${REPOSITORY#*/}"
+          unresolved="$(gh api graphql \
+            -f query='query($owner:String!, $name:String!, $num:Int!) { repository(owner:$owner, name:$name) { pullRequest(number:$num) { reviewThreads(first:100) { nodes { isResolved } } } } }' \
+            -F owner="$owner" -F name="$name" -F num="$pr_number" \
+            --jq '[.data.repository.pullRequest.reviewThreads.nodes[] | select(.isResolved == false)] | length')"
+
+          if [[ "$unresolved" != "0" ]]; then
+            echo "PR #$pr_number still has $unresolved unresolved review thread(s); holding merge."
+            exit 0
+          fi
+
+          echo "PR #$pr_number passed pytest + clean Copilot review on $head_sha; merging."
+          gh pr merge "$pr_number" -R "$REPOSITORY" --squash --delete-branch || \
+            gh pr merge "$pr_number" -R "$REPOSITORY" --merge --delete-branch
