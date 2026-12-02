@@ -242,7 +242,9 @@ TIOBE-driven.
   fallback is reduced-fidelity extraction with explicit uncertainty —
   never guessing (I2). Scratch is excluded (visual, not text).
 
-**Staging (post-dogfooding; M2 focus unchanged):**
+**Historical v1 staging** (post-dogfooding; M2 focus unchanged). For v2
+priorities, the [Lean plan](#41-lean-4-v2-plan) and rewrite rollout supersede
+this ordering:
 - Wave 1 (M3+): JavaScript completion, Go, Java, C, C++, C# — the
   solid-grammar top 10 minus Python.
 - Wave 2 (M4+): Rust, PHP, R, Swift, Dart, Fortran, SQL (dialect strategy).

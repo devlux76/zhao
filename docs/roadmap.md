@@ -84,6 +84,10 @@ plan reusing the B0 corpus against a TS surface.
 
 ## 4. Language coverage target
 
+This section describes the v1 milestone waves; for v2, the
+[rewrite rollout](specs/pack-plugin-split.md#5-rollout-sequence--sdk-freeze-gate)
+prioritizes Lean after the core, Python and Elixir gates.
+
 Support at least the **TIOBE top 20** without a core redesign
 ([language-packs.md §5](language-packs.md): full matrix, risk classes,
 waves). The core is language-neutral by construction (pack registry,
