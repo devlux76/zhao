@@ -16,6 +16,10 @@ dependencies = [
     "mcp>=2.3,<3",
 ]
 
+[project.scripts]
+zhao = "zhao.cli:main"
+zhao-mcp = "zhao.mcp_server:main"
+
 [project.optional-dependencies]
 dev = [
     "pytest>=8",
