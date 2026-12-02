@@ -11,13 +11,13 @@ import argparse
 import asyncio
 import os
 from collections.abc import Callable
-from pathlib import Path
 from typing import Any
 
 from mcp.server.mcpserver import Context, MCPServer
 from mcp.types import CallToolResult, ToolAnnotations
 
-from zhao import __version__, checks, indexer, journal, mcp_session as ms, nav, paths, plugins, store, tx
+from zhao import __version__, checks, indexer, journal, nav, paths, plugins, store, tx
+from zhao import mcp_session as ms
 from zhao import rename as rename_lib
 
 SURFACE = 1
