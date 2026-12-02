@@ -49,8 +49,8 @@ def _dedent_keeping_blank(text: str) -> str:
             return text
     n = len(common)
     return "".join(
-        line[n:] if line.startswith(common)
-        else (line if line in ("\n", "\r\n", "\r", "") else line.lstrip(" \t"))
+        line.lstrip(" \t") if not line.strip()
+        else (line[n:] if line.startswith(common) else line)
         for line in lines
     )
 
@@ -67,7 +67,8 @@ def _splice_body(source: bytes, start: int, end: int, code: str, unit: str) -> b
     line_start = source.rfind(b"\n", 0, start) + 1
     prefix_ws = source[line_start:start]
     if prefix_ws.strip():
-        prefix_ws = unit.encode("utf-8")
+        def_ws = prefix_ws[: len(prefix_ws) - len(prefix_ws.lstrip(b" \t"))]
+        prefix_ws = def_ws + unit.encode("utf-8")
     lines = _norm_lines(code)
     return eol.join([lines[0], *(prefix_ws + line if line else b"" for line in lines[1:])])
 
@@ -85,9 +86,7 @@ def _apply_splices(
     ordered = sorted(splices, key=lambda item: (item[0], item[1]))
     for (ps, pe, _), (cs, ce, _) in itertools.pairwise(ordered):
         if pe > cs or (ps == pe == cs == ce):
-            return None, error_envelope(
-                "overlap_conflict", f"overlapping edits in {rel!r}", path=rel, ranges=[[ps, pe], [cs, ce]]
-            )
+            return None, error_envelope("overlap_conflict", f"overlapping edits in {rel!r}", path=rel, ranges=[[ps, pe], [cs, ce]])
     buf = source
     for s, e, repl in reversed(ordered):
         buf = buf[:s] + repl + buf[e:]
@@ -211,7 +210,7 @@ def _plan_insert_adjacent_splices(
         return None, err
     existing = {s["name_path"] for s in syms}
     eol = _detect_eol(source)
-    code_bytes = code.encode("utf-8")
+    code_bytes = _dedent_keeping_blank(code).encode("utf-8")
     extracted = pack.extract(pack.parse(rel, code_bytes), code_bytes)
     def_line_start = source.rfind(b"\n", 0, sym["start_byte"]) + 1
     def_ws = source[def_line_start : sym["start_byte"]]
@@ -251,8 +250,10 @@ def _plan_insert_adjacent_splices(
     indent_ws = def_ws + pack.default_indent.encode("utf-8") if inline_body else body_ws
     block = _indent_block(code, indent_ws, eol)
     if position == "first_in_body":
-        pos = sym["body_start"] if inline_body else body_line_start
-        return [(pos, pos, block)], None
+        if inline_body:
+            trim = body_line_start + len(body_ws.rstrip(b" \t"))
+            return [(trim, sym["body_start"], eol + block + indent_ws)], None
+        return [(body_line_start, body_line_start, block)], None
     if sym["body_end"] > 0 and source[sym["body_end"] - 1 : sym["body_end"]] == b"\n":
         return [(sym["body_end"], sym["body_end"], block)], None
     nl = source.find(b"\n", sym["body_end"])
@@ -274,7 +275,11 @@ def _plan_delete_splices(
     if pack.delete_line_has_peers(tree, source, sym["start_byte"], sym["end_byte"]):
         return None, error_envelope("ambiguous_target", f"symbol {name_path!r} shares its line with sibling declarations", path=rel, candidates=[sym["name_path"]])
     if not force:
-        callers = nav.uses_of_definition(repo, sym["name_path"], rel, pack_registry=reg)
+        sb, eb = sym["start_byte"], sym["end_byte"]
+        callers = [
+            c for c in nav.uses_of_definition(repo, sym["name_path"], rel, pack_registry=reg)
+            if not (c["file"] == rel and sb <= c["start_byte"] and c["end_byte"] <= eb)
+        ]
         if callers:
             return None, error_envelope("has_callers", f"symbol {name_path!r} still has {len(callers)} caller(s)", path=rel, callers=callers)
     eol = _detect_eol(source)
@@ -289,18 +294,25 @@ def _plan_delete_splices(
 
 
 def _plan_create_file(
-    repo: Repo, path: str, content: str | bytes, overwrite: bool
+    repo: Repo, path: str, content: Any, overwrite: bool
 ) -> tuple[PlannedWrite | None, dict[str, Any] | None]:
     try:
         rel, disk_path = paths.resolve_target(repo.root, path)
     except paths.OutsideRepoError as exc:
         return None, error_envelope("outside_active_root", str(exc), path=path)
+    if not isinstance(content, (str, bytes)):
+        return None, error_envelope("unknown_target", "create_file content must be a string", path=rel)
     pre_image: bytes | None = None
     if disk_path.exists():
+        if disk_path.is_dir():
+            return None, error_envelope("write_failed", f"{rel!r} is a directory", path=rel)
         if not overwrite:
             return None, error_envelope("already_exists", f"{rel!r} already exists", path=rel)
-        pre_image = disk_path.read_bytes()
-    post_image = content.encode("utf-8") if isinstance(content, str) else bytes(content)
+        try:
+            pre_image = disk_path.read_bytes()
+        except OSError as exc:
+            return None, error_envelope("write_failed", f"cannot read existing target {rel!r}: {exc}", path=rel)
+    post_image = content.encode("utf-8") if isinstance(content, str) else content
     return PlannedWrite(rel, pre_image, post_image), None
 
 
@@ -377,9 +389,7 @@ def replace_body(
     """Replace a symbol's body (or full definition when ``include_signature=True``)."""
     return _run_structural(
         repo, path, revision, apply, check, pack_registry,
-        lambda rel, src, syms, pack, _reg: _plan_replace_body_splices(
-            rel, src, syms, pack, name_path, code, include_signature, indent
-        ),
+        lambda rel, src, syms, pack, _reg: _plan_replace_body_splices(rel, src, syms, pack, name_path, code, include_signature, indent),
     )
 
 
@@ -391,9 +401,7 @@ def insert_adjacent(
     """Insert code adjacent to or inside a symbol."""
     return _run_structural(
         repo, path, revision, apply, check, pack_registry,
-        lambda rel, src, syms, pack, _reg: _plan_insert_adjacent_splices(
-            rel, src, syms, pack, name_path, position, code
-        ),
+        lambda rel, src, syms, pack, _reg: _plan_insert_adjacent_splices(rel, src, syms, pack, name_path, position, code),
     )
 
 
@@ -405,9 +413,7 @@ def delete(
     """Delete a symbol guarded by peer-declaration and caller checks."""
     return _run_structural(
         repo, path, revision, apply, check, pack_registry,
-        lambda rel, src, syms, pack, reg: _plan_delete_splices(
-            repo, rel, src, syms, pack, reg, name_path, force
-        ),
+        lambda rel, src, syms, pack, reg: _plan_delete_splices(repo, rel, src, syms, pack, reg, name_path, force),
     )
 
 
@@ -443,7 +449,7 @@ def apply_batch(
             plans.append(plan)
             continue
 
-        needs_structural = any(e.get("op") != "text_edit" for e in file_edits)
+        needs_structural = any(e.get("op") in ("replace_body", "insert_adjacent", "delete") for e in file_edits)
         pin: str | None = revision
         for e in file_edits:
             if e.get("revision") is not None:

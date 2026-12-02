@@ -105,9 +105,13 @@ class RenameDemoPack(BaseLanguagePack):
             line = raw.decode("utf-8", "replace").strip()
             end = offset + len(raw)
             if line.startswith("import "):
-                mod, spec = [p.strip() for p in line[7:].split(":", 1)]
-                src_n, bound = ([p.strip() for p in spec.split(" as ", 1)] if " as " in spec else (spec, spec))
-                imports.append(ExtractedImport(mod, (bound,), (src_n,), None))
+                rest = line[7:].strip()
+                if ":" in rest:
+                    mod, spec = [p.strip() for p in rest.split(":", 1)]
+                    src_n, bound = ([p.strip() for p in spec.split(" as ", 1)] if " as " in spec else (spec, spec))
+                    imports.append(ExtractedImport(mod, (bound,), (src_n,), None))
+                else:
+                    imports.append(ExtractedImport(rest, (rest,), (), None))
             elif line.startswith(("def ", "route ", "test ")) and "(" in line and ":" in line:
                 kind = line.split(" ", 1)[0]
                 sym_kind = "function" if kind == "def" else kind
@@ -132,9 +136,13 @@ class RenameDemoPack(BaseLanguagePack):
         for raw in tree.source.splitlines(keepends=True):
             line = raw.decode("utf-8", "replace").strip()
             if line.startswith("import "):
-                mod, spec = [p.strip() for p in line[7:].split(":", 1)]
-                src_n, bound = ([p.strip() for p in spec.split(" as ", 1)] if " as " in spec else (spec, spec))
-                imports.append((offset, offset + len(raw), ExtractedImport(mod, (bound,), (src_n,), None)))
+                rest = line[7:].strip()
+                if ":" in rest:
+                    mod, spec = [p.strip() for p in rest.split(":", 1)]
+                    src_n, bound = ([p.strip() for p in spec.split(" as ", 1)] if " as " in spec else (spec, spec))
+                    imports.append((offset, offset + len(raw), ExtractedImport(mod, (bound,), (src_n,), None)))
+                else:
+                    imports.append((offset, offset + len(raw), ExtractedImport(rest, (rest,), (), None)))
             elif line.startswith("def ") and "(" in line:
                 name = line[4 : line.index("(")].strip()
                 module_defs[name] = offset
@@ -478,3 +486,57 @@ def test_apply_rename_rollback_and_check_integration(tmp_path: Path, monkeypatch
         assert (repo.root / "b.rpack").read_text() == files["b.rpack"]
     finally:
         repo.close()
+
+
+# --- 6. Iteration 2 regression tests ---------------------------------------
+
+
+def test_rename_aliased_import_no_false_collision(tmp_path: Path):
+    """Aliased import does not introduce new_name into module scope; no false collision."""
+    reg = _reg(RenameDemoPack())
+    files = {
+        "arith.rpack": "def add(): return 1\n",
+        "aliased.rpack": "import arith: add as plus\ndef sum_vals(): return 99\ndef run(): call(plus)\n",
+    }
+    repo = _setup(tmp_path, files, reg)
+    try:
+        res = rename.apply_rename(repo, "arith.rpack", "add", "sum_vals", pack_registry=reg)
+        assert res["ok"] is True and res["applied"] is True
+        assert (repo.root / "arith.rpack").read_text() == "def sum_vals(): return 1\n"
+        assert (repo.root / "aliased.rpack").read_text() == (
+            "import arith: sum_vals as plus\ndef sum_vals(): return 99\ndef run(): call(plus)\n"
+        )
+    finally:
+        repo.close()
+
+
+def test_rename_reverse_importer_uncertainty_caught_by_strict(tmp_path: Path):
+    """Whole-module reverse importers with unresolved mentions must trigger scope_uncertain."""
+    reg = _reg(RenameDemoPack())
+    files = {
+        "arith.rpack": "def add(): return 1\n",
+        "rev.rpack": 'import arith\ndef run(): x = "add"\n',
+    }
+    repo = _setup(tmp_path, files, reg)
+    try:
+        prev = rename.preview_rename(repo, "arith.rpack", "add", "sum_vals", strict=True, pack_registry=reg)
+        assert prev["ok"] is False and prev["error"]["code"] == "scope_uncertain"
+        assert any(u["file"] == "rev.rpack" and u["reason"] == "unresolved_occurrence" for u in prev["error"]["uncertainty"])
+    finally:
+        repo.close()
+
+
+def test_rename_missing_definition_name_range_returns_unknown_target(tmp_path: Path):
+    """When definition_name_range returns None and bytes don't match, refuse unknown_target."""
+    class NoDefRangePack(RenameDemoPack):
+        def definition_name_range(self, tree, byte: int):
+            return None
+
+    reg = _reg(NoDefRangePack())
+    repo = _setup(tmp_path, {"a.rpack": "def foo(): return 1\n"}, reg)
+    try:
+        res = rename.preview_rename(repo, "a.rpack", "foo", "bar", pack_registry=reg)
+        assert res["ok"] is False and res["error"]["code"] == "unknown_target"
+    finally:
+        repo.close()
+

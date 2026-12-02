@@ -743,3 +743,66 @@ def test_tx_apply_with_check_flag_refuses_and_commits(tmp_path: Path, monkeypatc
 def test_file_diagnostics_adapter_smoke():
     diags = file_diagnostics("/src/a.demo:3:5: bad token\n")
     assert len(diags) == 1 and diags[0].path == "a.demo" and diags[0].line == 3 and diags[0].column == 5
+
+
+# --- 5. Iteration 2 regression tests ---------------------------------------
+
+
+def test_tx_inline_body_first_in_body_and_indented_replace_body(tmp_path: Path):
+    """Inline first_in_body splits cleanly; replace_body preserves outer indent on inline defs."""
+    reg = _registry(TxDemoPack())
+    files = {
+        "a.demo": "def foo(): return 1\n",
+        "b.demo": "    def nested(): return 2\n",
+    }
+    repo = _activate(tmp_path, files, reg)
+    try:
+        ins = tx.insert_adjacent(repo, "a.demo", "foo", "first_in_body", "step = 0", apply=True, pack_registry=reg)
+        assert ins["ok"] is True and ins["applied"] is True
+        assert (repo.root / "a.demo").read_text() == "def foo():\n    step = 0\n    return 1\n"
+
+        rep = tx.replace_body(repo, "b.demo", "nested", "x = 1\nreturn x", apply=True, pack_registry=reg)
+        assert rep["ok"] is True and rep["applied"] is True
+        assert (repo.root / "b.demo").read_text() == "    def nested(): x = 1\n        return x\n"
+    finally:
+        repo.close()
+
+
+def test_tx_dedent_blank_line_no_trailing_spaces_and_recursive_delete(tmp_path: Path):
+    """Whitespace-only lines wider than common indent emit no trailing spaces; dead recursive fn deletes cleanly."""
+    reg = _registry(TxDemoPack())
+    src = "def foo():\n    return 1\n\ndef fact():\n    call(fact)\n"
+    repo = _activate(tmp_path, {"a.demo": src}, reg)
+    try:
+        rep = tx.replace_body(repo, "a.demo", "foo", "    a = 1\n      \n    return a", apply=True, pack_registry=reg)
+        assert rep["ok"] is True and rep["applied"] is True
+        assert (repo.root / "a.demo").read_text().startswith("def foo():\n    a = 1\n\n    return a\n")
+
+        # Dead recursive function (only self-call) deletes cleanly with force=False
+        dele = tx.delete(repo, "a.demo", "fact", force=False, apply=True, pack_registry=reg)
+        assert dele["ok"] is True and dele["applied"] is True
+        assert "def fact" not in (repo.root / "a.demo").read_text()
+    finally:
+        repo.close()
+
+
+def test_tx_create_file_directory_and_batch_validation_regressions(tmp_path: Path):
+    """Directory target with overwrite=True, bogus batch op on unclaimed file, and content=None return structured errors."""
+    reg = _empty_registry()
+    repo = _activate(tmp_path, {"notes.txt": "hi\n"}, reg)
+    try:
+        (repo.root / "mydir").mkdir()
+        dir_err = tx.create_file(repo, "mydir", "oops", overwrite=True, apply=True, pack_registry=reg)
+        assert dir_err["ok"] is False and dir_err["applied"] is False
+        assert dir_err["error"]["code"] == "write_failed"
+
+        bogus = tx.apply_batch(repo, [{"path": "notes.txt", "op": "bogus_op"}], apply=True, pack_registry=reg)
+        assert bogus["ok"] is False and bogus["error"]["code"] == "unknown_target"
+
+        bad_content = tx.apply_batch(
+            repo, [{"path": "x.txt", "op": "create_file", "content": None}], apply=True, pack_registry=reg
+        )
+        assert bad_content["ok"] is False and bad_content["error"]["code"] == "unknown_target"
+    finally:
+        repo.close()
+

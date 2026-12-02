@@ -212,9 +212,14 @@ def _plan_rename(
                     )
             file_import_bounds[f] = bounds
 
-        affected = {rel} | use_files | {b.file for b in imports}
+        affected = {rel} | (use_files & sources.keys()) | {b.file for b in imports}
         def_rng = pack.definition_name_range(trees[rel], sym["start_byte"])
-        ds, de = (sym["start_byte"], sym["start_byte"] + len(old_b)) if def_rng is None else def_rng
+        if def_rng is None:
+            ds, de = sym["start_byte"], sym["start_byte"] + len(old_b)
+            if sources[rel][ds:de] != old_b:
+                return fail("unknown_target", f"cannot locate definition name range for {canonical_np!r} in {rel!r}", path=rel, name_path=canonical_np)
+        else:
+            ds, de = def_rng
         own = sources[rel][ds:de]
 
         site_map: dict[tuple[str, int, int], str] = {}
@@ -253,7 +258,8 @@ def _plan_rename(
         if any(s["name_path"] == new_np for s in outlines[rel]):
             return fail("collision", f"symbol {new_np!r} already exists in {rel!r}", path=rel)
         if not pack.sibling_scope(canonical_np):
-            for f in sorted(affected - {rel}):
+            unaliased_import_files = {b.file for b in imports if b.bound_name == b.source_name} - {rel}
+            for f in sorted(unaliased_import_files):
                 analysis = store.analyze_cached(packs[f], f, sources[f])
                 bound = (
                     set(analysis.bindings.module_defs)
@@ -268,7 +274,7 @@ def _plan_rename(
             covered.setdefault(s["file"], set()).add((s["start_byte"], s["end_byte"]))
 
         unc_map: dict[tuple[str, int], dict[str, Any]] = {}
-        for f in sorted(affected):
+        for f in sorted(sources):
             f_cov = covered.get(f, set())
             for sb, eb in whole_word_ranges(sources[f], old):
                 if (sb, eb) in f_cov or packs[f].is_non_code_span(trees[f], sb, eb):
