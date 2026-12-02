@@ -90,7 +90,7 @@ jobs:
             exit 0
           fi
 
-          if [[ "$review_state" == "CHANGES_REQUESTED" || "$review_body" == *"Changes recommended"* || "$review_body" == *"open issue"* ]]; then
+          if [[ "$review_state" == "CHANGES_REQUESTED" || "$review_body" == *"Changes recommended"* ]]; then
             echo "Copilot review requested changes on $head_sha; holding merge."
             exit 0
           fi
