@@ -276,3 +276,26 @@ def test_built_wheel_metadata_lists_only_the_four_core_requirements(
     assert set(core) == ALLOWED_WHEEL_REQUIREMENTS
     assert not any(name.startswith("tree-sitter-") for name in requirements)
     assert "qdrant-client" not in requirements
+
+# --- 5. contained target I/O ----------------------------------------------
+
+
+CONTAINED_MODULES = (
+    "journal.py",
+    "nav.py",
+    "store.py",
+    "indexer.py",
+    "tx_commit.py",
+    "rename.py",
+)
+
+
+def test_target_file_reads_go_through_fsio():
+    """Target reads in transactional modules must use ``zhao.fsio``."""
+    violations: list[str] = []
+    for name in CONTAINED_MODULES:
+        tree = ast.parse((SRC / name).read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Attribute) and node.attr == "read_bytes":
+                violations.append(f"{name}:{node.lineno}: Path.read_bytes")
+    assert violations == [], "uncontained target reads: " + "; ".join(violations)

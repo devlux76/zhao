@@ -95,8 +95,10 @@ With `apply: true`, edit tools accept `check: true` to run the same container
 checks on the proposed bytes before writing. A failed check returns
 `check_failed` with a top-level `check` result and leaves the worktree and
 journal untouched. A successful checked apply includes the `check` result and
-records its image digests in the undo journal. Preview runs the usual
-in-process validation.
+persists the same JSON object (per-image `image`, `digest`, `exit_code`, and
+`diagnostics`) in the batch's undo-journal rows, readable back through
+`peek_last`/`peek_batch` (and `undo_last`/`undo_batch`) on `UndoResult.check`.
+Preview runs the usual in-process validation.
 
 - **`replace_body`** `{target, code, include_signature=false, apply}` → replace
   body (or whole definition); re-indented to context; decorators/signature
@@ -113,7 +115,8 @@ in-process validation.
 - **`apply_batch`** `{edits:[…], apply}` → heterogeneous edits, one transaction;
   overlap ⇒ `overlap_conflict`.
 - **`undo`** `{batch_id?, apply}` → journal-backed revert; refuses if files
-  changed since the batch.
+  changed since the batch. Undo is terminal per batch: the restore itself is not
+  journaled, so an undo cannot be undone by a second undo.
 
 ## 4. Embeddings & repo tools
 

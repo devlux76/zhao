@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from zhao import journal, paths, plugins, resolver, store, tx_commit
+from zhao import fsio, indexer, journal, paths, plugins, resolver, store, tx_commit
 from zhao.nav import Repo
 from zhao.plugins import PackRegistry
 from zhao.sdk import (
@@ -80,6 +80,11 @@ def _refusal(
 
 
 def _load_symbols(repo: Repo, rel: str) -> list[dict[str, Any]]:
+    """Load indexed symbol rows for an already-contained repo-relative path.
+
+    This performs graph reads only; callers resolve any externally supplied
+    path through :func:`paths.resolve_target` before calling it.
+    """
     return [dict(zip(_SYMBOL_KEYS, row)) for row in store.rows(repo.store, _SYMBOL_QUERY, {"file": rel})]
 
 
@@ -105,6 +110,93 @@ def _splice_sites(source: bytes, sites: list[dict[str, Any]], new_bytes: bytes) 
     for site in sorted(sites, key=lambda s: (s["start_byte"], s["end_byte"]), reverse=True):
         buf = buf[: site["start_byte"]] + new_bytes + buf[site["end_byte"] :]
     return buf
+
+
+def _analysis_import_names(analysis: Any) -> set[str]:
+    """Every name bound by an import statement, including aliases."""
+    names: set[str] = set()
+    for _start, _end, imp in analysis.import_sites:
+        names.update(imp.names)
+        if imp.alias:
+            names.add(imp.alias)
+    return names
+
+
+def _renamed_scope(scope: str | None, old_np: str, new_np: str) -> str | None:
+    """Rewrite an enclosing-symbol name_path when it contains the renamed symbol."""
+    if scope is None:
+        return None
+    if scope == old_np:
+        return new_np
+    prefix = old_np + "/"
+    if scope.startswith(prefix):
+        return new_np + scope[len(old_np) :]
+    return scope
+
+
+def _resolves_after_rename(
+    repo: Repo,
+    file: str,
+    source: bytes,
+    pack: Any,
+    ref: ExtractedRef,
+    *,
+    target_id: int,
+    new_np: str,
+    new_sources: dict[str, bytes],
+    fmap: dict[str, tuple[str, str]],
+    defs: dict[str, list[tuple[int, str]]],
+) -> int | None:
+    """Resolve a ref against planned post-rename bytes without reindexing.
+
+    The graph still names the target by its old name_path, so the renamed
+    symbol is presented under new_np and every already-planned file is
+    analyzed from its new bytes. A rewritten site that no longer resolves to
+    target_id has been captured by another binding, which is exactly the
+    silent reference redirection this gate must refuse.
+    """
+    analysis = store.analyze_cached(pack, file, source)
+
+    def plain_ids(f: str, name: str) -> list[int]:
+        out: list[int] = []
+        for sid, np in defs.get(f, []):
+            if sid == target_id:
+                np = new_np
+            if np == name:
+                out.append(sid)
+        return out
+
+    def analysis_for(f: str) -> Any:
+        meta = fmap.get(f)
+        if meta is None or meta[0] != pack.language_id:
+            return None
+        src = new_sources.get(f)
+        if src is None:
+            src = store.source_for_file(repo.store, f, meta[1])
+        if src is None:
+            return None
+        return store.analyze_cached(pack, f, src)
+
+    def target_ids(f: str, name: str) -> list[int]:
+        return list(
+            pack.target_ids(
+                f,
+                name,
+                plain_ids,
+                analysis_for,
+                lambda module: resolver.graph_mapped_module(repo.store, pack, f, module),
+            )
+        )
+
+    syms = [(sid, new_np if sid == target_id else np) for sid, np in defs.get(file, [])]
+    return resolver.resolve_core(
+        ref,
+        analysis,
+        syms,
+        lambda module: resolver.graph_mapped_module(repo.store, pack, file, module),
+        target_ids,
+        {},
+    )
 
 
 def _plan_rename(
@@ -138,7 +230,9 @@ def _plan_rename(
                 return fail("missing_file", f"{rel!r} is not on disk", path=rel)
             return fail("unindexed_file", f"{rel!r} is not indexed", path=rel)
         try:
-            src = disk_path.read_bytes()
+            src = fsio.contained_read(repo.root, rel)
+        except paths.OutsideRepoError as exc:
+            return fail("outside_active_root", str(exc), path=rel)
         except OSError:
             return fail("stale_revision", f"{rel!r} is missing or unreadable on disk", path=rel)
         live_rev = journal.sha256_bytes(src)
@@ -171,6 +265,44 @@ def _plan_rename(
         use_files = {row[0] for row in use_rows}
         candidate_files = {rel} | use_files | _reverse_importers(repo.store, rel)
 
+        # The graph above is the only source of rename sites, so a file that was
+        # unrelated (or absent) at index time could have gained an import+call
+        # since then and would be missing from ``candidate_files``. Verify no
+        # such drift exists outside the candidate set; otherwise refuse instead
+        # of renaming the definition and silently leaving the new caller broken
+        # (PR #106). Escaping paths are not read here; an actual read of one
+        # refuses ``outside_active_root`` below.
+        for stale in indexer.stale_files(repo.root, repo.store, pack_registry=reg):
+            if stale in candidate_files:
+                continue
+            try:
+                _, stale_path = paths.resolve_target(repo.root, stale)
+            except paths.OutsideRepoError as exc:
+                return fail("outside_active_root", str(exc), path=stale)
+            if stale in fmap:
+                return fail(
+                    "stale_revision",
+                    f"{stale!r} changed on disk since it was indexed; reindex before renaming",
+                    path=stale,
+                )
+            # A file added since indexing is not in the graph at all. If it
+            # already mentions the identifier, the rename would silently miss
+            # that new site, so refuse until a reindex includes it.
+            if plugins.pack_for_path(stale, reg) is None:
+                continue
+            try:
+                stale_src = fsio.contained_read(repo.root, stale)
+            except paths.OutsideRepoError as exc:
+                return fail("outside_active_root", str(exc), path=stale)
+            except OSError:
+                continue
+            if whole_word_ranges(stale_src, old):
+                return fail(
+                    "stale_revision",
+                    f"{stale!r} is not indexed but references {old!r} on disk; reindex before renaming",
+                    path=stale,
+                )
+
         sources: dict[str, bytes] = {}
         source_revisions: dict[str, str] = {}
         outlines: dict[str, list[dict[str, Any]]] = {}
@@ -187,7 +319,13 @@ def _plan_rename(
             if f_pack is None:
                 continue
             try:
-                f_src = (repo.root / f).read_bytes()
+                _, safe_path = paths.resolve_target(repo.root, f)
+            except paths.OutsideRepoError as exc:
+                return fail("outside_active_root", str(exc), path=f)
+            try:
+                f_src = fsio.contained_read(repo.root, f)
+            except paths.OutsideRepoError as exc:
+                return fail("outside_active_root", str(exc), path=f)
             except OSError:
                 return fail("stale_revision", f"{f!r} is missing or unreadable on disk", path=f)
             f_rev = journal.sha256_bytes(f_src)
@@ -223,6 +361,7 @@ def _plan_rename(
         own = sources[rel][ds:de]
 
         site_map: dict[tuple[str, int, int], str] = {}
+        site_in_symbol: dict[tuple[str, int, int], str | None] = {}
         for f, sb, eb, _tname, _enc in use_rows:
             if f not in trees:
                 continue
@@ -237,6 +376,7 @@ def _plan_rename(
             if rng is None or _multi_target_token(repo.store, f, sb, eb):
                 continue
             site_map[(f, rng[0], rng[1])] = "use"
+            site_in_symbol[(f, rng[0], rng[1])] = _enc
 
         for b in imports:
             site_map[(b.file, b.name_start, b.name_end)] = "import"
@@ -258,16 +398,84 @@ def _plan_rename(
         if any(s["name_path"] == new_np for s in outlines[rel]):
             return fail("collision", f"symbol {new_np!r} already exists in {rel!r}", path=rel)
         if not pack.sibling_scope(canonical_np):
-            unaliased_import_files = {b.file for b in imports if b.bound_name == b.source_name} - {rel}
-            for f in sorted(unaliased_import_files):
+            # The defining module is a collision scope too. Extracted symbols
+            # miss plain assignments and imports, and excluding rel here let
+            # 'def foo' become 'def taken' beside an existing 'taken' binding.
+            def_analysis = store.analyze_cached(pack, rel, sources[rel])
+            def_bound = (
+                set(def_analysis.bindings.module_defs)
+                | set(def_analysis.bindings.module_other)
+                | _analysis_import_names(def_analysis)
+                | file_import_bounds.get(rel, set())
+            )
+            if new_name in def_bound:
+                return fail("collision", f"{new_name!r} collides with an existing binding in {rel!r}", path=rel)
+            # An unaliased import binds new_name in the importing module once
+            # its source name is rewritten. Aliased imports keep their bound
+            # name, so only these files can gain a module-scope collision.
+            importer_files = {b.file for b in imports if b.bound_name == b.source_name} - {rel}
+            for f in sorted(importer_files):
                 analysis = store.analyze_cached(packs[f], f, sources[f])
                 bound = (
                     set(analysis.bindings.module_defs)
                     | set(analysis.bindings.module_other)
+                    | _analysis_import_names(analysis)
                     | file_import_bounds.get(f, set())
                 )
                 if new_name in bound:
                     return fail("collision", f"{new_name!r} collides with an existing binding in {f!r}", path=f)
+
+        # Rewritten sites must still resolve to the target after the rename.
+        # A parameter, local, nested-scope binding or competing import with
+        # the new name would capture the reference even though the definition
+        # file itself looked clean.
+        fmap_now = store.file_meta_map(repo.store)
+        defs_now = store.defs_map(repo.store)
+        import_by_key = {(b.file, b.name_start, b.name_end): b for b in imports}
+        for s in sites:
+            f, sb, eb, kind = s["file"], s["start_byte"], s["end_byte"], s["kind"]
+            if kind == "definition":
+                continue
+            if kind == "import":
+                binding = import_by_key.get((f, sb, eb))
+                if binding is None:
+                    continue
+                post_analysis = store.analyze_cached(packs[f], f, new_sources[f])
+                post_names: set[str] = set()
+                for stmt_start, _stmt_end, imp in post_analysis.import_sites:
+                    if stmt_start == binding.statement_start:
+                        post_names.update(imp.names)
+                target = new_name if new_name in post_names else binding.bound_name
+                in_symbol = None
+            else:
+                target = new_name
+                in_symbol = _renamed_scope(
+                    site_in_symbol.get((f, sb, eb)), canonical_np, new_np
+                )
+            ref = ExtractedRef(target, CALL_REF_KIND, sb, sb + len(new_b), in_symbol)
+            try:
+                resolves = _resolves_after_rename(
+                    repo,
+                    f,
+                    new_sources[f],
+                    packs[f],
+                    ref,
+                    target_id=sym["id"],
+                    new_np=new_np,
+                    new_sources=new_sources,
+                    fmap=fmap_now,
+                    defs=defs_now,
+                )
+            except paths.OutsideRepoError as exc:
+                return fail("outside_active_root", str(exc), path=getattr(exc, "path", f))
+            if resolves != sym["id"]:
+                return fail(
+                    "collision",
+                    f"renaming {canonical_np!r} to {new_name!r} would redirect a reference in {f!r}",
+                    path=f,
+                    start_byte=sb,
+                    end_byte=sb + len(new_b),
+                )
 
         covered: dict[str, set[tuple[int, int]]] = {}
         for s in sites:
@@ -299,22 +507,59 @@ def _plan_rename(
 
         meta_map = store.file_meta_map(repo.store)
 
+        read_refusal: dict[str, str] | None = None
+
         def _pack_files() -> list[str]:
-            return sorted(p for p, (lang, _sha) in meta_map.items() if lang == pack.language_id)
+            # Metadata-only: this never reads bytes. Indexed paths that now
+            # resolve outside the active root are omitted, and listing one is
+            # itself an ``outside_active_root`` refusal after the callback.
+            nonlocal read_refusal
+            out: list[str] = []
+            for p, (lang, _sha) in meta_map.items():
+                if lang != pack.language_id:
+                    continue
+                try:
+                    paths.resolve_target(repo.root, p)
+                except paths.OutsideRepoError as exc:
+                    if read_refusal is None:
+                        read_refusal = {"path": p, "message": str(exc)}
+                    continue
+                out.append(p)
+            return sorted(out)
 
         def _read_source(p: str) -> bytes | None:
+            nonlocal read_refusal
             if p in sources:
                 return sources[p]
             try:
-                return (repo.root / p).read_bytes()
+                _, safe_path = paths.resolve_target(repo.root, p)
+            except paths.OutsideRepoError as exc:
+                read_refusal = {"path": p, "message": str(exc)}
+                return None
+            try:
+                return fsio.contained_read(repo.root, p)
+            except paths.OutsideRepoError as exc:
+                read_refusal = {"path": p, "message": str(exc)}
+                return None
             except OSError:
                 return None
 
         def _outline(p: str) -> list[dict[str, Any]]:
-            return outlines[p] if p in outlines else _load_symbols(repo, p)
+            nonlocal read_refusal
+            if p in outlines:
+                return outlines[p]
+            try:
+                safe_rel, _ = paths.resolve_target(repo.root, p)
+            except paths.OutsideRepoError as exc:
+                read_refusal = {"path": p, "message": str(exc)}
+                return []
+            return _load_symbols(repo, safe_rel)
 
         ctx = RenameContext(rel, canonical_np, sym, sites, _pack_files, _read_source, _outline)
-        for u in pack.extra_rename_uncertainty(ctx):
+        extras = list(pack.extra_rename_uncertainty(ctx))
+        if read_refusal is not None:
+            return fail("outside_active_root", read_refusal["message"], path=read_refusal["path"])
+        for u in extras:
             unc_map.setdefault(
                 (u.file, u.start_byte),
                 {"file": u.file, "start_byte": u.start_byte, "end_byte": u.end_byte, "reason": u.reason, "in_symbol": u.in_symbol},

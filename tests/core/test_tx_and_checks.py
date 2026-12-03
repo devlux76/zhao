@@ -5,7 +5,9 @@ from __future__ import annotations
 import io
 import json
 import os
+import stat
 import subprocess
+import threading
 from collections.abc import Sequence
 from pathlib import Path
 from types import SimpleNamespace
@@ -13,7 +15,7 @@ from typing import Any, BinaryIO
 
 import pytest
 
-from zhao import checks, journal, nav, tx
+from zhao import checks, indexer as zindexer, journal, nav, tx, tx_commit
 from zhao.plugins import PackRegistry
 from zhao.sdk import (
     BODY_AMBIGUOUS,
@@ -42,8 +44,11 @@ class TxDemoPack(BaseLanguagePack):
     extensions = (".demo",)
     default_indent = "    "
 
-    def __init__(self, spec: CheckSpec | None = None) -> None:
+    def __init__(
+        self, spec: CheckSpec | None = None, *, newline_inclusive: bool = False
+    ) -> None:
         self._spec = spec
+        self._newline_inclusive = newline_inclusive
 
     def check_spec(self) -> CheckSpec | None:
         return self._spec
@@ -122,12 +127,17 @@ class TxDemoPack(BaseLanguagePack):
                     b_first_raw = lines[b_first]
                     b_first_indent = len(b_first_raw) - len(b_first_raw.lstrip(b" \t"))
                     body_start = offsets[b_first] + b_first_indent
-                    body_end = offsets[b_last] + len(lines[b_last].rstrip(b"\r\n"))
-                    end_byte = body_end
+                    raw_last = lines[b_last]
+                    body_end = offsets[b_last] + len(raw_last.rstrip(b"\r\n"))
+                    end_byte = (
+                        offsets[b_last] + len(raw_last)
+                        if self._newline_inclusive
+                        else body_end
+                    )
                 else:
                     body_start = off + raw.index(b":") + 2
                     body_end = off + len(raw.rstrip(b"\r\n"))
-                    end_byte = body_end
+                    end_byte = off + len(raw) if self._newline_inclusive else body_end
                 symbols.append(
                     ExtractedSymbol(name, "function", start_byte, end_byte, body_start, body_end, body_status=BODY_OK)
                 )
@@ -240,6 +250,40 @@ def test_create_file_preview_apply_overwrite_undo_and_containment(tmp_path: Path
         # Containment refusal
         esc = tx.create_file(repo, "../outside.txt", "nope", apply=True, pack_registry=reg)
         assert esc["ok"] is False and esc["error"]["code"] == "outside_active_root"
+    finally:
+        repo.close()
+
+
+def test_overwrite_refuses_externally_modified_indexed_file(tmp_path: Path):
+    reg = _registry(TxDemoPack())
+    repo = _activate(tmp_path, {"a.demo": "A1\n"}, reg)
+    try:
+        (repo.root / "a.demo").write_text("A2-external\n")
+        res = tx.create_file(
+            repo, "a.demo", "A3\n", overwrite=True, apply=True, pack_registry=reg
+        )
+        assert res["ok"] is False and res["error"]["code"] == "stale_revision"
+        assert (repo.root / "a.demo").read_text() == "A2-external\n"
+    finally:
+        repo.close()
+
+
+def test_batch_create_file_honors_revision_pin(tmp_path: Path):
+    reg = _registry(TxDemoPack())
+    repo = _activate(tmp_path, {"a.demo": "A1\n"}, reg)
+    try:
+        stale = "0" * 64
+        res = tx.apply_batch(
+            repo,
+            [{
+                "op": "create_file", "path": "a.demo", "content": "A2\n",
+                "overwrite": True, "revision": stale,
+            }],
+            apply=True,
+            pack_registry=reg,
+        )
+        assert res["ok"] is False and res["error"]["code"] == "stale_revision"
+        assert (repo.root / "a.demo").read_text() == "A1\n"
     finally:
         repo.close()
 
@@ -398,6 +442,42 @@ def test_delete_caller_guard_force_and_peers(tmp_path: Path):
         repo.close()
 
 
+def test_insert_after_newline_inclusive_end_byte_stays_before_next_decl(
+    tmp_path: Path,
+):
+    reg = _registry(TxDemoPack(newline_inclusive=True))
+    src = "def foo():\n    return 1\ndef bar():\n    return 2\n"
+    repo = _activate(tmp_path, {"a.demo": src}, reg)
+    try:
+        res = tx.insert_adjacent(
+            repo,
+            "a.demo",
+            "foo",
+            "after",
+            "def post():\n    return 3\n",
+            apply=True,
+            pack_registry=reg,
+        )
+        assert res["ok"] is True and res["applied"] is True
+        text = (repo.root / "a.demo").read_text()
+        assert text.index("def foo") < text.index("def post") < text.index("def bar")
+        assert "def bar():\n    return 2\n" in text
+    finally:
+        repo.close()
+
+
+def test_delete_newline_inclusive_end_byte_keeps_next_decl(tmp_path: Path):
+    reg = _registry(TxDemoPack(newline_inclusive=True))
+    src = "def foo():\n    return 1\ndef bar():\n    return 2\n"
+    repo = _activate(tmp_path, {"a.demo": src}, reg)
+    try:
+        res = tx.delete(repo, "a.demo", "foo", force=True, apply=True, pack_registry=reg)
+        assert res["ok"] is True and res["applied"] is True
+        assert (repo.root / "a.demo").read_text() == "def bar():\n    return 2\n"
+    finally:
+        repo.close()
+
+
 # --- 3. Multi-file apply_batch, overlap, rollback & fault injection --------
 
 
@@ -474,12 +554,12 @@ def test_commit_rollback_and_rollback_failed_preserves_uncommitted(
         # Fail on 2nd write -> rolls back 1st file + deletes uncommitted batch
         calls = 0
 
-        def fail_second(path: Path, data: bytes) -> None:
+        def fail_second(path: Path, data: bytes, *, root: Path | None = None) -> None:
             nonlocal calls
             calls += 1
             if calls == 2:
                 raise OSError("disk full")
-            real_write(path, data)
+            real_write(path, data, root=root)
 
         monkeypatch.setattr(journal, "atomic_write", fail_second)
         res = tx.apply_batch(
@@ -498,12 +578,14 @@ def test_commit_rollback_and_rollback_failed_preserves_uncommitted(
         # Fail on 2nd write AND fail on rollback -> rollback_failed, uncommitted rows preserved
         calls = 0
 
-        def fail_second_and_rollback(path: Path, data: bytes) -> None:
+        def fail_second_and_rollback(
+            path: Path, data: bytes, *, root: Path | None = None
+        ) -> None:
             nonlocal calls
             calls += 1
             if calls >= 2:
                 raise OSError("I/O error")
-            real_write(path, data)
+            real_write(path, data, root=root)
 
         monkeypatch.setattr(journal, "atomic_write", fail_second_and_rollback)
         res2 = tx.apply_batch(
@@ -524,6 +606,164 @@ def test_commit_rollback_and_rollback_failed_preserves_uncommitted(
         rec = journal.recover_on_activate(repo.journal_path, repo.root, store=repo.store, pack_registry=reg)
         assert rec["recovered"] >= 1
         assert (repo.root / "a.txt").read_text() == "A1\n"
+    finally:
+        repo.close()
+
+
+def test_commit_refuses_path_with_pending_recovery(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    reg = _registry(TxDemoPack())
+    repo = _activate(tmp_path, {"a.demo": "A1\n", "b.demo": "B1\n"}, reg)
+    try:
+        real_write = journal.atomic_write
+        calls = 0
+
+        def fail_second_and_rollback(path, data, *, root=None):
+            nonlocal calls
+            calls += 1
+            if calls >= 2:
+                raise OSError("injected I/O error")
+            real_write(path, data, root=root)
+
+        monkeypatch.setattr(journal, "atomic_write", fail_second_and_rollback)
+        first = tx.apply_batch(
+            repo,
+            [
+                {"op": "text_edit", "path": "a.demo", "find": "A1", "replace": "A2"},
+                {"op": "text_edit", "path": "b.demo", "find": "B1", "replace": "B2"},
+            ],
+            apply=True,
+            pack_registry=reg,
+        )
+        assert first["ok"] is False and first["error"]["code"] == "rollback_failed"
+        monkeypatch.setattr(journal, "atomic_write", real_write)
+        # The first write landed; refresh the index so planning passes the
+        # freshness gate and the pending-row write block is what refuses.
+        zindexer.index_paths(repo.root, repo.store, ["a.demo"], pack_registry=reg)
+        blocked = tx.apply_batch(
+            repo,
+            [{"op": "text_edit", "path": "a.demo", "find": "A2", "replace": "A3"}],
+            apply=True,
+            pack_registry=reg,
+        )
+        assert blocked["ok"] is False and blocked["error"]["code"] == "recovery_required"
+        assert blocked["error"]["batch_id"] == first["error"]["batch_id"]
+        assert blocked["error"]["paths"] == ["a.demo"]
+        assert (repo.root / "a.demo").read_text() == "A2\n"
+    finally:
+        repo.close()
+
+
+def test_external_edit_to_later_target_mid_batch_refuses_and_rolls_back(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    reg = _registry(TxDemoPack())
+    repo = _activate(tmp_path, {"a.demo": "A1\n", "b.demo": "B1\n"}, reg)
+    try:
+        real_write = journal.atomic_write
+        calls = 0
+
+        def mutate_second_after_first(path, data, *, root=None):
+            nonlocal calls
+            calls += 1
+            real_write(path, data, root=root)
+            if calls == 1:
+                (repo.root / "b.demo").write_text("B1-external\n")
+
+        monkeypatch.setattr(journal, "atomic_write", mutate_second_after_first)
+        res = tx.apply_batch(
+            repo,
+            [
+                {"op": "text_edit", "path": "a.demo", "find": "A1", "replace": "A2"},
+                {"op": "text_edit", "path": "b.demo", "find": "B1", "replace": "B2"},
+            ],
+            apply=True,
+            pack_registry=reg,
+        )
+        assert res["ok"] is False and res["error"]["code"] == "stale_revision"
+        assert res["error"]["path"] == "b.demo"
+        assert (repo.root / "a.demo").read_text() == "A1\n"
+        assert (repo.root / "b.demo").read_text() == "B1-external\n"
+        monkeypatch.setattr(journal, "atomic_write", real_write)
+        j = repo.open_journal()
+        try:
+            assert journal.pending_rows_for_paths(j, ["a.demo", "b.demo"]) == []
+        finally:
+            journal.close_journal(j)
+    finally:
+        repo.close()
+
+
+def test_commit_write_refuses_parent_swapped_after_planning(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    reg = _empty_registry()
+    repo = _activate(tmp_path, {"sub/file.txt": "old\n"}, reg)
+    try:
+        outside = tmp_path / "outside"
+        outside.mkdir()
+        (outside / "file.txt").write_bytes(b"old\n")
+        real_record = journal.record_batch
+
+        def swap_then_record(j, batch_id, entries, **kwargs):
+            sub = repo.root / "sub"
+            sub.rename(repo.root / "sub-real")
+            sub.symlink_to(outside, target_is_directory=True)
+            return real_record(j, batch_id, entries, **kwargs)
+
+        monkeypatch.setattr(journal, "record_batch", swap_then_record)
+        res = tx.apply_batch(
+            repo,
+            [{"op": "text_edit", "path": "sub/file.txt", "find": "old", "replace": "new"}],
+            apply=True,
+            pack_registry=reg,
+        )
+        assert res["ok"] is False and res["error"]["code"] == "outside_active_root"
+        assert (outside / "file.txt").read_bytes() == b"old\n"
+        assert (repo.root / "sub-real" / "file.txt").read_bytes() == b"old\n"
+    finally:
+        repo.close()
+
+
+def test_commit_rollback_refuses_parent_swapped_mid_batch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    reg = _empty_registry()
+    repo = _activate(tmp_path, {"sub/a.txt": "A1\n", "b.txt": "B1\n"}, reg)
+    try:
+        outside = tmp_path / "outside"
+        outside.mkdir()
+        (outside / "a.txt").write_bytes(b"A1\n")
+        real_write = journal.atomic_write
+        calls = 0
+
+        def swap_and_fail(path, data, *, root=None):
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                return real_write(path, data, root=root)
+            sub = repo.root / "sub"
+            sub.rename(repo.root / "sub-real")
+            sub.symlink_to(outside, target_is_directory=True)
+            raise OSError("injected failure")
+
+        monkeypatch.setattr(journal, "atomic_write", swap_and_fail)
+        res = tx.apply_batch(
+            repo,
+            [
+                {"op": "text_edit", "path": "sub/a.txt", "find": "A1", "replace": "A2"},
+                {"op": "text_edit", "path": "b.txt", "find": "B1", "replace": "B2"},
+            ],
+            apply=True,
+            pack_registry=reg,
+        )
+        assert res["ok"] is False and res["error"]["code"] == "rollback_failed"
+        assert (outside / "a.txt").read_bytes() == b"A1\n"
+        # The first write landed before the swap; rollback refused to traverse
+        # the escaping symlink, so the real directory still holds the new bytes.
+        assert (repo.root / "sub-real" / "a.txt").read_bytes() == b"A2\n"
+        assert (repo.root / "b.txt").read_text() == "B1\n"
     finally:
         repo.close()
 
@@ -711,6 +951,42 @@ def test_check_repo_isolation_overlay_diagnostics_and_guards(tmp_path: Path, mon
     assert tr.checks[0].stdout.endswith("TAIL")
 
 
+def test_snapshot_preserves_executable_mode_including_overlays(tmp_path: Path):
+    """Snapshot copies keep source mode bits so tracked helpers stay executable."""
+    root = tmp_path / "repo"
+    root.mkdir()
+    script = root / "gradlew"
+    script.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    script.chmod(0o755)
+    data = root / "data.txt"
+    data.write_text("old\n", encoding="utf-8")
+    data.chmod(0o640)
+
+    source = tmp_path / "source"
+    source.mkdir()
+    copied = checks._snapshot(root, source, ["gradlew", "data.txt"], {}, set())
+    assert copied == {"gradlew", "data.txt"}
+    assert stat.S_IMODE((source / "gradlew").stat().st_mode) == 0o755
+    assert stat.S_IMODE((source / "data.txt").stat().st_mode) == 0o640
+
+    overlay = tmp_path / "overlay"
+    overlay.mkdir()
+    checks._snapshot(
+        root,
+        overlay,
+        ["gradlew"],
+        {"gradlew": b"#!/bin/sh\necho changed\n"},
+        set(),
+    )
+    assert (overlay / "gradlew").read_bytes() == b"#!/bin/sh\necho changed\n"
+    assert stat.S_IMODE((overlay / "gradlew").stat().st_mode) == 0o755
+
+    proposed_only = tmp_path / "proposed"
+    proposed_only.mkdir()
+    checks._snapshot(root, proposed_only, ["new.demo"], {"new.demo": b"new\n"}, set())
+    assert stat.S_IMODE((proposed_only / "new.demo").stat().st_mode) & 0o111 == 0
+
+
 def test_tx_apply_with_check_flag_refuses_and_commits(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     reg = _empty_registry()
     repo = _activate(tmp_path, {"notes.txt": "hello\n"}, reg)
@@ -740,6 +1016,220 @@ def test_tx_apply_with_check_flag_refuses_and_commits(tmp_path: Path, monkeypatc
         repo.close()
 
 
+def test_checked_apply_persists_image_digests_in_journal(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    reg = _empty_registry()
+    repo = _activate(tmp_path, {"notes.txt": "hello\n"}, reg)
+    try:
+        monkeypatch.setattr(
+            checks,
+            "check_repo",
+            lambda *a, **kw: checks.CheckResult(
+                True, [checks.ImageCheck("img", "d1", 0)]
+            ),
+        )
+        res = tx.text_edit(
+            repo, "notes.txt", "hello", "world",
+            apply=True, check=True, pack_registry=reg,
+        )
+        assert res["ok"] is True and res["applied"] is True
+        j = repo.open_journal()
+        try:
+            peeked = journal.peek_batch(j, repo.root, res["batch_id"])
+        finally:
+            journal.close_journal(j)
+        assert peeked.ok is True
+        assert peeked.check is not None
+        assert peeked.check["checks"][0]["digest"] == "d1"
+    finally:
+        repo.close()
+
+
+def test_preview_with_check_runs_container_checks(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    spec = CheckSpec("demo:1", ("demo-chk", "--stdin"), (".demo",))
+    reg = _registry(TxDemoPack(spec))
+    repo = _activate(tmp_path, {"a.demo": "def foo():\n    return 1\n"}, reg)
+    docker = _FakeDocker(
+        {"demo:1": {"Id": "sha256:img1", "RepoDigests": [], "Config": {}}},
+        proc_factory=lambda: _FakeProcess(returncode=0),
+    )
+    real = checks.check_repo
+
+    def pass_checks(*args: Any, **kwargs: Any):
+        kwargs["docker"] = docker
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(checks, "check_repo", pass_checks)
+    try:
+        prev = tx.replace_body(
+            repo,
+            "a.demo",
+            "foo",
+            "return 2",
+            apply=False,
+            check=True,
+            pack_registry=reg,
+        )
+        assert prev["ok"] is True and prev["applied"] is False
+        assert prev["check"]["ok"] is True
+        assert docker.started
+        _args, _manifest, snapshot = docker.started[0]
+        assert b"return 2" in snapshot["a.demo"]
+        assert (repo.root / "a.demo").read_text() == "def foo():\n    return 1\n"
+
+        failing = _FakeDocker(
+            {"demo:1": {"Id": "sha256:img1", "RepoDigests": [], "Config": {}}},
+            proc_factory=lambda: _FakeProcess(returncode=1, stderr=b"lint failed\n"),
+        )
+
+        def fail_checks(*args: Any, **kwargs: Any):
+            kwargs["docker"] = failing
+            return real(*args, **kwargs)
+
+        monkeypatch.setattr(checks, "check_repo", fail_checks)
+        bad = tx.replace_body(
+            repo,
+            "a.demo",
+            "foo",
+            "return 3",
+            apply=False,
+            check=True,
+            pack_registry=reg,
+        )
+        assert bad["ok"] is False and bad["error"]["code"] == "check_failed"
+        assert bad["check"]["ok"] is False
+        assert (repo.root / "a.demo").read_text() == "def foo():\n    return 1\n"
+    finally:
+        repo.close()
+
+
+def test_preview_refuses_stale_preimage(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    reg = _registry(TxDemoPack())
+    repo = _activate(tmp_path, {"a.demo": "def foo():\n    return 1\n"}, reg)
+    real = tx._apply_splices
+
+    def mutate_after_planning(rel, source, splices):
+        result = real(rel, source, splices)
+        (repo.root / "a.demo").write_text(
+            "def foo():\n    return 99\n", encoding="utf-8"
+        )
+        return result
+
+    monkeypatch.setattr(tx, "_apply_splices", mutate_after_planning)
+    try:
+        res = tx.replace_body(
+            repo, "a.demo", "foo", "return 2", apply=False, pack_registry=reg
+        )
+        assert res["ok"] is False and res["error"]["code"] == "stale_revision"
+    finally:
+        repo.close()
+
+
+def test_planning_holds_repo_lock(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    reg = _registry(TxDemoPack())
+    repo = _activate(tmp_path, {"a.demo": "def foo():\n    return 1\n"}, reg)
+    entered = threading.Event()
+    release = threading.Event()
+    real = tx._apply_splices
+
+    def blocking_apply(rel, source, splices):
+        entered.set()
+        assert release.wait(timeout=5)
+        return real(rel, source, splices)
+
+    monkeypatch.setattr(tx, "_apply_splices", blocking_apply)
+    acquired: list[bool] = []
+    result: dict[str, Any] = {}
+
+    def contender() -> None:
+        got = repo.store.lock.acquire(timeout=0.25)
+        acquired.append(got)
+        if got:
+            repo.store.lock.release()
+
+    def run_tx() -> None:
+        result.update(
+            tx.replace_body(
+                repo, "a.demo", "foo", "return 2", apply=False, pack_registry=reg
+            )
+        )
+
+    try:
+        worker = threading.Thread(target=run_tx)
+        worker.start()
+        assert entered.wait(timeout=5)
+        rival = threading.Thread(target=contender)
+        rival.start()
+        rival.join(timeout=5)
+        assert acquired == [False]
+        release.set()
+        worker.join(timeout=5)
+        assert result["ok"] is True and result["applied"] is False
+    finally:
+        release.set()
+        repo.close()
+
+
+def test_post_landing_failures_are_structured_and_recoverable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    reg = _registry(TxDemoPack())
+    repo = _activate(tmp_path, {"a.demo": "def foo():\n    return 1\n"}, reg)
+    j = repo.open_journal()
+    jpath = j.path
+    journal.close_journal(j)
+    real_commit_batch = journal.commit_batch
+    real_index_paths = zindexer.index_paths
+    try:
+
+        def boom_commit(*args: Any, **kwargs: Any) -> None:
+            raise RuntimeError("commit boom")
+
+        monkeypatch.setattr(journal, "commit_batch", boom_commit)
+        failed = tx.text_edit(
+            repo, "a.demo", "return 1", "return 2", apply=True, pack_registry=reg
+        )
+        assert failed["ok"] is False
+        assert failed["error"]["code"] == "journal_commit_failed"
+        assert failed["applied"] is True and failed["batch_id"]
+        assert "return 2" in (repo.root / "a.demo").read_text()
+
+        monkeypatch.setattr(journal, "commit_batch", real_commit_batch)
+        summary = journal.recover_on_activate(
+            jpath, repo.root, store=repo.store, pack_registry=reg
+        )
+        assert summary["recovered"] == 1
+        assert "return 1" in (repo.root / "a.demo").read_text()
+
+        def boom_index(*args: Any, **kwargs: Any) -> None:
+            raise RuntimeError("index boom")
+
+        monkeypatch.setattr(zindexer, "index_paths", boom_index)
+        failed2 = tx.text_edit(
+            repo, "a.demo", "return 1", "return 3", apply=True, pack_registry=reg
+        )
+        assert failed2["ok"] is False
+        assert failed2["error"]["code"] == "reindex_failed"
+        assert failed2["applied"] is True and failed2["batch_id"]
+        assert "return 3" in (repo.root / "a.demo").read_text()
+
+        monkeypatch.setattr(zindexer, "index_paths", real_index_paths)
+        uj = repo.open_journal()
+        try:
+            undone = journal.undo_last(
+                uj, repo.root, "a.demo", store=repo.store, pack_registry=reg
+            )
+            assert undone.ok is True
+        finally:
+            journal.close_journal(uj)
+        assert "return 1" in (repo.root / "a.demo").read_text()
+    finally:
+        repo.close()
+
+
 def test_file_diagnostics_adapter_smoke():
     diags = file_diagnostics("/src/a.demo:3:5: bad token\n")
     assert len(diags) == 1 and diags[0].path == "a.demo" and diags[0].line == 3 and diags[0].column == 5
@@ -763,7 +1253,7 @@ def test_tx_inline_body_first_in_body_and_indented_replace_body(tmp_path: Path):
 
         rep = tx.replace_body(repo, "b.demo", "nested", "x = 1\nreturn x", apply=True, pack_registry=reg)
         assert rep["ok"] is True and rep["applied"] is True
-        assert (repo.root / "b.demo").read_text() == "    def nested(): x = 1\n        return x\n"
+        assert (repo.root / "b.demo").read_text() == "    def nested():\n        x = 1\n        return x\n"
     finally:
         repo.close()
 
@@ -805,4 +1295,214 @@ def test_tx_create_file_directory_and_batch_validation_regressions(tmp_path: Pat
         assert bad_content["ok"] is False and bad_content["error"]["code"] == "unknown_target"
     finally:
         repo.close()
+
+
+def test_batch_two_inserts_same_sibling_name_collide(tmp_path: Path):
+    reg = _registry(TxDemoPack())
+    src = "def foo():\n    return 1\n\ndef bar():\n    return 2\n"
+    repo = _activate(tmp_path, {"a.demo": src}, reg)
+    try:
+        res = tx.apply_batch(
+            repo,
+            [
+                {"op": "insert_adjacent", "path": "a.demo", "name_path": "foo",
+                 "position": "after", "code": "def dup():\n    return 3\n"},
+                {"op": "insert_adjacent", "path": "a.demo", "name_path": "bar",
+                 "position": "after", "code": "def dup():\n    return 4\n"},
+            ],
+            apply=True,
+            pack_registry=reg,
+        )
+        assert res["ok"] is False and res["error"]["code"] == "collision"
+        assert "dup" not in (repo.root / "a.demo").read_text()
+    finally:
+        repo.close()
+
+
+def test_batch_delete_plus_new_caller_refuses(tmp_path: Path):
+    reg = _registry(TxDemoPack())
+    files = {
+        "a.demo": "def helper():\n    return 1\n\ndef keep():\n    return 0\n",
+        "b.demo": "def main():\n    return 2\n",
+    }
+    repo = _activate(tmp_path, files, reg)
+    try:
+        res = tx.apply_batch(
+            repo,
+            [
+                {"op": "delete", "path": "a.demo", "name_path": "helper"},
+                {"op": "insert_adjacent", "path": "b.demo", "name_path": "main",
+                 "position": "after", "code": "def extra():\n    call(helper)\n"},
+            ],
+            apply=True,
+            pack_registry=reg,
+        )
+        assert res["ok"] is False and res["error"]["code"] == "has_callers"
+        assert "def helper" in (repo.root / "a.demo").read_text()
+        assert "call(helper)" not in (repo.root / "b.demo").read_text()
+    finally:
+        repo.close()
+
+
+def test_replace_inline_body_multiline_expands_to_block(tmp_path: Path):
+    reg = _registry(TxDemoPack())
+    repo = _activate(tmp_path, {"a.demo": "def foo(): return 1\n"}, reg)
+    try:
+        res = tx.replace_body(
+            repo, "a.demo", "foo", "x = 1\nreturn x", apply=True, pack_registry=reg
+        )
+        assert res["ok"] is True and res["applied"] is True
+        assert (repo.root / "a.demo").read_text() == "def foo():\n    x = 1\n    return x\n"
+    finally:
+        repo.close()
+
+
+def test_insert_last_in_inline_body_expands(tmp_path: Path):
+    reg = _registry(TxDemoPack())
+    repo = _activate(tmp_path, {"a.demo": "def foo(): return 1\n"}, reg)
+    try:
+        res = tx.insert_adjacent(
+            repo, "a.demo", "foo", "last_in_body", "done = 1",
+            apply=True, pack_registry=reg,
+        )
+        assert res["ok"] is True and res["applied"] is True
+        assert (repo.root / "a.demo").read_text() == (
+            "def foo():\n    return 1\n    done = 1\n"
+        )
+    finally:
+        repo.close()
+
+
+def test_insert_first_in_inline_body_expands(tmp_path: Path):
+    reg = _registry(TxDemoPack())
+    repo = _activate(tmp_path, {"a.demo": "def foo(): return 1\n"}, reg)
+    try:
+        res = tx.insert_adjacent(
+            repo, "a.demo", "foo", "first_in_body", "step = 0",
+            apply=True, pack_registry=reg,
+        )
+        assert res["ok"] is True and res["applied"] is True
+        assert (repo.root / "a.demo").read_text() == (
+            "def foo():\n    step = 0\n    return 1\n"
+        )
+    finally:
+        repo.close()
+
+
+def test_batch_null_replace_refused_not_coerced(tmp_path: Path):
+    reg = _registry(TxDemoPack())
+    original = "def foo(): return 1\n"
+    repo = _activate(tmp_path, {"a.demo": original}, reg)
+    try:
+        res = tx.apply_batch(
+            repo,
+            [{"op": "text_edit", "path": "a.demo", "find": "return 1",
+              "replace": None}],
+            apply=True,
+            pack_registry=reg,
+        )
+        assert res["ok"] is False and res["error"]["code"] == "invalid_input"
+        assert res["error"]["field"] == "replace"
+        content = (repo.root / "a.demo").read_text()
+        assert content == original
+        assert "None" not in content
+    finally:
+        repo.close()
+
+
+def test_batch_non_string_path_refused(tmp_path: Path):
+    reg = _registry(TxDemoPack())
+    repo = _activate(tmp_path, {"a.demo": "def foo(): return 1\n"}, reg)
+    try:
+        res = tx.apply_batch(
+            repo,
+            [{"op": "text_edit", "path": 123, "find": "return 1",
+              "replace": "return 2"}],
+            apply=True,
+            pack_registry=reg,
+        )
+        assert res["ok"] is False and res["error"]["code"] == "invalid_input"
+        assert res["error"]["field"] == "path"
+        assert "return 1" in (repo.root / "a.demo").read_text()
+    finally:
+        repo.close()
+
+
+def test_check_repo_watchdog_fires_with_missing_cpu_samples(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """A container that never reports CPU usage still trips the idle watchdog."""
+    repo_dir = tmp_path / "repo"
+    repo_dir.mkdir()
+    (repo_dir / "a.demo").write_text("old\n", encoding="utf-8")
+    spec = CheckSpec("demo:1", ("demo-chk", "--stdin"), (".demo",))
+    reg = _registry(TxDemoPack(spec))
+    times = iter([0.0, 50.0, 100.0, 121.0])
+    monkeypatch.setattr(checks, "monotonic", lambda: next(times))
+    proc = _FakeProcess(returncode=137, timeouts=4)
+    docker = _FakeDocker(
+        {"demo:1": {"Id": "sha256:w", "RepoDigests": [], "Config": {}}},
+        proc_factory=lambda: proc,
+        cpu_seq=[None, None, None],
+    )
+    res = checks.check_repo(repo_dir, files=["a.demo"], pack_registry=reg, docker=docker)
+    assert res.ok is False and res.checks[0].exit_code == 137
+    assert f"{checks.CPU_IDLE_SECONDS} s" in (res.checks[0].error or "")
+
+
+def test_collect_syntax_errors_iterative_deep_tree():
+    """Deep trees must not raise RecursionError and errors keep document order."""
+    leaf = SimpleNamespace(
+        type="ERROR", start_byte=7, end_byte=9, is_missing=False, children=[]
+    )
+    node = leaf
+    for _ in range(10_000):
+        node = SimpleNamespace(
+            type="expression", start_byte=0, end_byte=9,
+            is_missing=False, children=[node],
+        )
+    out: list[dict[str, Any]] = []
+    tx_commit._collect_syntax_errors(node, out)
+    assert out == [{"start_byte": 7, "end_byte": 9, "type": "ERROR"}]
+
+    left = SimpleNamespace(
+        type="ERROR", start_byte=1, end_byte=2, is_missing=False, children=[]
+    )
+    right = SimpleNamespace(
+        type="ERROR", start_byte=3, end_byte=4, is_missing=False, children=[]
+    )
+    root = SimpleNamespace(
+        type="program", start_byte=0, end_byte=5,
+        is_missing=False, children=[left, right],
+    )
+    order: list[dict[str, Any]] = []
+    tx_commit._collect_syntax_errors(root, order)
+    assert [entry["start_byte"] for entry in order] == [1, 3]
+
+
+def test_unified_diff_binary_change_not_empty():
+    """Non-UTF-8 byte changes must yield a visible marker, not an empty diff."""
+    diff = tx_commit.unified_diff("blob.bin", b"\xff", b"\xfe")
+    assert diff
+    assert "Binary files a/blob.bin and b/blob.bin differ" in diff
+    assert tx_commit.bytes_changed(b"\xff", b"\xfe") == 1
+
+
+def test_bytes_changed_large_repeated_input_bounded(monkeypatch):
+    """Huge changed spans must not construct a quadratic SequenceMatcher."""
+    calls = {"n": 0}
+    real = tx_commit.difflib.SequenceMatcher
+
+    def counting(*args, **kwargs):
+        calls["n"] += 1
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(tx_commit.difflib, "SequenceMatcher", counting)
+    old = b"a" * 1_200_000
+    new = b"b" * 1_200_000
+    assert tx_commit.bytes_changed(old, new) == len(old)
+    assert calls["n"] == 0
+    summary = tx_commit.unified_diff("big.bin", old, new)
+    assert "differ (" in summary
+    assert calls["n"] == 0
 

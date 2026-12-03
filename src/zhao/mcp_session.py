@@ -300,7 +300,7 @@ def _release(key: str) -> None:
         if entry.refs > 0:
             return
         del _shared[key]
-    entry.repo.close()
+        entry.repo.close()
 
 
 def _release_connection(state: dict[str, Any]) -> None:

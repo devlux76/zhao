@@ -16,9 +16,12 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from zhao import checks, indexer, journal, paths, plugins
+from zhao import checks, fsio, indexer, journal, paths, plugins
 from zhao.nav import Repo
 from zhao.plugins import PackRegistry
+
+# Combined changed bytes beyond which diffing falls back to a bounded summary.
+DIFF_WORK_LIMIT = 2_000_000
 
 
 @dataclass(frozen=True)
@@ -53,16 +56,22 @@ def error_envelope(code: str, message: str, **extra: Any) -> dict[str, Any]:
 def _collect_syntax_errors(node: Any, out: list[dict[str, Any]]) -> None:
     if node is None:
         return
-    if node.type == "ERROR" or node.is_missing:
-        out.append(
-            {
-                "start_byte": node.start_byte,
-                "end_byte": node.end_byte,
-                "type": node.type,
-            }
-        )
-    for child in node.children:
-        _collect_syntax_errors(child, out)
+    stack = [node]
+    while stack:
+        current = stack.pop()
+        if current is None:
+            continue
+        if current.type == "ERROR" or current.is_missing:
+            out.append(
+                {
+                    "start_byte": current.start_byte,
+                    "end_byte": current.end_byte,
+                    "type": current.type,
+                }
+            )
+        # Push right-to-left so children pop in document order.
+        for child in reversed(list(current.children)):
+            stack.append(child)
 
 
 def validate_bytes(
@@ -96,6 +105,19 @@ def unified_diff(path: str, old: bytes, new: bytes) -> str:
     """Unified diff splitting strictly on LF so CRLF/CR changes stay visible."""
     if old == new:
         return ""
+    if len(old) + len(new) > DIFF_WORK_LIMIT:
+        return (
+            f"Binary files a/{path} and b/{path} differ "
+            f"({len(old)} -> {len(new)} bytes)"
+        )
+    try:
+        old.decode("utf-8")
+        new.decode("utf-8")
+    except UnicodeDecodeError:
+        return (
+            f"Binary files a/{path} and b/{path} differ "
+            f"({len(old)} -> {len(new)} bytes)"
+        )
     raw = difflib.unified_diff(
         _split_lf(old),
         _split_lf(new),
@@ -125,6 +147,9 @@ def bytes_changed(old: bytes, new: bytes) -> int:
         suffix += 1
     a = old[prefix : len(old) - suffix]
     b = new[prefix : len(new) - suffix]
+    if len(a) + len(b) > DIFF_WORK_LIMIT:
+        # Upper-bound estimate: skip the quadratic matching work entirely.
+        return max(len(a), len(b))
     a_lines = a.splitlines(keepends=True)
     b_lines = b.splitlines(keepends=True)
     total = 0
@@ -150,18 +175,60 @@ def bytes_changed(old: bytes, new: bytes) -> int:
     return total
 
 
-def _verify_pre_images(resolved: Sequence[_ResolvedPlan]) -> dict[str, Any] | None:
+class _StaleTarget(Exception):
+    """Internal signal: a target changed after the batch-level pre-image check."""
+
+    def __init__(self, rel: str) -> None:
+        self.rel = rel
+        super().__init__(rel)
+
+
+def _verify_write_target(item: _ResolvedPlan, root: Path) -> None:
+    """Re-read the target immediately before its write (per-write CAS)."""
+    if item.plan.pre_image is None:
+        try:
+            fsio.contained_read(root, item.rel)
+        except FileNotFoundError:
+            return
+        except paths.OutsideRepoError:
+            raise
+        except OSError as exc:
+            raise _StaleTarget(item.rel) from exc
+        raise _StaleTarget(item.rel)
+    try:
+        disk = fsio.contained_read(root, item.rel)
+    except paths.OutsideRepoError:
+        raise
+    except OSError as exc:
+        raise _StaleTarget(item.rel) from exc
+    if disk != item.plan.pre_image:
+        raise _StaleTarget(item.rel)
+
+
+def _verify_pre_images(
+    resolved: Sequence[_ResolvedPlan], root: Path
+) -> dict[str, Any] | None:
     for item in resolved:
         if item.plan.pre_image is None:
-            if item.disk_path.exists():
+            try:
+                fsio.contained_read(root, item.rel)
+            except FileNotFoundError:
+                continue
+            except paths.OutsideRepoError as exc:
                 return error_envelope(
-                    "already_exists",
-                    f"{item.rel!r} already exists",
-                    path=item.rel,
+                    "outside_active_root", str(exc), path=item.rel
                 )
-            continue
+            except OSError:
+                pass
+            return error_envelope(
+                "already_exists",
+                f"{item.rel!r} already exists",
+                path=item.rel,
+            )
         try:
-            disk = item.disk_path.read_bytes()
+            disk = fsio.contained_read(root, item.rel)
+        except paths.OutsideRepoError as exc:
+            return error_envelope("outside_active_root", str(exc), path=item.rel)
         except OSError:
             return error_envelope(
                 "stale_revision",
@@ -251,51 +318,54 @@ def commit_plan(
         }
 
     extras = dict(extra) if extra else {}
-    if not apply:
-        return {
-            "ok": True,
-            "applied": False,
-            "diff": combined_diff,
-            "bytes_changed": total_changed,
-            "validation": validation,
-            "affected": affected,
-            **extras,
-        }
-
-    pre_err = _verify_pre_images(resolved)
+    pre_err = _verify_pre_images(resolved, repo.root)
     if pre_err is not None:
         return pre_err
 
-    check_dict: dict[str, Any] | None = None
-    if check:
-        raw_check = checks.check_repo(
-            repo.root,
-            files=[item.rel for item in resolved],
-            overlay={item.rel: item.plan.post_image for item in resolved},
-            pack_registry=reg,
-        )
-        check_dict = (
-            raw_check.as_dict()
-            if isinstance(raw_check, checks.CheckResult)
-            else dict(raw_check)
-        )
-        if not check_dict.get("ok"):
-            return {
-                **error_envelope(
-                    "check_failed",
-                    "container check failed",
-                    check=check_dict,
-                ),
-                "check": check_dict,
+    with repo.store.lock:
+        check_dict: dict[str, Any] | None = None
+        if check:
+            raw_check = checks.check_repo(
+                repo.root,
+                files=[item.rel for item in resolved],
+                overlay={item.rel: item.plan.post_image for item in resolved},
+                pack_registry=reg,
+            )
+            check_dict = (
+                raw_check.as_dict()
+                if isinstance(raw_check, checks.CheckResult)
+                else dict(raw_check)
+            )
+            if not check_dict.get("ok"):
+                return {
+                    **error_envelope(
+                        "check_failed",
+                        "container check failed",
+                        check=check_dict,
+                    ),
+                    "check": check_dict,
+                    "diff": combined_diff,
+                    "bytes_changed": total_changed,
+                    "validation": validation,
+                }
+
+        pre_err = _verify_pre_images(resolved, repo.root)
+        if pre_err is not None:
+            return pre_err
+
+        if not apply:
+            payload: dict[str, Any] = {
+                "ok": True,
+                "applied": False,
                 "diff": combined_diff,
                 "bytes_changed": total_changed,
                 "validation": validation,
+                "affected": affected,
+                **extras,
             }
-
-    with repo.store.lock:
-        pre_err = _verify_pre_images(resolved)
-        if pre_err is not None:
-            return pre_err
+            if check_dict is not None:
+                payload["check"] = check_dict
+            return payload
 
         to_write = [item for item in resolved if not item.is_noop]
         new_revisions = {
@@ -337,21 +407,35 @@ def commit_plan(
             for item in to_write
         ]
         j = repo.open_journal()
+        pending = journal.pending_rows_for_paths(j, [item.rel for item in to_write])
+        if pending:
+            journal.close_journal(j)
+            return error_envelope(
+                "recovery_required",
+                "unresolved pending journal batch blocks writes to these paths",
+                batch_id=pending[0]["batch_id"],
+                paths=sorted({row["path"] for row in pending}),
+            )
         written: list[_ResolvedPlan] = []
         try:
-            journal.record_batch(j, batch_id, entries, committed=False)
+            journal.record_batch(j, batch_id, entries, committed=False, check=check_dict)
             try:
                 for item in to_write:
-                    journal.atomic_write(item.disk_path, item.plan.post_image)
+                    _verify_write_target(item, repo.root)
+                    journal.atomic_write(item.disk_path, item.plan.post_image, root=repo.root)
                     written.append(item)
-            except OSError as write_exc:
+            except (_StaleTarget, OSError) as write_exc:
                 rollback_errors: list[str] = []
                 for item in reversed(written):
                     try:
                         if item.plan.pre_image is None:
-                            item.disk_path.unlink(missing_ok=True)
+                            journal.atomic_remove(
+                                item.disk_path, root=repo.root, missing_ok=True
+                            )
                         else:
-                            journal.atomic_write(item.disk_path, item.plan.pre_image)
+                            journal.atomic_write(
+                                item.disk_path, item.plan.pre_image, root=repo.root
+                            )
                     except OSError as rb_exc:
                         rollback_errors.append(f"{item.rel}: {rb_exc}")
                 if rollback_errors:
@@ -362,17 +446,53 @@ def commit_plan(
                         batch_id=batch_id,
                     )
                 journal.delete_batch(j, batch_id)
+                if isinstance(write_exc, paths.OutsideRepoError):
+                    return error_envelope(
+                        "outside_active_root",
+                        str(write_exc),
+                        path=to_write[len(written)].rel,
+                    )
+                if isinstance(write_exc, _StaleTarget):
+                    return error_envelope(
+                        "stale_revision",
+                        f"{write_exc.rel!r} changed on disk mid-batch",
+                        path=write_exc.rel,
+                    )
                 return error_envelope("write_failed", f"atomic write failed: {write_exc}")
-            journal.commit_batch(j, batch_id)
+            try:
+                journal.commit_batch(j, batch_id)
+            except Exception as exc:
+                return {
+                    **error_envelope(
+                        "journal_commit_failed",
+                        f"journal commit failed after files landed: {exc}",
+                        batch_id=batch_id,
+                        paths=[item.rel for item in to_write],
+                    ),
+                    "applied": True,
+                    "batch_id": batch_id,
+                }
         finally:
             journal.close_journal(j)
 
-        indexer.index_paths(
-            repo.root,
-            repo.store,
-            [item.rel for item in to_write],
-            pack_registry=reg,
-        )
+        try:
+            indexer.index_paths(
+                repo.root,
+                repo.store,
+                [item.rel for item in to_write],
+                pack_registry=reg,
+            )
+        except Exception as exc:
+            return {
+                **error_envelope(
+                    "reindex_failed",
+                    f"reindex failed after files landed: {exc}",
+                    batch_id=batch_id,
+                    paths=[item.rel for item in to_write],
+                ),
+                "applied": True,
+                "batch_id": batch_id,
+            }
 
     payload = {
         "ok": True,

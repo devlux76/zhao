@@ -20,7 +20,7 @@ from threading import Thread
 from time import monotonic
 from typing import Any, BinaryIO
 
-from zhao import plugins
+from zhao import fsio, plugins
 from zhao.plugins import PackRegistry
 from zhao.sdk import CheckSpec, Diagnostic
 
@@ -249,7 +249,7 @@ def _run(
         reader.start()
     error: str | None = None
     previous: int | None = None
-    unchanged_since = 0.0
+    unchanged_since: float | None = None
     try:
         while process.poll() is None:
             try:
@@ -257,8 +257,11 @@ def _run(
             except subprocess.TimeoutExpired:
                 usage = docker.cpu_usage(name)
                 now = monotonic()
-                if usage is None or usage != previous:
-                    previous, unchanged_since = usage, now
+                if unchanged_since is None:
+                    unchanged_since = now
+                if usage is not None and usage != previous:
+                    previous = usage
+                    unchanged_since = now
                 elif now - unchanged_since >= CPU_IDLE_SECONDS:
                     killed = docker.call("kill", name)
                     if killed.returncode == 0:
@@ -305,20 +308,8 @@ def _tracked(root: Path) -> list[str]:
 
 
 def _open_source(root: Path, path: str) -> BinaryIO:
-    parts = PurePosixPath(path).parts
-    directory = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-    try:
-        for part in parts[:-1]:
-            child = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=directory)
-            os.close(directory)
-            directory = child
-        fd = os.open(parts[-1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
-    finally:
-        os.close(directory)
-    if not stat.S_ISREG(os.fstat(fd).st_mode):
-        os.close(fd)
-        raise IsADirectoryError(errno.EISDIR, "not a regular source file", path)
-    return os.fdopen(fd, "rb")
+    """Open a repo-relative source file through the contained-I/O layer."""
+    return fsio.contained_open(root, path)
 
 
 def _snapshot(
@@ -342,6 +333,10 @@ def _snapshot(
             if path in required or exc.errno not in (errno.ELOOP, errno.ENOTDIR, errno.EISDIR):
                 raise
             continue
+        try:
+            mode = stat.S_IMODE(os.fstat(original.fileno()).st_mode)
+        except (AttributeError, OSError):
+            mode = None
         with original:
             target = source / path
             target.parent.mkdir(parents=True, exist_ok=True)
@@ -350,6 +345,8 @@ def _snapshot(
                     output.write(proposed[path])
                 else:
                     shutil.copyfileobj(original, output)
+            if mode is not None:
+                os.chmod(target, mode)
         copied.add(path)
     return copied
 

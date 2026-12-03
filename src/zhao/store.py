@@ -20,6 +20,7 @@ from typing import Any, Callable, Sequence
 
 import ladybug
 
+from zhao import fsio, paths
 from zhao.plugins import PackRegistry, registry as default_registry
 from zhao.sdk import (
     CALL_REF_KIND,
@@ -193,14 +194,14 @@ def source_for_file(store: GraphStore, file: str, digest: str) -> bytes | None:
     if source is not None:
         return source
     if store.root is not None:
-        target = store.root / file
-        if target.is_file():
-            try:
-                data = target.read_bytes()
-            except OSError:
-                return None
-            if hashlib.sha256(data).hexdigest() == digest:
-                return data
+        try:
+            data = fsio.contained_read(store.root, file)
+        except paths.OutsideRepoError:
+            raise
+        except OSError:
+            return None
+        if hashlib.sha256(data).hexdigest() == digest:
+            return data
     return None
 
 
@@ -413,6 +414,7 @@ def sync_pack_stamps(
                     {"lang": lang},
                 )
                 reset_warm_maps(store)
+                store.needs_resolve_langs.add(lang)
                 _meta_set(store, ekey, pack.extract_version)
             rkey = RESOLVE_STAMP_PREFIX + lang
             if _meta_get(store, rkey) != pack.resolution_version:

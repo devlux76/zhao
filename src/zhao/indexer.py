@@ -18,6 +18,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterable
 
+from zhao import fsio
 from zhao.graphdeps import repair_imports, reverse_importers
 from zhao.paths import canonical_root, contains
 from zhao.plugins import (
@@ -548,7 +549,7 @@ def _index_per_file(
         if pack is None:
             continue
         try:
-            source = (root / rel).read_bytes()
+            source = fsio.contained_read(root, rel)
         except OSError:
             continue
         extraction = extract_cached(pack, rel, source)
@@ -599,7 +600,7 @@ def index_paths(
                     membership_changed = True
                 continue
             try:
-                source = disk_path.read_bytes()
+                source = fsio.contained_read(root, rel)
                 st = disk_path.stat()
             except OSError:
                 if rel in stored:
@@ -690,11 +691,9 @@ def stale_files(
         stored = file_map(store)
         walk_map = {rel: (mt, sz) for rel, mt, sz in walked}
         stale = set(stored) ^ set(walk_map)
-        root_s = str(root)
         for rel in set(stored) & set(walk_map):
             try:
-                with open(root_s + "/" + rel, "rb") as fh:
-                    digest = hashlib.sha256(fh.read()).hexdigest()
+                digest = hashlib.sha256(fsio.contained_read(root, rel)).hexdigest()
             except OSError:
                 stale.add(rel)
                 continue

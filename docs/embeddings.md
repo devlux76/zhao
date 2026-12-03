@@ -15,9 +15,11 @@ Contract: **EmbeddingGemma2, text-only (270M; vision/audio encoders omitted),
 **runtime-agnostic, model-fixed**: we know the model, dimensions, and prompts;
 we only need an address.
 
-Fixing the model guarantees vector parity across every deployment by
-construction — one model, one prompt scheme, one dimension set. No per-model
-collections within a version, no silent hosted/local divergence.
+Fixing the model keeps the contract stable across every deployment — one model,
+one prompt scheme, one dimension set; exact vector parity (including quantized
+runtimes) is a target verified at M5 conformance, not guaranteed by
+construction. No per-model collections within a version, no silent hosted/local
+divergence.
 
 ## 2. Three states
 
@@ -85,10 +87,10 @@ compose snippet for the user.
 Served via **Cloudflare Workers AI** running **`embeddinggemma-2`**
 (`https://developers.cloudflare.com/workers-ai/models/embeddinggemma-2/`) behind
 our **auth/metering/seat layer** (API keys, seat management, usage tracking —
-which the local core deliberately lacks). Workers AI runs the same
-EmbeddingGemma2 model as local runtimes, preserving vector parity across hosted
-and local deployments (even quantized local variants stay within ~0.99 cosine
-similarity of the hosted endpoint). Built as a separate workstream at M5 (or
+which the local core deliberately lacks). Workers AI serves EmbeddingGemma2
+(`@cf/google/embeddinggemma-2`, 768-dimensional); hosted/local vector parity is
+a target to be measured at M5 conformance, not a numeric guarantee — no measured
+similarity threshold is claimed here. Built as a separate workstream at M5 (or
 stood up earlier as a dev endpoint when semantic work begins).
 
 ## 8. Stability policy: model change = major version

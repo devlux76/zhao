@@ -16,6 +16,7 @@ from typing import Callable, Sequence
 
 import pytest
 
+from zhao import journal, nav, tx
 from zhao.plugins import PackError, PackInfo, PackRegistry
 from zhao.sdk import (
     BODY_OK,
@@ -620,5 +621,43 @@ def test_ambiguous_indexed_modules_refused_zero_fp(tmp_path: Path):
         rep = index_repo(repo, store, pack_registry=reg)
         assert rep.unresolved == 1
         assert _snapshot(store)["uses"] == []
+    finally:
+        close_store(store)
+
+
+def test_extract_version_upgrade_triggers_reindex_on_reattach(tmp_path: Path):
+    repo = tmp_path / "reattach"
+    repo.mkdir()
+    (repo / "core.toy").write_bytes(b"def helper():\n")
+    db_path = tmp_path / "state" / "db"
+    reg_v1 = _reg(ToyPack(extract_version="1", resolution_version="1"))
+    store, _ = open_store(db_path, pack_registry=reg_v1)
+    index_repo(repo, store, pack_registry=reg_v1)
+    close_store(store)
+
+    reg_v2 = _reg(ToyPack(extract_version="2", resolution_version="1"))
+    store, _ = open_store(db_path, pack_registry=reg_v2)
+    try:
+        # sync_pack_stamps schedules the reindex the reattach path performs.
+        assert "toy" in store.needs_resolve_langs
+        wrapper = nav.Repo(
+            store=store,
+            root=repo,
+            store_path=db_path,
+            journal_path=journal.repo_journal_path(db_path),
+        )
+        stale = tx.text_edit(
+            wrapper, "core.toy", "def helper", "fn helper",
+            pack_registry=PackRegistry(packs={}),
+        )
+        assert stale["ok"] is False and stale["error"]["code"] == "stale_revision"
+
+        report = index_repo(repo, store, pack_registry=reg_v2)
+        assert report.indexed == 1
+        ok = tx.text_edit(
+            wrapper, "core.toy", "def helper", "fn helper",
+            pack_registry=PackRegistry(packs={}),
+        )
+        assert ok["ok"] is True and ok["applied"] is False
     finally:
         close_store(store)

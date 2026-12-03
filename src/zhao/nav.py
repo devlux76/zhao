@@ -17,7 +17,7 @@ from typing import Any, Sequence
 
 import platformdirs
 
-from zhao import indexer, journal, paths, plugins, store
+from zhao import fsio, indexer, journal, paths, plugins, store
 from zhao.indexer import IndexReport
 from zhao.plugins import PackRegistry
 from zhao.sdk import BODY_OK, CALL_REF_KIND, EXTERNAL_REF_KIND
@@ -139,7 +139,9 @@ def _indexed_meta(repo: Repo, rel: str, disk_path: Path) -> tuple[str, int, int]
 def _read_verified(repo: Repo, rel: str, disk_path: Path) -> tuple[bytes, str]:
     meta = _indexed_meta(repo, rel, disk_path)
     try:
-        source = disk_path.read_bytes()
+        source = fsio.contained_read(repo.root, rel)
+    except paths.OutsideRepoError as exc:
+        raise NavError("outside_active_root", str(exc), path=rel) from exc
     except OSError as exc:
         raise NavError("missing_file", f"{rel!r} is not readable", path=rel) from exc
     digest = hashlib.sha256(source).hexdigest()
@@ -168,11 +170,10 @@ def _record(row: Sequence[Any], source: bytes | None = None) -> dict[str, Any]:
 
 def _read_source_or_none(repo: Repo, rel: str) -> bytes | None:
     meta = store.file_map(repo.store).get(rel)
-    target = repo.root / rel
-    if meta is None or not target.is_file():
+    if meta is None:
         return None
     try:
-        source = target.read_bytes()
+        source = fsio.contained_read(repo.root, rel)
     except OSError:
         return None
     return source if hashlib.sha256(source).hexdigest() == meta[0] else None
@@ -304,11 +305,10 @@ def _declaration_head_drops(
     for rel, indexes in pending.items():
         pack = plugins.pack_for_path(rel, reg)
         meta = store.file_map(repo.store).get(rel)
-        target = repo.root / rel
-        if pack is None or meta is None or not target.is_file():
+        if pack is None or meta is None:
             continue
         try:
-            source = target.read_bytes()
+            source = fsio.contained_read(repo.root, rel)
         except OSError:
             continue
         if hashlib.sha256(source).hexdigest() != meta[0]:
@@ -455,7 +455,9 @@ def diagnostics(
     meta = _indexed_meta(repo, rel, disk_path)
     if source is None:
         try:
-            source = disk_path.read_bytes()
+            source = fsio.contained_read(repo.root, rel)
+        except paths.OutsideRepoError as exc:
+            raise NavError("outside_active_root", str(exc), path=rel) from exc
         except OSError as exc:
             raise NavError("missing_file", f"{rel!r} is not readable", path=rel) from exc
     revision = hashlib.sha256(source).hexdigest()
