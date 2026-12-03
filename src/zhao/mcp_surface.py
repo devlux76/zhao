@@ -15,6 +15,8 @@ uncertainty), and ``syntax_rejected`` keeps its top-level validation sibling.
 
 from __future__ import annotations
 
+import keyword
+import re
 from dataclasses import asdict
 
 from mcp.server.mcpserver import Context
@@ -23,6 +25,7 @@ from mcp_types import CallToolResult, ToolAnnotations
 from zhao import container_check
 from zhao import rename as rename_lib
 from zhao import write
+from zhao.mcp_docs import DOCS
 from zhao.paths import OutsideRepoError, resolve_target
 
 
@@ -52,6 +55,26 @@ def _write_envelope(res, applied: bool, ok, val, refusal, written=None) -> CallT
     })
 
 
+def _bad_new_name(rel: str, name_path: str, new_name: str) -> str | None:
+    """Why new_name cannot be a rename target, or None. Per language: Elixir
+    takes dotted module names and ?/! function suffixes, TS/JS allows $."""
+    if rel.endswith((".ex", ".exs")):
+        ok = bool(new_name) and all(
+            re.fullmatch(r"[A-Za-z_]\w*[?!]?", seg) for seg in new_name.split(".")
+        )
+    elif rel.endswith((".ts", ".tsx", ".js", ".jsx", ".mts", ".cts")):
+        ok = re.fullmatch(r"[A-Za-z_$][\w$]*", new_name) is not None
+    else:
+        ok = new_name.isidentifier() and not (
+            rel.endswith((".py", ".pyi")) and keyword.iskeyword(new_name)
+        )
+    if not ok:
+        return f"{new_name!r} is not a valid identifier (or is a keyword)"
+    if new_name == name_path.rsplit("/", 1)[-1]:
+        return f"{name_path} is already named {new_name!r}: nothing to rename"
+    return None
+
+
 def register_surface(
     server,
     *,
@@ -67,34 +90,19 @@ def register_surface(
     @server.tool(
         name="check",
         annotations=ToolAnnotations(read_only_hint=True),
-        description=(
-            "Check repository-relative files (or all tracked supported files if omitted) "
-            "using local Docker images. Read-only. Returns pass/fail, image digests, "
-            "exit codes, output and mapped diagnostics. No active repo required. "
-            "Trusted-local stdio: repo_path may be any local repository (not bounded "
-            "by activation); HTTP is not yet a supported release surface for this "
-            "tool. Built-in specs verify syntax/parse validity only, not typechecking "
-            "or tests."
-        ),
+        description=DOCS["check"],
         structured_output=False,
     )
     def check(repo_path: str, files: list[str] | None = None) -> CallToolResult:
-        return ok(asdict(container_check.check_repo(repo_path, files)))
+        result = container_check.check_repo(repo_path, files)
+        if not result.checks and result.error and "docker" in result.error.lower():
+            # #189: Docker missing/stopped is not a failed check of the code.
+            return err("check_unavailable", detail=result.error[:500])
+        return ok(asdict(result))
 
     @server.tool(
         name="insert_adjacent",
-        description=(
-            "Edit: insert a NEW full definition (def/class line included) before "
-            "or after a name_path at the same scope. Zhao loop: navigate with "
-            "outline/where, address with inspect, then PREVIEW FIRST with "
-            "apply=false (default) — {ok, diff, bytes_changed, validation}, no "
-            "mutation. apply=true journals the pre-image, writes atomically and "
-            "reindexes; returns {applied, new_revision, batch_id, diff, "
-            "bytes_changed, validation}. Refusals (collision, unknown_target, "
-            "ambiguous_target, stale_revision, syntax_rejected, unindexed_file) "
-            "are structured and actionable — re-read and retry. Validate after "
-            "with diagnostics. Pin revision to guard concurrent edits."
-        ),
+        description=DOCS["insert_adjacent"],
         structured_output=False,
     )
     def insert_adjacent(
@@ -127,17 +135,7 @@ def register_surface(
 
     @server.tool(
         name="delete",
-        description=(
-            "Edit: remove a whole definition by name_path. Zhao loop: navigate "
-            "with outline/where/uses, then PREVIEW FIRST with apply=false (the "
-            "default) — {ok, diff, bytes_changed, validation}, no mutation; "
-            "resolved callers refuse with has_callers (error.callers lists them — "
-            "rename/migrate them first). apply=true journals, writes atomically "
-            "and reindexes; returns {applied, new_revision, batch_id, diff, "
-            "bytes_changed, validation}. Other refusals (unknown_target, "
-            "ambiguous_target, stale_revision, syntax_rejected, unindexed_file) "
-            "are actionable — re-read and retry. Validate after with diagnostics."
-        ),
+        description=DOCS["delete"],
         structured_output=False,
     )
     def delete(
@@ -164,21 +162,7 @@ def register_surface(
 
     @server.tool(
         name="text_edit",
-        description=(
-            "Edit engine escape hatch: exact literal byte replacement (find must "
-            "occur EXACTLY ONCE in the file). No structural addressing — use "
-            "replace_body/insert_adjacent/delete when you have a name_path. "
-            "Zhao loop: read the file first, PREVIEW with apply=false (the "
-            "default) — {ok, diff, bytes_changed, validation}, no mutation. "
-            "apply=true journals, writes atomically and reindexes; returns "
-            "{applied, new_revision, batch_id, diff, bytes_changed, validation}. "
-            "With revision omitted the gate is the INDEXED revision, so an "
-            "external edit since indexing refuses stale_revision; pin a "
-            "revision to compare the live bytes instead. "
-            "Refusals (unknown_target, ambiguous_match with error.occurrences, "
-            "stale_revision, syntax_rejected, unindexed_file) are actionable — "
-            "re-read and retry. Validate after with diagnostics."
-        ),
+        description=DOCS["text_edit"],
         structured_output=False,
     )
     def text_edit(
@@ -206,19 +190,7 @@ def register_surface(
 
     @server.tool(
         name="apply_batch",
-        description=(
-            "Edit: ordered all-or-nothing batch of single-file ops on ONE path. "
-            "Each op is {op: replace_body|insert_adjacent|delete|text_edit, "
-            "...args minus path/revision/apply}; ops re-resolve against the "
-            "evolving intermediate source. Zhao loop: PREVIEW FIRST with "
-            "apply=false (the default) — {ok, diff, bytes_changed, validation}, "
-            "no mutation; ANY refusing op refuses the WHOLE batch with zero "
-            "mutation. apply=true makes ONE journal entry, ONE atomic write and "
-            "ONE reindex; returns {applied, new_revision, batch_id, diff, "
-            "bytes_changed, validation}. Refusals (empty_batch, batch_conflict, "
-            "unknown_target, has_callers, ambiguous_match, stale_revision, "
-            "syntax_rejected, unindexed_file) are actionable — re-read and retry."
-        ),
+        description=DOCS["apply_batch"],
         structured_output=False,
     )
     def apply_batch(
@@ -245,24 +217,7 @@ def register_surface(
 
     @server.tool(
         name="rename",
-        description=(
-            "Edit: graph-checked cross-file rename of a definition by name_path "
-            "PLUS all resolved USES/import sites (never text search). Zhao "
-            "loop: navigate with where/uses/impact, then PREVIEW FIRST with "
-            "apply=false (the default) — {ok, sites, uncertainty, diff, "
-            "bytes_changed, candidates}; sites are exact identifier ranges. "
-            "Scope uncertainty (dynamic dispatch, getattr, re-exports, "
-            "shadowing) is collected over affected files: strict=true (the "
-            "default) refuses with scope_uncertain and error.uncertainty; "
-            "strict=false previews/applies with explicit warnings. apply=true "
-            "journals every affected file under ONE batch_id, writes atomically "
-            "and reindexes once; returns {applied, batch_id, new_revisions, "
-            "sites, warnings, uncertainty, diff, bytes_changed, candidates}. "
-            "Undo the whole batch with undo {batch_id, apply:true}. Refusals "
-            "(collision, stale_revision, syntax_rejected, unknown_target, "
-            "ambiguous_target, unindexed_file, write_failed) are actionable — "
-            "re-read and retry. No bytes are shipped."
-        ),
+        description=DOCS["rename"],
         structured_output=False,
     )
     def rename(
@@ -283,6 +238,9 @@ def register_surface(
             rel, _target = resolve_target(repo.root, path)
         except OutsideRepoError:
             return err("outside_active_root")
+        bad = _bad_new_name(rel, name_path, new_name)
+        if bad is not None:
+            return err("invalid_name", detail=bad)
         if apply:
             res = rename_lib.apply_rename(
                 repo, rel, name_path, new_name, revision, strict, check=check

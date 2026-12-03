@@ -70,7 +70,7 @@
       {"file": "dynamic.py", "target_name": "os.getcwd", "in_symbol": "plain_import_call", "expected": null, "pattern": "attribute_call never resolved"},
 
       {"file": "rel.py", "target_name": "alpha", "in_symbol": "use_rel", "expected": null, "pattern": "relative import unresolved in M1"},
-      {"file": "app2.py", "target_name": "alpha", "in_symbol": "use_reexport", "expected": null, "pattern": "re-export through __init__ is not a symbol"}
+      {"file": "app2.py", "target_name": "alpha", "in_symbol": "use_reexport", "expected": {"file": "core.py", "name_path": "alpha"}, "pattern": "one-hop re-export through __init__ (absolute from-import) resolves to the original definition"}
     ]
   },
   "typescript": {

@@ -38,6 +38,9 @@ def module_candidates(file: str, module: str) -> list[str]:
         return [prefix + rel + ".py", prefix + rel + "/__init__.py"]
     rel = module.replace(".", "/")
     candidates = [rel + ".py", rel + "/__init__.py"]
+    # src-layout (PEP 517 projects): `import pkg.mod` from tests/, eval/ or any
+    # file outside src/ maps to src/pkg/mod.py. Still exactly-one-present.
+    candidates += ["src/" + rel + ".py", "src/" + rel + "/__init__.py"]
     if file_dir:
         candidates += [file_dir + "/" + rel + ".py", file_dir + "/" + rel + "/__init__.py"]
     # M3.1 source roots: each ancestor dir of the importing file, nearest first.
@@ -87,8 +90,11 @@ def reexport_ids(f: str, n: str, plain_ids, analysis_for, hop_mapper) -> list[in
     if len(hops) != 1:
         return []  # no binding, or ambiguous (e.g. try/except fallbacks)
     imp = hops[0]
-    if not imp.module.startswith(".") or imp.module.startswith(".."):
-        return []  # only single-dot relatives re-export within the package
+    if not imp.module or imp.module.startswith(".."):
+        return []  # multi-dot relatives never map (conservative)
+    # Single-dot relatives AND absolute imports re-export: `from pkg.impl import
+    # f` in pkg/api.py makes `from pkg.api import f` reach pkg/impl.py. The hop
+    # mapper is still exactly-one-present, so stdlib/third-party never maps.
     idx = imp.names.index(n)
     src = imp.source_names[idx] if idx < len(imp.source_names) else n
     target = hop_mapper(imp.module)

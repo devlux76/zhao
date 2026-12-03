@@ -22,10 +22,11 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from zhao import container_check
+from zhao.dynamic_callers import possible_method_callers
 from zhao.elixir_modrename import is_elixir_module, module_uncertainty
 from zhao.graph import _rows
 from zhao.indexer import index_repo  # top-level binding (spy convention, pinned)
-from zhao.journal import Journal, atomic_write, open_repo_journal, record
+from zhao.journal import Journal, atomic_write, mark_committed, open_repo_journal, record
 from zhao.packs import CALL_REF_KIND, ExtractedRef, pack_for_path, parse_source
 from zhao.read import Repo, indexed_outline, outline
 from zhao.rename_sites import (
@@ -388,6 +389,17 @@ def preview_rename(
                            if (u["file"], u["start_byte"]) not in seen],
             key=lambda u: (u["file"], u["start_byte"]),
         )
+    # #153: obj.method() calls never resolve; each may call this method and
+    # would keep the OLD name. Uncertainty, never a silent partial rename.
+    dyn = [
+        {"file": c["file"], "in_symbol": c["in_symbol"], "reason": "possible_method_call",
+         "start_byte": c["start_byte"], "end_byte": c["end_byte"]}
+        for c in possible_method_callers(repo, path, name_path)
+        if not any(u["file"] == c["file"] and c["start_byte"] <= u["start_byte"] < c["end_byte"]
+                   for u in uncertainty)
+    ]
+    if dyn:
+        uncertainty = sorted(uncertainty + dyn, key=lambda u: (u["file"], u["start_byte"]))
     if uncertainty and strict:
         return _preview_refusal(
             "scope_uncertain", sites=sites, uncertainty=uncertainty, candidates=candidates
@@ -444,6 +456,7 @@ def apply_rename(
                    check_digests=checked.digests if checked else None)
             atomic_write(repo.root / f, p.new_sources[f])
             written.append(f)
+        mark_committed(j, batch_id)
     except OSError:
         # Roll back only files that actually landed (the failing file never
         # reached os.replace). Reverse order; one reindex restores graph truth.

@@ -45,6 +45,8 @@ CALL_REF_KIND = "call"  # ExtractedRef.kind for plain call references
 # broken call: the unresolved counts (status, diagnostics, index reports)
 # skip kind external_call.
 EXTERNAL_REF_KIND = "external_call"
+ATTRIBUTE_REF_KIND = "attribute_call"  # `q.name(...)`; resolved only by packs
+# that set ``resolves_module_attributes`` (Python: module-qualified calls)
 # Kinds the rule engine attempts (everything else — attribute_call — is
 # dynamic/unresolvable by design and stays unresolved).
 RESOLVABLE_REF_KINDS = frozenset({CALL_REF_KIND, EXTERNAL_REF_KIND})

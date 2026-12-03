@@ -33,7 +33,9 @@ import os
 from pathlib import Path
 
 from mcp.server.mcpserver import Context, MCPServer
+from mcp.server.mcpserver.exceptions import ToolError, UnexpectedToolError
 from mcp_types import CallToolResult, ToolAnnotations
+from pydantic import ValidationError
 
 from zhao import read, write
 from zhao.indexer import index_repo
@@ -41,25 +43,59 @@ from zhao.journal import (
     UndoResult, open_repo_journal, peek_last, undo_batch, undo_last,
 )
 from zhao.mcp_session import (
-    AmbiguousRootError, activate as activate_session,
+    AmbiguousRootError, InvalidRootError, OverlappingRootError, activate as activate_session,
     get_active as _get_active, set_transport_mode, status_repo,
 )
+from zhao.mcp_docs import DOCS, INSTRUCTIONS
+from zhao.mcp_swarm import owned_batches, serialized
 from zhao.paths import OutsideRepoError, resolve_target
 from zhao.state import default_state_dir
 from zhao.mcp_wire import (
     _MESSAGES, _disk_revision, _err, _ok, _rel_or_refusal, _val, _write_refusal,
+    not_found_detail, undo_detail,
 )  # noqa: F401  (_MESSAGES re-exported)
 
 SURFACE = 1
 
-_LOOP = (
-    "Zhao loop: navigate (where/outline/uses/impact/search) -> address by "
-    "name_path (inspect) -> replace_body PREVIEW first (apply=false dry-run) -> "
-    "apply=true -> validate (diagnostics). Refusals are structured and "
-    "actionable: re-read and retry. Never emit line numbers/diffs as input."
-)
+_LOOP = INSTRUCTIONS  # mcp_docs: one place for agent-facing text
 
 server = MCPServer(name="zhao", version="0.0.0", instructions=_LOOP)
+
+
+# --- swarm safety wrapper -----------------------------------------------------
+# Every tool registered on ``server`` (here and in mcp_surface) runs through
+# mcp_swarm.serialized: per-repo lock, disk reconcile, implicit pins, undo
+# ownership and structured internal errors (see mcp_swarm's docstring).
+
+_register_tool = server.tool
+
+
+def _serialized_tool(*args, **kwargs):
+    register = _register_tool(*args, **kwargs)
+    name = kwargs.get("name")
+    return lambda fn: register(
+        serialized(name or fn.__name__, fn, state_dir=lambda: _state_dir(), err=_err)
+    )
+
+
+server.tool = _serialized_tool
+_sdk_call_tool = server.call_tool
+
+
+async def _call_tool(name, arguments, context=None):
+    """#181: schema/argument errors (missing or mistyped args) become a
+    structured invalid_arguments refusal instead of raw pydantic text."""
+    try:
+        return await _sdk_call_tool(name, arguments, context)
+    except ToolError as exc:
+        cause = exc.__cause__
+        if isinstance(exc, UnexpectedToolError) or not isinstance(cause, ValidationError):
+            raise
+        problems = [f"{'.'.join(str(p) for p in e['loc'])}: {e['msg']}" for e in cause.errors()]
+        return _err("invalid_arguments", detail="; ".join(problems)[:500])
+
+
+server.call_tool = _call_tool
 
 
 # --- state / handle helpers --------------------------------------------------
@@ -104,20 +140,16 @@ def _active_or_refusal(ctx: Context, root: str | None = None):
 
 @server.tool(
     name="activate_repo",
-    description=(
-        "Activate a repository: open, index (bulk cold / incremental warm) and "
-        "add it to the roots active on THIS connection. START HERE — the "
-        "navigate -> address -> edit -> validate loop needs one. Several repos "
-        "may be active here; only this connection switches and earlier roots "
-        "stay held, so pass root=<absolute repo path> when more than one is "
-        "active. Returns {repo, files, symbols, refs, unresolved, external, "
-        "stale}. An unreadable store is quarantined and rebuilt (`rebuilt`)."
-    ),
+    description=DOCS["activate_repo"],
     structured_output=False,
 )
 def activate_repo(ctx: Context, path: str) -> CallToolResult:
     try:
         repo = activate_session(ctx, path, _state_dir())
+    except InvalidRootError as exc:
+        return _err("invalid_path", detail=str(exc))
+    except OverlappingRootError as exc:
+        return _err("overlapping_root", roots=exc.roots, detail=str(exc))
     except read.StoreLockedError as exc:
         # m3.md §3.5 (bug 0c93f84): bounded wait expired. Carry the lock path
         # and wait budget (#84) so the refusal is actionable, not a slogan.
@@ -131,34 +163,31 @@ def activate_repo(ctx: Context, path: str) -> CallToolResult:
 @server.tool(
     name="status",
     annotations=ToolAnnotations(read_only_hint=True),
-    description=(
-        "Report the active repo's index counts {files, symbols, refs, unresolved, "
-        "external, stale} plus surface version and repo path. Before activation "
-        "returns an honest empty state (repo:null, zero counts), not an error. "
-        "Check stale here before editing."
-    ),
+    description=DOCS["status"],
     structured_output=False,
 )
 def status(ctx: Context, root: str | None = None) -> CallToolResult:
     try:
         repo, roots = status_repo(ctx, root, _state_dir())
+    except AmbiguousRootError as exc:
+        return _err("ambiguous_root", roots=exc.roots)
     except read.StoreLockedError as exc:
         return _err("store_locked", detail=str(exc))
+    mine = owned_batches(ctx)[-20:]
     if root is not None and repo is None:
         return _no_active()
     if repo is None:
-        return _ok({"files": 0, "symbols": 0, "refs": 0, "unresolved": 0, "external": 0,
-                    "stale": [], "surface": SURFACE, "repo": None, "roots": roots})
-    return _ok({**read.status(repo), "surface": SURFACE, "repo": str(repo.root), "roots": roots})
+        return _ok({"files": 0, "symbols": 0, "refs": 0, "unresolved": 0, "dynamic": 0,
+                    "external": 0, "stale": [], "surface": SURFACE, "repo": None,
+                    "roots": roots, "my_batches": mine})
+    return _ok({**read.status(repo), "surface": SURFACE, "repo": str(repo.root),
+                "roots": roots, "my_batches": mine})
 
 
 @server.tool(
     name="outline",
     annotations=ToolAnnotations(read_only_hint=True),
-    description=(
-        "Navigate: list a file's symbols (name_path, kind, byte ranges) sorted by "
-        "position with their indexed revision. Stale files require reindexing."
-    ),
+    description=DOCS["outline"],
     structured_output=False,
 )
 def outline(ctx: Context, path: str, root: str | None = None) -> CallToolResult:
@@ -179,10 +208,7 @@ def outline(ctx: Context, path: str, root: str | None = None) -> CallToolResult:
 @server.tool(
     name="inspect",
     annotations=ToolAnnotations(read_only_hint=True),
-    description=(
-        "Address: fetch one symbol's record and indexed revision by path and "
-        "name_path. Refuses stale files, missing targets, and ambiguous targets."
-    ),
+    description=DOCS["inspect"],
     structured_output=False,
 )
 def inspect(ctx: Context, path: str, name_path: str, root: str | None = None) -> CallToolResult:
@@ -199,7 +225,7 @@ def inspect(ctx: Context, path: str, name_path: str, root: str | None = None) ->
         return _err("stale_revision")
     matches = [s for s in symbols if s["name_path"] == name_path]
     if not matches:
-        return _err("unknown_target")
+        return _err("unknown_target", detail=not_found_detail(rel, name_path, symbols))
     if len(matches) > 1:
         return _err("ambiguous_target", candidates=write._candidates(rel, matches))
     return _ok({**matches[0], "revision": rev})
@@ -208,13 +234,7 @@ def inspect(ctx: Context, path: str, name_path: str, root: str | None = None) ->
 @server.tool(
     name="where",
     annotations=ToolAnnotations(read_only_hint=True),
-    description=(
-        "Navigate: find where a name is defined across files (exact name_path "
-        "or last-segment match; a bare name also matches every Mod/name/arity "
-        "and a bare tail matches dotted modules; exact matches rank first). "
-        "Returns the read-core symbol list. Locate a target "
-        "here, then address it with inspect."
-    ),
+    description=DOCS["where"],
     structured_output=False,
 )
 def where(ctx: Context, name: str, root: str | None = None) -> CallToolResult:
@@ -227,13 +247,7 @@ def where(ctx: Context, name: str, root: str | None = None) -> CallToolResult:
 @server.tool(
     name="uses",
     annotations=ToolAnnotations(read_only_hint=True),
-    description=(
-        "Navigate: list resolved call sites targeting a name_path "
-        "({file, in_symbol, start_byte, end_byte}). See who depends on a symbol "
-        "before editing, and verify a new call resolved after apply. Elixir "
-        "includes synthesized GenServer/gen_statem behaviour-callback dispatch "
-        "(uses/impact of handle_call/3 etc. report the client-API callers)."
-    ),
+    description=DOCS["uses"],
     structured_output=False,
 )
 def uses(ctx: Context, name_path: str, root: str | None = None) -> CallToolResult:
@@ -246,47 +260,37 @@ def uses(ctx: Context, name_path: str, root: str | None = None) -> CallToolResul
 @server.tool(
     name="impact",
     annotations=ToolAnnotations(read_only_hint=True),
-    description=(
-        "Navigate: layered users-of-users BFS from a name_path (depth, default 3). "
-        "Returns layers of dependent name_paths. Gauge the blast radius of an "
-        "edit before applying. Elixir includes synthesized GenServer/gen_statem "
-        "behaviour-callback dispatch (editing a callback sees its runtime callers)."
-    ),
+    description=DOCS["impact"],
     structured_output=False,
 )
-def impact(ctx: Context, name_path: str, depth: int = 3, root: str | None = None) -> CallToolResult:
+def impact(
+    ctx: Context, name_path: str, depth: int = 3, detailed: bool = False, root: str | None = None
+) -> CallToolResult:
     repo, refusal = _active_or_refusal(ctx, root)
     if refusal is not None:
         return refusal
-    return _ok(read.impact(repo, name_path, depth))
+    return _ok(read.impact(repo, name_path, depth, detailed))
 
 
 @server.tool(
     name="search",
     annotations=ToolAnnotations(read_only_hint=True),
-    description=(
-        "Navigate: identifier search over symbol name_paths (case-insensitive, "
-        "prefix-aware). Returns ranked hits with score. Discover a target when "
-        "you only know part of its name."
-    ),
+    description=DOCS["search"],
     structured_output=False,
 )
-def search(ctx: Context, query: str, root: str | None = None) -> CallToolResult:
+def search(
+    ctx: Context, query: str, limit: int = 20, path: str | None = None, root: str | None = None
+) -> CallToolResult:
     repo, refusal = _active_or_refusal(ctx, root)
     if refusal is not None:
         return refusal
-    return _ok(read.search(repo, query))
+    return _ok(read.search(repo, query, max(1, min(int(limit), 200)), path))
 
 
 @server.tool(
     name="diagnostics",
     annotations=ToolAnnotations(read_only_hint=True),
-    description=(
-        "Validate: report a file's parse_errors (live reparse), unresolved "
-        "refs and external refs (stdlib/dependency remote calls, bug 5f38e6d), "
-        "wrapped with the file revision. Use after an edit to confirm the file "
-        "parses and refs resolve. Read-only."
-    ),
+    description=DOCS["diagnostics"],
     structured_output=False,
 )
 def diagnostics(ctx: Context, path: str, root: str | None = None) -> CallToolResult:
@@ -311,18 +315,7 @@ def diagnostics(ctx: Context, path: str, root: str | None = None) -> CallToolRes
 
 @server.tool(
     name="replace_body",
-    description=(
-        "Edit a symbol's body by name_path. PREVIEW FIRST: apply=false (the "
-        "default) is a dry-run returning {ok, diff, bytes_changed, validation} "
-        "and mutating nothing — always preview before you apply. apply=true "
-        "writes atomically, journals the pre-image and reindexes (resolution "
-        "preserved); returns {applied, new_revision, batch_id, diff, "
-        "bytes_changed, validation}. The preview is a promise: apply's "
-        "diff/bytes_changed/validation match the preview. Refusals "
-        "(unknown_target/ambiguous_target/stale_revision/syntax_rejected/"
-        "unindexed_file) are structured and actionable — re-read and retry; "
-        "never apply broken syntax. Pin revision to guard against concurrent edits."
-    ),
+    description=DOCS["replace_body"],
     structured_output=False,
 )
 def replace_body(
@@ -379,16 +372,7 @@ def _peek_batch(j, repo, batch_id: str) -> UndoResult:
 
 @server.tool(
     name="undo",
-    description=(
-        "Undo an applied edit. Two forms: {path} restores the most recent edit to "
-        "one file; {batch_id} restores EVERY file of a cross-file rename batch "
-        "(all-or-nothing). apply=false (the default) previews — peeks the journal "
-        "and returns {ok, revision, error_code} with the pre_revision that WOULD "
-        "be restored, mutating nothing. apply=true restores the pre-image(s) "
-        "atomically and reindexes. Refuses unknown_target (no history) or "
-        "stale_revision (changed since the batch). Roll back an applied edit "
-        "that validated but was wrong."
-    ),
+    description=DOCS["undo"],
     structured_output=False,
 )
 def undo(
@@ -402,8 +386,10 @@ def undo(
     if refusal is not None:
         return refusal
     j = open_repo_journal(Path(repo.graph.db.database_path))
+    detail = None
+    by_batch = bool(batch_id)
     try:
-        if batch_id:
+        if by_batch:
             rows = j.conn.execute(
                 "SELECT path FROM undo_entries WHERE batch_id = ? ORDER BY id",
                 (batch_id,),
@@ -416,34 +402,38 @@ def undo(
                 undo_batch(j, repo, batch_id)
                 if apply else _peek_batch(j, repo, batch_id)
             )
+            if not res.ok:
+                detail = undo_detail(j, repo, res.error_code, batch_id=batch_id)
         elif path:
             try:
                 rel, target = resolve_target(repo.root, path)
             except OutsideRepoError:
                 return _err("outside_active_root")
+            row = j.conn.execute(
+                "SELECT batch_id FROM undo_entries WHERE path = ? ORDER BY id DESC LIMIT 1",
+                (rel,),
+            ).fetchone()
+            batch_id = row[0] if row else None
             res = undo_last(j, repo, rel) if apply else peek_last(j, repo, rel)
+            if not res.ok:
+                detail = undo_detail(j, repo, res.error_code, path=rel)
         else:
-            return _err("unknown_target")
+            return _err("unknown_target", detail="pass batch_id (preferred) or path")
     finally:
         j.conn.close()
     if not res.ok:
-        return _err(res.error_code)
-    payload = {"ok": True, "revision": res.revision, "error_code": None}
+        return _err(res.error_code, detail=detail)
+    payload = {"ok": True, "revision": res.revision, "error_code": None, "batch_id": batch_id}
     if apply:
-        payload["paths" if batch_id else "path"] = (
-            [str(t) for _, t in targets] if batch_id else str(target)
+        payload["paths" if by_batch else "path"] = (
+            [str(t) for _, t in targets] if by_batch else str(target)
         )
     return _ok(payload)
 
 
 @server.tool(
     name="reindex",
-    description=(
-        "Refresh the index incrementally after external file changes; clears "
-        "stale and updates the graph (resolution preserved). Returns {files, "
-        "symbols, refs, unresolved, external, stale}. Use when status reports "
-        "stale files you did not edit through replace_body."
-    ),
+    description=DOCS["reindex"],
     structured_output=False,
 )
 def reindex(ctx: Context, root: str | None = None) -> CallToolResult:

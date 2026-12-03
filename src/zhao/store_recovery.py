@@ -71,6 +71,35 @@ def _open_graph_wait(store: Path) -> Graph:
             delay = min(delay * 2, _LOCK_WAIT_MAX_DELAY)
 
 
+def _dirty_marker(store: Path) -> Path:
+    """Present while a process holds the store open; removed by a clean close."""
+    return store.with_name(store.name + ".dirty")
+
+
+def _heal_after_unclean_close(store: Path, g: Graph) -> None:
+    """Rebuild the FTS index when the previous holder never closed the store.
+
+    Ladybug replays its WAL after a crash, SIGTERM or ``kill -9`` but the
+    replayed FTS index can be inconsistent: the next symbol delete then fails
+    with "FTS index 'symbol_fts' is inconsistent ... Drop and recreate" and
+    EVERY later call on the repo fails (found dogfooding the shared server,
+    Dec 2026). Rebuilding the name_path index is cheap (~0.25 s per 2k symbols).
+    """
+    marker = _dirty_marker(store)
+    if marker.exists():
+        try:
+            g.conn.execute("CALL DROP_FTS_INDEX('Symbol', 'symbol_fts')")
+        except RuntimeError:
+            pass  # never created: nothing to drop
+        g.conn.execute("CALL CREATE_FTS_INDEX('Symbol', 'symbol_fts', ['name_path'])")
+    marker.touch()
+
+
+def mark_clean(store: Path | str) -> None:
+    """A clean close: the next open can trust the FTS index."""
+    _dirty_marker(Path(store)).unlink(missing_ok=True)
+
+
 def open_store(store: Path) -> tuple[Graph, dict | None]:
     """Open/init ``store``; quarantine + rebuild it when unreadable (#58).
 
@@ -97,6 +126,7 @@ def open_store(store: Path) -> tuple[Graph, dict | None]:
                 raise
             rebuilt = _quarantine_unreadable(store, reason, exc)
             g = _open_and_init(store)
+        _heal_after_unclean_close(store, g)
     _record_writer_version(store)
     return g, rebuilt
 

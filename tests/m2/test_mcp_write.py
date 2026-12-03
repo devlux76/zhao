@@ -36,9 +36,8 @@ def test_address_reads_report_stale_ranges(mcp_env):
             args = {"path": "arith.py", "name_path": "add"}
             original = await ok(session, "inspect", args)
             path.write_bytes(b"# shift the definitions\n" + path.read_bytes())
-            assert (await err(session, "inspect", args))["code"] == "stale_revision"
-            assert (await err(session, "outline", {"path": "arith.py"}))["code"] == "stale_revision"
-            await ok(session, "reindex", {})
+            # An external edit is reconciled before the next call: reads never
+            # serve stale ranges, and no manual reindex is needed (swarm audit).
             live = await ok(session, "inspect", args)
             assert live["revision"] == _sha(path.read_bytes())
             assert live["start_byte"] > original["start_byte"]
@@ -224,7 +223,7 @@ def test_undo_preview_no_mutation(mcp_env):
             post = target.read_bytes()
             assert post != pre
             p = await ok(session, "undo", {"path": "arith.py", "apply": False})
-            assert set(p) == {"ok", "revision", "error_code"}
+            assert set(p) == {"ok", "revision", "error_code", "batch_id"}
             assert p["ok"] is True and p["error_code"] is None
             assert p["revision"] == _sha(pre)  # pre_revision that WOULD be restored
             assert target.read_bytes() == post  # preview did NOT mutate
@@ -291,7 +290,8 @@ def test_reindex_clears_stale_and_updates_graph(mcp_env):
             assert (await ok(session, "status", {}))["stale"] == []
             assert await ok(session, "where", {"name": "extra"}) == []
             target.write_bytes(target.read_bytes() + b"\ndef extra():\n    return 7\n")
-            assert "arith.py" in (await ok(session, "status", {}))["stale"]
+            # reconciled before the call: never stale, the new def is indexed
+            assert (await ok(session, "status", {}))["stale"] == []
             rp = await ok(session, "reindex", {})
             assert {"files", "symbols", "refs", "unresolved", "stale"} <= set(rp)
             assert rp["stale"] == []

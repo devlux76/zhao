@@ -33,12 +33,13 @@ def test_two_sessions_edit_only_their_own_root(tmp_path):
                     await ok(s1, "activate_repo", {"path": str(a)})
                     await ok(s2, "activate_repo", {"path": str(b)})
 
-                    # status names every active root AND this caller's own.
+                    # status names this caller's repo; roots lists only THIS
+                    # connection's roots, never another session's (#172).
                     st1 = await ok(s1, "status", {})
                     st2 = await ok(s2, "status", {})
                     assert st1["repo"] == str(a) and st2["repo"] == str(b)
-                    assert st1["roots"] == sorted([str(a), str(b)])
-                    assert st2["roots"] == st1["roots"]
+                    assert st1["roots"] == [str(a)]
+                    assert st2["roots"] == [str(b)]
 
                     # Interleaved: s1, s2, s1 again.
                     r1 = await ok(s1, "text_edit", {

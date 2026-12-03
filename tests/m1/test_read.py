@@ -69,7 +69,10 @@ def test_status(repo, ground_truth):
     assert st["files"] == ground_truth["totals"]["files"]
     assert st["symbols"] == ground_truth["totals"]["symbols"]
     assert st["refs"] == ground_truth["totals"]["refs"]
-    assert st["unresolved"] == ground_truth["totals"]["unresolved"]
+    # obj.method() is not statically resolvable: it is reported as dynamic,
+    # not as a broken (unresolved) call (v1 usage audit, #171).
+    assert st["unresolved"] + st["dynamic"] == ground_truth["totals"]["unresolved"]
+    assert st["dynamic"] == 1
     assert st["stale"] == []
 
 

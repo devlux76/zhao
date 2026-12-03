@@ -9,6 +9,12 @@ scratch state that survives every request on that connection) holds the
 activation. Repos are shared by canonical root with a refcount, preserving the
 old invariant that one store never has two live Ladybug handles, while letting
 two sessions work on the same repo.
+
+Concurrency: the SDK runs each sync tool call in its own worker thread, so
+calls from many sessions arrive in parallel. Every tool call runs under one
+``RLock`` per canonical repo root (``call_lock``), so calls on the same repo
+are serialized end to end (revision check, write, journal, reindex) while
+calls on different repos still run in parallel.
 """
 
 from __future__ import annotations
@@ -26,6 +32,7 @@ from zhao import read
 from zhao.indexer import index_repo
 from zhao.journal import recover
 from zhao.state import repo_store_dir
+from zhao.store_recovery import mark_clean
 
 _ACTIVE_KEY = "zhao_active"
 _HELD_KEY = "zhao_held"
@@ -50,6 +57,46 @@ class _SharedRepo:
 
 
 _shared: dict[str, _SharedRepo] = {}
+
+# One RLock per canonical root, never removed (a few bytes per root ever seen).
+# Calls whose target cannot be determined up front take _UNKEYED; they can only
+# end in a refusal (no_active_repo / ambiguous_root) and touch no repo.
+_repo_locks: dict[str, threading.RLock] = {}
+_UNKEYED = threading.RLock()
+
+
+def repo_lock(key: str) -> threading.RLock:
+    """The RLock serializing every tool call on canonical root ``key``."""
+    with _LOCK:
+        lock = _repo_locks.get(key)
+        if lock is None:
+            lock = _repo_locks[key] = threading.RLock()
+        return lock
+
+
+def call_lock_key(
+    ctx: Context, root: str | None, state_dir: Path | None
+) -> str | None:
+    """The canonical root a repo-bound call will resolve to, without side effects.
+
+    Mirrors ``get_active``: explicit ``root`` first, then this connection's one
+    held root, then (stdio only) a unique persisted root. None means the call
+    will be refused before touching any repo.
+    """
+    if root is not None:
+        return str(Path(root).resolve())
+    held = conn_state(ctx).get(_HELD_KEY) or []
+    if len(held) == 1:
+        return held[0]
+    if not held and not _http_mode and state_dir is not None:
+        persisted = _persisted_roots(state_dir)
+        if len(persisted) == 1:
+            return persisted[0]
+    return None
+
+
+def call_lock(key: str | None) -> threading.RLock:
+    return repo_lock(key) if key is not None else _UNKEYED
 
 
 def conn_state(ctx: Context) -> dict:
@@ -185,8 +232,12 @@ def get_active(
     return entry.repo if entry is not None else None
 
 
-def active_roots(state_dir: Path | None = None) -> list[str]:
-    """Every root active in this server process (plus persisted stdio roots)."""
+def active_roots(state_dir: Path | None = None, ctx: Context | None = None) -> list[str]:
+    """Roots visible to the caller: over HTTP only the roots THIS connection
+    activated (other agents' repos are not its business); over stdio every
+    root of the process plus the persisted ones."""
+    if _http_mode and ctx is not None:
+        return held_roots(ctx)
     with _LOCK:
         roots = set(_shared)
     if not _http_mode and state_dir is not None:
@@ -211,29 +262,40 @@ def status_repo(
     ctx: Context, root: str | None = None, state_dir: Path | None = None
 ) -> tuple[read.Repo | None, list[str]]:
     """Resolve the repo and active roots list for ``status``."""
+    # status is the discovery call: it never refuses. With several roots it
+    # reports the most recently activated one; roots lists all of THIS
+    # connection's roots (#172), never other connections'.
     repo = get_active(ctx, root, state_dir) if root is not None else current_active(ctx, state_dir)
-    return repo, active_roots(state_dir)
+    return repo, active_roots(state_dir, ctx)
 
 
 def _close_repo(repo: read.Repo) -> None:
     g = repo.graph
+    store = g.db.database_path
     try:
         g.conn.close()
     finally:
         g.db.close()
+        mark_clean(store)
 
 
 def _release(key: str) -> None:
-    """Drop one session's claim on a shared repo; close it at refcount zero."""
-    with _LOCK:
-        entry = _shared.get(key)
-        if entry is None:
-            return
-        entry.refs -= 1
-        if entry.refs > 0:
-            return
-        del _shared[key]
-    _close_repo(entry.repo)
+    """Drop one session's claim on a shared repo; close it at refcount zero.
+
+    Runs under the repo's call lock (taken before ``_LOCK``, the same order as
+    tool calls) so a handle is never closed under an in-flight call, and a
+    re-activation of the same root waits until the old handle is closed.
+    """
+    with repo_lock(key):
+        with _LOCK:
+            entry = _shared.get(key)
+            if entry is None:
+                return
+            entry.refs -= 1
+            if entry.refs > 0 or _http_mode:
+                return  # HTTP: keep the handle warm for the next session
+            del _shared[key]
+        _close_repo(entry.repo)
 
 
 def _release_connection(state: dict) -> None:
@@ -242,6 +304,41 @@ def _release_connection(state: dict) -> None:
     state.pop(_ACTIVE_KEY, None)
     for key in keys:
         _release(key)
+
+
+class InvalidRootError(ValueError):
+    """activate_repo path is relative, empty, missing or not a directory."""
+
+
+class OverlappingRootError(RuntimeError):
+    """The new root contains, or is inside, a root this connection holds."""
+
+    def __init__(self, key: str, roots: list[str]) -> None:
+        self.key, self.roots = key, sorted(roots)
+        super().__init__(f"{key} overlaps held root(s) {', '.join(self.roots)}")
+
+
+def _inside(child: str, parent: str) -> bool:
+    return child.startswith(parent.rstrip("/") + "/")
+
+
+def validate_root_path(path: str) -> Path:
+    """Absolute, existing directory, resolved (symlinks followed)."""
+    raw = (path or "").strip()
+    if not raw or not Path(raw).expanduser().is_absolute():
+        raise InvalidRootError(
+            f"path must be an absolute directory path, got {path!r} (relative paths "
+            "would resolve against the server's own working directory)")
+    root = Path(raw).expanduser().resolve()
+    if not root.exists():
+        raise InvalidRootError(f"{root} does not exist")
+    if not root.is_dir():
+        raise InvalidRootError(f"{root} is not a directory; pass the repository root")
+    return root
+
+
+def held_roots(ctx: Context) -> list[str]:
+    return sorted(conn_state(ctx).get(_HELD_KEY) or [])
 
 
 def deactivate(ctx: Context) -> None:
@@ -256,7 +353,7 @@ def activate(ctx: Context, path: str, state_dir: Path) -> read.Repo:
     caller that activated two roots keeps both reachable by explicit ``root``
     while unnamed calls are refused as ``ambiguous_root``.
     """
-    root = Path(path).resolve()  # absolute: every echoed write path is absolute
+    root = validate_root_path(path)  # absolute: every echoed write path is absolute
     key = str(root)
     state = conn_state(ctx)
     held = state.get(_HELD_KEY) or []
@@ -266,17 +363,25 @@ def activate(ctx: Context, path: str, state_dir: Path) -> read.Repo:
         if entry is not None:
             _record_activated_root(key, state_dir)
             return entry.repo
+    overlap = [h for h in held if h != key and (_inside(key, h) or _inside(h, key))]
+    if overlap:
+        raise OverlappingRootError(key, overlap)
+    # The caller holds this root's call lock (mcp_server), so the expensive
+    # open + index runs OUTSIDE the process-wide _LOCK: other repos/worktrees
+    # keep working in parallel while this one indexes.
     with _LOCK:
         entry = _shared.get(key)
         if entry is not None:
             entry.refs += 1
-        else:
-            repo = read.activate_repo(root, state_dir=state_dir)
-            recover(repo)  # m3.md §3.6: reconcile interrupted writes BEFORE indexing
-            index_repo(repo.root, repo.graph)
-            entry = _SharedRepo(repo)
-            _shared[key] = entry
-        repo = entry.repo
+    if entry is None:
+        repo = read.activate_repo(root, state_dir=state_dir)
+        recover(repo)  # m3.md §3.6: reconcile interrupted writes BEFORE indexing
+        index_repo(repo.root, repo.graph)
+        with _LOCK:
+            entry = _shared[key] = _SharedRepo(repo)
+    else:
+        index_repo(entry.repo.root, entry.repo.graph)  # warm handle: pick up disk changes
+    repo = entry.repo
     _bind_connection(ctx, state, key)
     _record_activated_root(key, state_dir)
     return repo
