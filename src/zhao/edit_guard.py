@@ -80,12 +80,26 @@ def new_compile_errors(path: str, pre: bytes | None, new: bytes) -> list[tuple[i
 
 
 def full_definition_name(path: str, code: str) -> str | None:
-    """The defined name when ``code`` is a whole Python def/class (optionally
-    decorated), else None. Only the first non-blank, non-decorator line counts."""
+    """The defined name when ``code`` is ONE whole Python def/class (optionally
+    decorated), else None. A body that merely starts with a nested def
+    (``def helper(): ...`` then ``return helper()``) is a body, not a
+    definition: it has more than one top-level statement."""
     if not is_python(path):
         return None
-    lines = textwrap.dedent(code.replace("\r\n", "\n").replace("\r", "\n")).split("\n")
-    for line in lines:
+    text = textwrap.dedent(code.replace("\r\n", "\n").replace("\r", "\n"))
+    try:
+        tree = ast.parse(text)
+    except SyntaxError:
+        tree = None
+    if tree is not None:
+        if len(tree.body) == 1 and isinstance(
+            tree.body[0], (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
+        ):
+            return tree.body[0].name
+        return None
+    # Unparseable: decide from the first line so a broken full definition still
+    # refuses (name_mismatch / syntax_rejected) instead of nesting inside the body.
+    for line in text.split("\n"):
         stripped = line.strip()
         if not stripped or stripped.startswith("@") or stripped.startswith("#"):
             continue

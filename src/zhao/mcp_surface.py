@@ -16,6 +16,7 @@ uncertainty), and ``syntax_rejected`` keeps its top-level validation sibling.
 from __future__ import annotations
 
 import keyword
+import re
 from dataclasses import asdict
 
 from mcp.server.mcpserver import Context
@@ -55,9 +56,19 @@ def _write_envelope(res, applied: bool, ok, val, refusal, written=None) -> CallT
 
 
 def _bad_new_name(rel: str, name_path: str, new_name: str) -> str | None:
-    """Why new_name cannot be a rename target, or None (Elixir allows ?/!)."""
-    core = new_name[:-1] if rel.endswith((".ex", ".exs")) and new_name[-1:] in "?!" else new_name
-    if not core.isidentifier() or (rel.endswith((".py", ".pyi")) and keyword.iskeyword(new_name)):
+    """Why new_name cannot be a rename target, or None. Per language: Elixir
+    takes dotted module names and ?/! function suffixes, TS/JS allows $."""
+    if rel.endswith((".ex", ".exs")):
+        ok = bool(new_name) and all(
+            re.fullmatch(r"[A-Za-z_]\w*[?!]?", seg) for seg in new_name.split(".")
+        )
+    elif rel.endswith((".ts", ".tsx", ".js", ".jsx", ".mts", ".cts")):
+        ok = re.fullmatch(r"[A-Za-z_$][\w$]*", new_name) is not None
+    else:
+        ok = new_name.isidentifier() and not (
+            rel.endswith((".py", ".pyi")) and keyword.iskeyword(new_name)
+        )
+    if not ok:
         return f"{new_name!r} is not a valid identifier (or is a keyword)"
     if new_name == name_path.rsplit("/", 1)[-1]:
         return f"{name_path} is already named {new_name!r}: nothing to rename"
