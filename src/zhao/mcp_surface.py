@@ -25,6 +25,7 @@ from mcp_types import CallToolResult, ToolAnnotations
 from zhao import container_check
 from zhao import rename as rename_lib
 from zhao import write
+from zhao import write_create
 from zhao.mcp_docs import DOCS
 from zhao.paths import OutsideRepoError, resolve_target
 
@@ -186,6 +187,32 @@ def register_surface(
             res = write.apply_text_edit(repo, rel, find, replace, revision, check=check)
         else:
             res = write.preview_text_edit(repo, rel, find, replace, revision)
+        return _write_envelope(res, apply, ok, val, write_refusal, written=target)
+
+    @server.tool(
+        name="create_file",
+        description=DOCS["create_file"],
+        structured_output=False,
+    )
+    def create_file(
+        ctx: Context,
+        path: str,
+        content: str,
+        apply: bool = False,
+        check: bool = False,
+        root: str | None = None,
+    ) -> CallToolResult:
+        repo, refusal = active_or_refusal(ctx, root)
+        if refusal is not None:
+            return refusal
+        try:
+            rel, target = resolve_target(repo.root, path)
+        except OutsideRepoError:
+            return err("outside_active_root")
+        if apply:
+            res = write_create.apply_create_file(repo, rel, content, check=check)
+        else:
+            res = write_create.preview_create_file(repo, rel, content)
         return _write_envelope(res, apply, ok, val, write_refusal, written=target)
 
     @server.tool(

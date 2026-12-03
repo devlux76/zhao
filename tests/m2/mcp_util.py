@@ -23,6 +23,7 @@ EXPECTED_TOOLS = {
     # additive tools are non-breaking). Expectation updated by orchestrator
     # decision when M3.4 landed; the exact-set assertion rigor is unchanged.
     "insert_adjacent", "delete", "text_edit", "apply_batch", "rename", "check",
+    "create_file",  # additive: create a NEW file through the journal
 }
 SYMBOL_KEYS = {
     "id", "file", "name_path", "kind", "start_byte", "end_byte",

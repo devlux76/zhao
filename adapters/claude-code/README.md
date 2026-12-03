@@ -64,14 +64,14 @@ Restart Claude Code or run `/reload-plugins` after changing plugin files.
 | MCP server | [`.mcp.json`](.mcp.json) | Starts `zhao-mcp` over stdio as server `zhao` |
 | Skill | [`skills/zhao/SKILL.md`](skills/zhao/SKILL.md) | Workflow: when to use Zhao and how to edit with it |
 
-The server exposes 18 tools.
+The server exposes 19 tools.
 
 Read and navigate: `activate_repo`, `status`, `outline`, `inspect`, `where`,
 `uses`, `impact`, `search`, `diagnostics`, `reindex`, `check`.
 
 Edit (each previews with `apply=false` by default, and `apply=true` writes and
 journals): `replace_body`, `insert_adjacent`, `delete`, `text_edit`,
-`apply_batch`, `rename`. Reverse with `undo`.
+`apply_batch`, `rename`, `create_file`. Reverse with `undo`.
 
 **Tool names in Claude Code.** The server key is `zhao` and the plugin is `zhao`,
 so Claude Code exposes each tool as `mcp__plugin_zhao_zhao__<tool>`, for example

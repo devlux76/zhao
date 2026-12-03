@@ -110,6 +110,8 @@ in-process validation.
   default refuses when dependents exist.
 - **`text_edit`** `{path, old, new, replace_all=false, apply}` → exact-match
   escape hatch; same uniqueness discipline; parse-validated when indexed.
+- **`create_file`** `{path, content, apply}` → creates a NEW file (refuses an
+  existing path); journaled, so `undo` deletes it again.
 - **`apply_batch`** `{edits:[…], apply}` → heterogeneous edits, one transaction;
   overlap ⇒ `overlap_conflict`.
 - **`undo`** `{batch_id?, apply}` → journal-backed revert; refuses if files

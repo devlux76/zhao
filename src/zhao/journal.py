@@ -42,6 +42,11 @@ class Journal:
     conn: sqlite3.Connection
 
 
+# pre_revision of a file that did not exist before its batch (create_file):
+# undo deletes it, and recover() drops the row if the create never landed.
+ABSENT = "absent"
+
+
 @dataclass(frozen=True)
 class UndoResult:
     """m2.md §3.2 resolved shape (no-history ⇒ unknown_target)."""
@@ -276,7 +281,10 @@ def undo_last(j: Journal, repo, path: str) -> UndoResult:
     # cycle is only closed at call time.
     from zhao.indexer import index_repo
 
-    atomic_write(target, pre_image)
+    if pre_revision == ABSENT:
+        os.unlink(target)  # undo of create_file: the file did not exist
+    else:
+        atomic_write(target, pre_image)
     index_repo(repo.root, repo.graph)
     j.conn.execute("DELETE FROM undo_entries WHERE id = ?", (entry_id,))
     j.conn.commit()
@@ -291,31 +299,35 @@ def undo_batch(j: Journal, repo, batch_id: str) -> UndoResult:
     On success, reindex once and remove the entries.
     """
     rows = j.conn.execute(
-        "SELECT id, path, pre_image, post_revision "
+        "SELECT id, path, pre_image, post_revision, pre_revision "
         "FROM undo_entries WHERE batch_id = ? ORDER BY id",
         (batch_id,),
     ).fetchall()
     if not rows:
         return UndoResult(ok=False, revision=None, error_code="unknown_target")
 
-    restores: list[tuple[Path, bytes, bytes]] = []
-    written: list[tuple[Path, bytes, bytes]] = []
+    # pre_image None = the file did not exist (ABSENT): restoring deletes it.
+    restores: list[tuple[Path, bytes | None, bytes]] = []
+    written: list[tuple[Path, bytes | None, bytes]] = []
     error_code = None
     try:
-        for _id, path, pre_image, post_rev in rows:
+        for _id, path, pre_image, post_rev, pre_rev in rows:
             target = repo.root / path
             post_image = _read_image(target)
             if post_image is None or _sha(post_image) != post_rev:
                 return UndoResult(ok=False, error_code="stale_revision")
             if isinstance(pre_image, str):
                 pre_image = pre_image.encode("utf-8")
-            restores.append((target, pre_image, post_image))
+            restores.append((target, None if pre_rev == ABSENT else pre_image, post_image))
 
         for target, pre_image, post_image in reversed(restores):
             if _read_image(target) != post_image:
                 error_code = "stale_revision"
                 break
-            atomic_write(target, pre_image)
+            if pre_image is None:
+                os.unlink(target)
+            else:
+                atomic_write(target, pre_image)
             written.append((target, pre_image, post_image))
     except OSError:
         error_code = "write_failed"
@@ -396,6 +408,8 @@ def recover(repo) -> None:
         for entry_id, path, pre_revision, post_revision, committed in rows:
             target = repo.root / path
             if not target.is_file():
+                if pre_revision == ABSENT and not committed:
+                    drop_ids.append(entry_id)  # create_file never landed
                 continue  # external deletion: keep the entry
             disk = _sha(target.read_bytes())
             if disk == pre_revision and not committed:

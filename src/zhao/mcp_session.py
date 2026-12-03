@@ -15,6 +15,15 @@ calls from many sessions arrive in parallel. Every tool call runs under one
 ``RLock`` per canonical repo root (``call_lock``), so calls on the same repo
 are serialized end to end (revision check, write, journal, reindex) while
 calls on different repos still run in parallel.
+
+Sessionless MCP (protocol 2026-07-28+, e.g. OpenCode 2.x) has no connection
+that outlives one request, so ``conn.state`` would forget the activation after
+every call. Over HTTP, a request with no transport session is keyed instead on
+the client's own session tag in ``_meta`` (any key whose last segment is
+``sessionID``/``session_id``, e.g. ``ai.opencode/sessionID``). Those states live
+in a bounded LRU map; evicting one only forgets it (over HTTP repo handles stay
+warm anyway). A sessionless request without such a tag keeps per-request state:
+pass ``root`` on every call.
 """
 
 from __future__ import annotations
@@ -23,6 +32,7 @@ import fcntl
 import json
 import os
 import threading
+from collections import OrderedDict
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -41,6 +51,9 @@ _ROOTS_FILE = "activated_roots.json"
 _ROOTS_LOCK = "activated_roots.lock"
 _LOCK = threading.Lock()
 _GLOBAL_STATE: dict = {}  # fallback when the framework exposes no connection
+# Sessionless-HTTP client states keyed by the client's _meta session tag (LRU).
+_CLIENT_STATES: OrderedDict[str, dict] = OrderedDict()
+_CLIENT_STATES_MAX = 1024
 _http_mode: bool = False
 
 
@@ -99,9 +112,39 @@ def call_lock(key: str | None) -> threading.RLock:
     return repo_lock(key) if key is not None else _UNKEYED
 
 
+def _client_session_key(ctx: Context) -> str | None:
+    """The client's own session tag from this request's ``_meta``, or None."""
+    try:
+        meta = ctx.request_context.meta
+    except (AttributeError, LookupError, ValueError):
+        return None
+    if not isinstance(meta, dict):
+        return None
+    for k, v in meta.items():
+        if (isinstance(k, str) and isinstance(v, str) and v
+                and k.rsplit("/", 1)[-1].lower() in ("sessionid", "session_id")):
+            return f"{k}={v}"
+    return None
+
+
 def conn_state(ctx: Context) -> dict:
-    """Per-connection scratch state; survives every request on the connection."""
+    """Per-client scratch state; survives every request of that client.
+
+    A transport session (stdio, legacy streamable HTTP) owns ``conn.state``.
+    A sessionless HTTP request is keyed on its ``_meta`` session tag instead
+    (module doc); such a state never registers connection cleanup."""
     conn = getattr(getattr(ctx, "session", None), "_connection", None)
+    if _http_mode and getattr(conn, "session_id", None) is None:
+        key = _client_session_key(ctx)
+        if key is not None:
+            with _LOCK:
+                state = _CLIENT_STATES.pop(key, None)
+                if state is None:
+                    state = {_CLEANUP_KEY: True}  # no connection teardown to hook
+                _CLIENT_STATES[key] = state
+                while len(_CLIENT_STATES) > _CLIENT_STATES_MAX:
+                    _CLIENT_STATES.popitem(last=False)
+            return state
     return conn.state if conn is not None else _GLOBAL_STATE
 
 

@@ -10,7 +10,7 @@ through Code Mode: inside an `execute` block call
 `tools.zhao.<tool>({...})`, for example `tools.zhao.activate_repo({path: "/repo"})`.
 If Code Mode is off (`codemode: false` on the server, or the `execute` tool is
 denied), the same tools are available directly as `zhao_<tool>`.
-Never guess a tool name: the 18 names below come from the server itself.
+Never guess a tool name: the 19 names below come from the server itself.
 
 Zhao edits code structurally. Address a symbol by `name_path`, never by line
 number. Line numbers and byte ranges are outputs (previews, listings), not inputs.
@@ -69,6 +69,7 @@ safe to do while other agents edit the same repo.
 | Rename a definition and its resolved uses | `rename {path, name_path, new_name}` |
 | Several edits to one file, all or nothing | `apply_batch {path, ops}` |
 | Literal text change (constants, imports, README, toml, json) | `text_edit {path, find, replace}` |
+| Create a NEW file (module, test, config) | `create_file {path, content}` |
 
 - `replace_body` code is EITHER the body only (an existing docstring is kept
   unless the code starts with its own) OR the complete definition starting with

@@ -40,7 +40,7 @@ _MESSAGES = {
     "name_mismatch": "The definition in code has a different name than name_path. replace_body keeps names; use rename to rename.",
     "invalid_name": "new_name is not a valid identifier for this language (or is a keyword).",
     "invalid_op": "An apply_batch op is malformed (unknown op or key, missing required key). error.detail names the op index.",
-    "collision": "The new name already exists in that scope. See error.detail.",
+    "collision": "The new name (or, for create_file, the path) already exists. See error.detail.",
     "has_callers": "Callers still reference this definition (error.callers). Update or remove them first, or do both in one apply_batch.",
     "not_owner": "The newest edit to this file was made by another session. Undo your own edit by its batch_id.",
     "batch_member": "The newest edit to this file belongs to a multi-file batch. Undo the whole batch with batch_id (error.detail).",

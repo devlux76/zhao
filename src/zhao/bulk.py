@@ -35,6 +35,7 @@ from zhao.packs import (
     parse_source,
 )
 from zhao.resolve_analysis import analysis_key
+from zhao.resolve_attr import _external_shadowed_by_repo
 from zhao.resolve_modules import _pack_for_lang, indexed_module_paths
 
 
@@ -226,12 +227,44 @@ def _bulk_refresh(g: graph.Graph, resolver: resolve.MapResolver, expected_import
         f: (rows_by_file.get(f, []), enc_by_file.get(f, {})) for f in resolver.file_meta
     }
     unresolved = 0
+    imports_by_file: dict[str, list] = {}
+
+    def imports_for(file: str) -> list:
+        if file not in imports_by_file:
+            meta = resolver.file_meta.get(file)
+            analysis = (
+                resolver.analyses.get(analysis_key(meta[0], file, meta[1]))
+                if meta is not None
+                else None
+            )
+            imports_by_file[file] = (
+                [imp for _sb, _eb, imp in analysis.import_sites]
+                if analysis is not None
+                else []
+            )
+        return imports_by_file[file]
+
     for rid, file, tn, kind, sb, eb, resolved in stored:
         ref = ExtractedRef(tn, kind, sb, eb, enclosing.get(rid))
         target = resolver.resolve(file, ref)
+        # Repo module shadowing a stdlib name: the import binds the repo
+        # symbol, so a missing target is a broken call, not external.
+        relabel = target is None and _external_shadowed_by_repo(
+            ref, imports_for(file), lambda m: resolver.map_module(file, m)
+        )
+        if relabel:
+            kind = "call"
         want = {target} if target is not None else set()
-        if cur_uses.get(rid, set()) != want or resolved != (target is not None):
+        if (
+            cur_uses.get(rid, set()) != want
+            or resolved != (target is not None)
+            or relabel
+        ):
             graph.set_resolved(g, rid, target)
+            if relabel:
+                g.conn.execute(
+                    "MATCH (r:Ref {id: $rid}) SET r.kind = 'call'", {"rid": rid}
+                )
         if target is None and kind != EXTERNAL_REF_KIND:
             # bug 5f38e6d: unresolved externals are the external bucket, not
             # broken calls (bulk path — the incremental refresh agrees).

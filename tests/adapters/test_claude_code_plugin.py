@@ -82,7 +82,7 @@ def test_skill_frontmatter_has_name_and_description():
 def test_skill_backtick_tool_mentions_exist_on_server():
     text = SKILL.read_text(encoding="utf-8")
     tools = _server_tool_names()
-    assert len(tools) == 18, f"expected the 18-tool surface, found {sorted(tools)}"
+    assert len(tools) == 19, f"expected the 19-tool surface, found {sorted(tools)}"
 
     # Tool calls are written as `name {args}` in the skill body.
     call_mentions = set(re.findall(r"`([a-z_]+) \{", text))
