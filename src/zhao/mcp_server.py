@@ -29,6 +29,8 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import functools
+import inspect as _inspect
 import os
 from pathlib import Path
 
@@ -41,7 +43,7 @@ from zhao.journal import (
     UndoResult, open_repo_journal, peek_last, undo_batch, undo_last,
 )
 from zhao.mcp_session import (
-    AmbiguousRootError, activate as activate_session,
+    AmbiguousRootError, activate as activate_session, call_lock, call_lock_key,
     get_active as _get_active, set_transport_mode, status_repo,
 )
 from zhao.paths import OutsideRepoError, resolve_target
@@ -60,6 +62,47 @@ _LOOP = (
 )
 
 server = MCPServer(name="zhao", version="0.0.0", instructions=_LOOP)
+
+
+# --- per-repo call serialization ---------------------------------------------
+# Every tool registered on ``server`` (here and in mcp_surface) is wrapped so the
+# WHOLE call runs under its target repo's RLock (see mcp_session docstring).
+# activate_repo locks on ``path``, check on ``repo_path``, everything else on
+# the root the call will resolve to.
+
+_PATH_ARG = {"activate_repo": "path", "check": "repo_path"}
+
+
+def _serialized(name: str, fn):
+    if _inspect.iscoroutinefunction(fn):  # every Zhao tool is sync; keep it so
+        raise TypeError(f"tool {name} must be sync to be serialized")
+    sig = _inspect.signature(fn)
+    path_arg = _PATH_ARG.get(name)
+
+    @functools.wraps(fn)
+    def call(*args, **kwargs):
+        bound = sig.bind_partial(*args, **kwargs).arguments
+        if path_arg is not None:
+            raw = bound.get(path_arg)
+            key = str(Path(raw).resolve()) if isinstance(raw, str) and raw else None
+        else:
+            key = call_lock_key(bound.get("ctx"), bound.get("root"), _state_dir())
+        with call_lock(key):
+            return fn(*args, **kwargs)
+
+    return call
+
+
+_register_tool = server.tool
+
+
+def _serialized_tool(*args, **kwargs):
+    register = _register_tool(*args, **kwargs)
+    name = kwargs.get("name")
+    return lambda fn: register(_serialized(name or fn.__name__, fn))
+
+
+server.tool = _serialized_tool
 
 
 # --- state / handle helpers --------------------------------------------------

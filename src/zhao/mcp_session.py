@@ -9,6 +9,12 @@ scratch state that survives every request on that connection) holds the
 activation. Repos are shared by canonical root with a refcount, preserving the
 old invariant that one store never has two live Ladybug handles, while letting
 two sessions work on the same repo.
+
+Concurrency: the SDK runs each sync tool call in its own worker thread, so
+calls from many sessions arrive in parallel. Every tool call runs under one
+``RLock`` per canonical repo root (``call_lock``), so calls on the same repo
+are serialized end to end (revision check, write, journal, reindex) while
+calls on different repos still run in parallel.
 """
 
 from __future__ import annotations
@@ -50,6 +56,46 @@ class _SharedRepo:
 
 
 _shared: dict[str, _SharedRepo] = {}
+
+# One RLock per canonical root, never removed (a few bytes per root ever seen).
+# Calls whose target cannot be determined up front take _UNKEYED; they can only
+# end in a refusal (no_active_repo / ambiguous_root) and touch no repo.
+_repo_locks: dict[str, threading.RLock] = {}
+_UNKEYED = threading.RLock()
+
+
+def repo_lock(key: str) -> threading.RLock:
+    """The RLock serializing every tool call on canonical root ``key``."""
+    with _LOCK:
+        lock = _repo_locks.get(key)
+        if lock is None:
+            lock = _repo_locks[key] = threading.RLock()
+        return lock
+
+
+def call_lock_key(
+    ctx: Context, root: str | None, state_dir: Path | None
+) -> str | None:
+    """The canonical root a repo-bound call will resolve to, without side effects.
+
+    Mirrors ``get_active``: explicit ``root`` first, then this connection's one
+    held root, then (stdio only) a unique persisted root. None means the call
+    will be refused before touching any repo.
+    """
+    if root is not None:
+        return str(Path(root).resolve())
+    held = conn_state(ctx).get(_HELD_KEY) or []
+    if len(held) == 1:
+        return held[0]
+    if not held and not _http_mode and state_dir is not None:
+        persisted = _persisted_roots(state_dir)
+        if len(persisted) == 1:
+            return persisted[0]
+    return None
+
+
+def call_lock(key: str | None) -> threading.RLock:
+    return repo_lock(key) if key is not None else _UNKEYED
 
 
 def conn_state(ctx: Context) -> dict:
@@ -224,16 +270,22 @@ def _close_repo(repo: read.Repo) -> None:
 
 
 def _release(key: str) -> None:
-    """Drop one session's claim on a shared repo; close it at refcount zero."""
-    with _LOCK:
-        entry = _shared.get(key)
-        if entry is None:
-            return
-        entry.refs -= 1
-        if entry.refs > 0:
-            return
-        del _shared[key]
-    _close_repo(entry.repo)
+    """Drop one session's claim on a shared repo; close it at refcount zero.
+
+    Runs under the repo's call lock (taken before ``_LOCK``, the same order as
+    tool calls) so a handle is never closed under an in-flight call, and a
+    re-activation of the same root waits until the old handle is closed.
+    """
+    with repo_lock(key):
+        with _LOCK:
+            entry = _shared.get(key)
+            if entry is None:
+                return
+            entry.refs -= 1
+            if entry.refs > 0:
+                return
+            del _shared[key]
+        _close_repo(entry.repo)
 
 
 def _release_connection(state: dict) -> None:
