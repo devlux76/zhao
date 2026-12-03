@@ -22,7 +22,7 @@ from mcp.types import CallToolResult, TextContent
 
 from tests.core.test_rename import RenameDemoPack
 from tests.core.test_tx_and_checks import TxDemoPack
-from zhao import checks, cli, mcp_server, mcp_session, nav, plugins, store
+from zhao import checks, cli, journal, mcp_server, mcp_session, nav, plugins, store
 from zhao.plugins import PackError, PackRegistry
 
 TOOLS = {
@@ -173,6 +173,32 @@ def test_path_containment(tmp_path, ctxs):
         refused(S.create_file(c, p, "x", overwrite=True, apply=True), "outside_active_root")
         refused(S.undo(c, p, apply=True), "outside_active_root")
     assert outside.read_text() == "secret\n"
+
+
+def test_undo_batch_refuses_escaping_symlink_before_reading(tmp_path, ctxs, monkeypatch):
+    repo = mkrepo(tmp_path, "r", {"a.txt": "a\n", "b.txt": "b\n"})
+    c = ctxs()
+    ok(S.activate_repo(c, str(repo)))
+    res = ok(S.apply_batch(c, [
+        {"op": "text_edit", "path": "a.txt", "find": "a", "replace": "A"},
+        {"op": "text_edit", "path": "b.txt", "find": "b", "replace": "B"},
+    ], apply=True))
+
+    # After journaling, one target becomes a symlink that escapes the root.
+    outside = tmp_path / "outside.txt"
+    outside.write_text("external\n")
+    (repo / "a.txt").unlink()
+    (repo / "a.txt").symlink_to(outside)
+
+    def no_read(target):
+        raise AssertionError(f"undo read a journal target before containment: {target}")
+
+    monkeypatch.setattr(journal, "_read_image", no_read)
+    # Preview and apply both refuse from journal metadata alone: no peek/undo
+    # may touch the journal-listed paths before every one is validated.
+    refused(S.undo(c, batch_id=res["batch_id"]), "outside_active_root")
+    refused(S.undo(c, batch_id=res["batch_id"], apply=True), "outside_active_root")
+    assert outside.read_text() == "external\n"
 
 
 def test_zero_pack_create_text_edit_undo_and_batch(tmp_path, ctxs):

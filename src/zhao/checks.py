@@ -342,6 +342,10 @@ def _snapshot(
             if path in required or exc.errno not in (errno.ELOOP, errno.ENOTDIR, errno.EISDIR):
                 raise
             continue
+        try:
+            mode = stat.S_IMODE(os.fstat(original.fileno()).st_mode)
+        except (AttributeError, OSError):
+            mode = None
         with original:
             target = source / path
             target.parent.mkdir(parents=True, exist_ok=True)
@@ -350,6 +354,8 @@ def _snapshot(
                     output.write(proposed[path])
                 else:
                     shutil.copyfileobj(original, output)
+            if mode is not None:
+                os.chmod(target, mode)
         copied.add(path)
     return copied
 

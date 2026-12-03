@@ -472,12 +472,12 @@ def test_apply_rename_rollback_and_check_integration(tmp_path: Path, monkeypatch
         real_write = journal.atomic_write
         count = 0
 
-        def fail_2nd(path: Path, data: bytes) -> None:
+        def fail_2nd(path: Path, data: bytes, *, root: Path | None = None) -> None:
             nonlocal count
             count += 1
             if count == 2:
                 raise OSError("injected failure")
-            real_write(path, data)
+            real_write(path, data, root=root)
 
         monkeypatch.setattr(journal, "atomic_write", fail_2nd)
         rb = rename.apply_rename(repo, "a.rpack", "foo", "bar", pack_registry=reg)

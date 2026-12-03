@@ -342,16 +342,20 @@ def commit_plan(
             journal.record_batch(j, batch_id, entries, committed=False)
             try:
                 for item in to_write:
-                    journal.atomic_write(item.disk_path, item.plan.post_image)
+                    journal.atomic_write(item.disk_path, item.plan.post_image, root=repo.root)
                     written.append(item)
             except OSError as write_exc:
                 rollback_errors: list[str] = []
                 for item in reversed(written):
                     try:
                         if item.plan.pre_image is None:
-                            item.disk_path.unlink(missing_ok=True)
+                            journal.atomic_remove(
+                                item.disk_path, root=repo.root, missing_ok=True
+                            )
                         else:
-                            journal.atomic_write(item.disk_path, item.plan.pre_image)
+                            journal.atomic_write(
+                                item.disk_path, item.plan.pre_image, root=repo.root
+                            )
                     except OSError as rb_exc:
                         rollback_errors.append(f"{item.rel}: {rb_exc}")
                 if rollback_errors:

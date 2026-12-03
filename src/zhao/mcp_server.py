@@ -322,11 +322,16 @@ def _undo(repo: nav.Repo, path: str | None, batch_id: str | None, apply: bool) -
     j = repo.open_journal()
     try:
         if batch_id:
+            # Validate journal-listed targets BEFORE any peek/undo reads their
+            # bytes: a target that became an escaping symlink after the batch was
+            # recorded must be refused, never read outside the active root.
+            batch = journal.batch_paths(j, batch_id)
+            if not batch:
+                raise nav.NavError("unknown_target", f"unknown batch {batch_id!r}")
+            targets = [str(paths.resolve_target(repo.root, p)[1]) for p in batch]
             res = journal.peek_batch(j, repo.root, batch_id)
-            if res.ok:
-                targets = [str(paths.resolve_target(repo.root, p)[1]) for p in res.paths]
-                if apply:
-                    res = journal.undo_batch(j, repo.root, batch_id, store=repo.store)
+            if res.ok and apply:
+                res = journal.undo_batch(j, repo.root, batch_id, store=repo.store)
         elif path:
             rel, target = paths.resolve_target(repo.root, path)
             targets = [str(target)]

@@ -5,6 +5,7 @@ from __future__ import annotations
 import io
 import json
 import os
+import stat
 import subprocess
 from collections.abc import Sequence
 from pathlib import Path
@@ -474,12 +475,12 @@ def test_commit_rollback_and_rollback_failed_preserves_uncommitted(
         # Fail on 2nd write -> rolls back 1st file + deletes uncommitted batch
         calls = 0
 
-        def fail_second(path: Path, data: bytes) -> None:
+        def fail_second(path: Path, data: bytes, *, root: Path | None = None) -> None:
             nonlocal calls
             calls += 1
             if calls == 2:
                 raise OSError("disk full")
-            real_write(path, data)
+            real_write(path, data, root=root)
 
         monkeypatch.setattr(journal, "atomic_write", fail_second)
         res = tx.apply_batch(
@@ -498,12 +499,14 @@ def test_commit_rollback_and_rollback_failed_preserves_uncommitted(
         # Fail on 2nd write AND fail on rollback -> rollback_failed, uncommitted rows preserved
         calls = 0
 
-        def fail_second_and_rollback(path: Path, data: bytes) -> None:
+        def fail_second_and_rollback(
+            path: Path, data: bytes, *, root: Path | None = None
+        ) -> None:
             nonlocal calls
             calls += 1
             if calls >= 2:
                 raise OSError("I/O error")
-            real_write(path, data)
+            real_write(path, data, root=root)
 
         monkeypatch.setattr(journal, "atomic_write", fail_second_and_rollback)
         res2 = tx.apply_batch(
@@ -524,6 +527,79 @@ def test_commit_rollback_and_rollback_failed_preserves_uncommitted(
         rec = journal.recover_on_activate(repo.journal_path, repo.root, store=repo.store, pack_registry=reg)
         assert rec["recovered"] >= 1
         assert (repo.root / "a.txt").read_text() == "A1\n"
+    finally:
+        repo.close()
+
+
+def test_commit_write_refuses_parent_swapped_after_planning(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    reg = _empty_registry()
+    repo = _activate(tmp_path, {"sub/file.txt": "old\n"}, reg)
+    try:
+        outside = tmp_path / "outside"
+        outside.mkdir()
+        (outside / "file.txt").write_bytes(b"old\n")
+        real_record = journal.record_batch
+
+        def swap_then_record(j, batch_id, entries, **kwargs):
+            sub = repo.root / "sub"
+            sub.rename(repo.root / "sub-real")
+            sub.symlink_to(outside, target_is_directory=True)
+            return real_record(j, batch_id, entries, **kwargs)
+
+        monkeypatch.setattr(journal, "record_batch", swap_then_record)
+        res = tx.apply_batch(
+            repo,
+            [{"op": "text_edit", "path": "sub/file.txt", "find": "old", "replace": "new"}],
+            apply=True,
+            pack_registry=reg,
+        )
+        assert res["ok"] is False and res["error"]["code"] == "write_failed"
+        assert (outside / "file.txt").read_bytes() == b"old\n"
+        assert (repo.root / "sub-real" / "file.txt").read_bytes() == b"old\n"
+    finally:
+        repo.close()
+
+
+def test_commit_rollback_refuses_parent_swapped_mid_batch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    reg = _empty_registry()
+    repo = _activate(tmp_path, {"sub/a.txt": "A1\n", "b.txt": "B1\n"}, reg)
+    try:
+        outside = tmp_path / "outside"
+        outside.mkdir()
+        (outside / "a.txt").write_bytes(b"A1\n")
+        real_write = journal.atomic_write
+        calls = 0
+
+        def swap_and_fail(path, data, *, root=None):
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                return real_write(path, data, root=root)
+            sub = repo.root / "sub"
+            sub.rename(repo.root / "sub-real")
+            sub.symlink_to(outside, target_is_directory=True)
+            raise OSError("injected failure")
+
+        monkeypatch.setattr(journal, "atomic_write", swap_and_fail)
+        res = tx.apply_batch(
+            repo,
+            [
+                {"op": "text_edit", "path": "sub/a.txt", "find": "A1", "replace": "A2"},
+                {"op": "text_edit", "path": "b.txt", "find": "B1", "replace": "B2"},
+            ],
+            apply=True,
+            pack_registry=reg,
+        )
+        assert res["ok"] is False and res["error"]["code"] == "rollback_failed"
+        assert (outside / "a.txt").read_bytes() == b"A1\n"
+        # The first write landed before the swap; rollback refused to traverse
+        # the escaping symlink, so the real directory still holds the new bytes.
+        assert (repo.root / "sub-real" / "a.txt").read_bytes() == b"A2\n"
+        assert (repo.root / "b.txt").read_text() == "B1\n"
     finally:
         repo.close()
 
@@ -709,6 +785,42 @@ def test_check_repo_isolation_overlay_diagnostics_and_guards(tmp_path: Path, mon
     tr = checks.check_repo(repo_dir, files=["a.demo"], pack_registry=reg, docker=tail_docker)
     assert len(tr.checks[0].stdout.encode()) == checks.OUTPUT_LIMIT
     assert tr.checks[0].stdout.endswith("TAIL")
+
+
+def test_snapshot_preserves_executable_mode_including_overlays(tmp_path: Path):
+    """Snapshot copies keep source mode bits so tracked helpers stay executable."""
+    root = tmp_path / "repo"
+    root.mkdir()
+    script = root / "gradlew"
+    script.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    script.chmod(0o755)
+    data = root / "data.txt"
+    data.write_text("old\n", encoding="utf-8")
+    data.chmod(0o640)
+
+    source = tmp_path / "source"
+    source.mkdir()
+    copied = checks._snapshot(root, source, ["gradlew", "data.txt"], {}, set())
+    assert copied == {"gradlew", "data.txt"}
+    assert stat.S_IMODE((source / "gradlew").stat().st_mode) == 0o755
+    assert stat.S_IMODE((source / "data.txt").stat().st_mode) == 0o640
+
+    overlay = tmp_path / "overlay"
+    overlay.mkdir()
+    checks._snapshot(
+        root,
+        overlay,
+        ["gradlew"],
+        {"gradlew": b"#!/bin/sh\necho changed\n"},
+        set(),
+    )
+    assert (overlay / "gradlew").read_bytes() == b"#!/bin/sh\necho changed\n"
+    assert stat.S_IMODE((overlay / "gradlew").stat().st_mode) == 0o755
+
+    proposed_only = tmp_path / "proposed"
+    proposed_only.mkdir()
+    checks._snapshot(root, proposed_only, ["new.demo"], {"new.demo": b"new\n"}, set())
+    assert stat.S_IMODE((proposed_only / "new.demo").stat().st_mode) & 0o111 == 0
 
 
 def test_tx_apply_with_check_flag_refuses_and_commits(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):

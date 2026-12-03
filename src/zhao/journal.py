@@ -11,12 +11,14 @@ back in-progress batches before activation reindexes the repo.
 
 from __future__ import annotations
 
+import errno
 import hashlib
 import os
 import sqlite3
 import stat
 import tempfile
 import time
+import uuid
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterable, Mapping, Sequence
@@ -138,29 +140,151 @@ def _read_image(target: Path) -> bytes | None:
         return None
 
 
-def atomic_write(path: Path, data: bytes) -> None:
-    """Replace ``path`` via tmp+fsync+``os.replace``, preserving mode bits."""
-    path = Path(path)
-    path.parent.mkdir(parents=True, exist_ok=True)
+def _contained_parts(root: str | Path, path: str | Path) -> tuple[Path, tuple[str, ...]]:
+    """Split ``path`` into root-relative components without resolving symlinks.
+
+    ``root`` and ``path`` are made absolute lexically (``abspath``) only; any
+    component that would escape the root, including ``..``, is refused before a
+    descriptor is opened. The caller then walks the components with
+    ``O_NOFOLLOW`` so a symlinked ancestor cannot redirect the write.
+    """
+    root_abs = Path(os.path.abspath(root))
+    target_abs = Path(os.path.abspath(path))
     try:
-        mode = stat.S_IMODE(path.stat().st_mode)
-    except FileNotFoundError:
-        mode = None
-    fd, tmp = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=path.parent)
+        rel = target_abs.relative_to(root_abs)
+    except ValueError as exc:
+        raise PermissionError(
+            errno.EACCES, "refusing to write outside the active root", str(path)
+        ) from exc
+    parts = rel.parts
+    if not parts or any(part in ("", ".", "..") for part in parts):
+        raise PermissionError(
+            errno.EACCES, "refusing to write outside the active root", str(path)
+        )
+    return root_abs, parts
+
+
+def _open_contained_parent(root: Path, parts: Sequence[str], *, create: bool) -> int:
+    """Open ``parts[:-1]`` under ``root`` with ``O_NOFOLLOW`` traversal.
+
+    Returns a directory fd for the target's parent. Missing directories are
+    created relative to the already-open parent fd (never through a path
+    string), so a symlinked component is refused with ``ELOOP`` instead of
+    being followed.
+    """
+    directory = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
-        with os.fdopen(fd, "wb") as fh:
-            fh.write(data)
-            fh.flush()
-            os.fsync(fh.fileno())
-        if mode is not None:
-            os.chmod(tmp, mode)
-        os.replace(tmp, path)
+        for part in parts[:-1]:
+            try:
+                child = os.open(
+                    part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=directory
+                )
+            except FileNotFoundError:
+                if not create:
+                    raise
+                try:
+                    os.mkdir(part, dir_fd=directory)
+                except FileExistsError:
+                    pass
+                child = os.open(
+                    part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=directory
+                )
+            os.close(directory)
+            directory = child
     except BaseException:
-        try:
-            os.unlink(tmp)
-        except FileNotFoundError:
-            pass
+        os.close(directory)
         raise
+    return directory
+
+
+def atomic_write(path: Path, data: bytes, *, root: str | Path | None = None) -> None:
+    """Replace ``path`` via tmp+fsync+``os.replace``, preserving mode bits.
+
+    Pass ``root`` for zhao-internal writes: ancestors are re-validated and
+    traversed descriptor-relative with ``O_NOFOLLOW`` at write time, so a
+    parent directory swapped for an escaping symlink after planning is refused.
+    Without ``root`` the historical path-string behaviour is kept.
+    """
+    path = Path(path)
+    if root is None:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            mode = stat.S_IMODE(path.stat().st_mode)
+        except FileNotFoundError:
+            mode = None
+        fd, tmp = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=path.parent)
+        try:
+            with os.fdopen(fd, "wb") as fh:
+                fh.write(data)
+                fh.flush()
+                os.fsync(fh.fileno())
+            if mode is not None:
+                os.chmod(tmp, mode)
+            os.replace(tmp, path)
+        except BaseException:
+            try:
+                os.unlink(tmp)
+            except FileNotFoundError:
+                pass
+            raise
+        return
+
+    root_abs, parts = _contained_parts(root, path)
+    parent = _open_contained_parent(root_abs, parts, create=True)
+    tmp_name = f".{parts[-1]}.{uuid.uuid4().hex}.tmp"
+    try:
+        try:
+            existing = os.stat(parts[-1], dir_fd=parent, follow_symlinks=False)
+        except FileNotFoundError:
+            mode = None
+        else:
+            mode = stat.S_IMODE(existing.st_mode) if stat.S_ISREG(existing.st_mode) else None
+        fd = os.open(
+            tmp_name,
+            os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+            0o600,
+            dir_fd=parent,
+        )
+        try:
+            with os.fdopen(fd, "wb") as fh:
+                if mode is not None:
+                    os.fchmod(fh.fileno(), mode)
+                fh.write(data)
+                fh.flush()
+                os.fsync(fh.fileno())
+            os.replace(tmp_name, parts[-1], src_dir_fd=parent, dst_dir_fd=parent)
+        except BaseException:
+            try:
+                os.unlink(tmp_name, dir_fd=parent)
+            except FileNotFoundError:
+                pass
+            raise
+    finally:
+        os.close(parent)
+
+
+def atomic_remove(
+    path: Path, *, root: str | Path | None = None, missing_ok: bool = False
+) -> None:
+    """Unlink ``path``; with ``root``, traverse ancestors with ``O_NOFOLLOW``."""
+    path = Path(path)
+    if root is None:
+        path.unlink(missing_ok=missing_ok)
+        return
+    root_abs, parts = _contained_parts(root, path)
+    try:
+        parent = _open_contained_parent(root_abs, parts, create=False)
+    except FileNotFoundError:
+        if missing_ok:
+            return
+        raise
+    try:
+        os.unlink(parts[-1], dir_fd=parent)
+    except FileNotFoundError:
+        if not missing_ok:
+            raise
+    finally:
+        os.close(parent)
 
 
 # --- retention, recording & row helpers ------------------------------------
@@ -272,6 +396,11 @@ def _rows_for_batch(j: Journal, batch_id: str) -> list[sqlite3.Row]:
     ).fetchall()
 
 
+def batch_paths(j: Journal, batch_id: str) -> tuple[str, ...]:
+    """Journal-listed paths of a committed batch (metadata only, no file reads)."""
+    return tuple(row["path"] for row in _rows_for_batch(j, batch_id))
+
+
 def _check_row(row: sqlite3.Row, root: Path) -> tuple[Path, bytes] | None:
     target = root / row["path"]
     disk = _read_image(target)
@@ -328,9 +457,9 @@ def undo_last(
     pre_image = row["pre_image"]
     try:
         if pre_image is None:
-            target.unlink()
+            atomic_remove(target, root=root_path)
         else:
-            atomic_write(target, bytes(pre_image))
+            atomic_write(target, bytes(pre_image), root=root_path)
     except OSError:
         return UndoResult(ok=False, error_code="write_failed")
     j.conn.execute("DELETE FROM undo_entries WHERE id = ?", (row["id"],))
@@ -365,16 +494,16 @@ def undo_batch(
                 error_code = "stale_revision"
                 break
             if row["pre_image"] is None:
-                target.unlink()
+                atomic_remove(target, root=root_path)
             else:
-                atomic_write(target, bytes(row["pre_image"]))
+                atomic_write(target, bytes(row["pre_image"]), root=root_path)
             written.append((target, post))
     except OSError:
         error_code = "write_failed"
     if error_code is not None:
         for target, post in reversed(written):
             try:
-                atomic_write(target, post)
+                atomic_write(target, post, root=root_path)
             except OSError:
                 error_code = "rollback_failed"
                 break
@@ -399,10 +528,10 @@ def _rollback_uncommitted(j: Journal, rows: Sequence[sqlite3.Row], root: Path) -
         try:
             if row["pre_image"] is None:
                 if sha256_bytes(disk) == row["post_sha256"]:
-                    target.unlink()
+                    atomic_remove(target, root=root)
                     rolled += 1
             elif sha256_bytes(disk) == row["post_sha256"]:
-                atomic_write(target, bytes(row["pre_image"]))
+                atomic_write(target, bytes(row["pre_image"]), root=root)
                 rolled += 1
         except OSError:
             failed = True
@@ -463,6 +592,8 @@ __all__ = [
     "SCHEMA_VERSION", "DEFAULT_MAX_BATCHES", "UNDO_ENTRIES_ENV", "JournalError",
     "Journal", "JournalEntry", "UndoResult", "repo_journal_path", "journal_path",
     "open_journal", "open_repo_journal", "close_journal", "sha256_bytes", "atomic_write",
+    "atomic_remove",
     "max_batches_default", "record_batch", "commit_batch", "delete_batch",
-    "peek_last", "peek_batch", "undo_last", "undo_batch", "recover_on_activate",
+    "batch_paths", "peek_last", "peek_batch", "undo_last", "undo_batch",
+    "recover_on_activate",
 ]
