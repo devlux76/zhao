@@ -231,7 +231,7 @@ def atomic_write(path: Path, data: bytes, *, root: str | Path | None = None) -> 
 
     root_abs, parts = _contained_parts(root, path)
     parent = _open_contained_parent(root_abs, parts, create=True)
-    tmp_name = f".{parts[-1]}.{uuid.uuid4().hex}.tmp"
+    tmp_name = f".zhao-{uuid.uuid4().hex}.tmp"
     try:
         try:
             existing = os.stat(parts[-1], dir_fd=parent, follow_symlinks=False)
@@ -247,10 +247,10 @@ def atomic_write(path: Path, data: bytes, *, root: str | Path | None = None) -> 
         )
         try:
             with os.fdopen(fd, "wb") as fh:
-                if mode is not None:
-                    os.fchmod(fh.fileno(), mode)
                 fh.write(data)
                 fh.flush()
+                if mode is not None:
+                    os.fchmod(fh.fileno(), mode)
                 os.fsync(fh.fileno())
             os.replace(tmp_name, parts[-1], src_dir_fd=parent, dst_dir_fd=parent)
         except BaseException:
@@ -398,7 +398,13 @@ def _rows_for_batch(j: Journal, batch_id: str) -> list[sqlite3.Row]:
 
 def batch_paths(j: Journal, batch_id: str) -> tuple[str, ...]:
     """Journal-listed paths of a committed batch (metadata only, no file reads)."""
-    return tuple(row["path"] for row in _rows_for_batch(j, batch_id))
+    return tuple(
+        row["path"]
+        for row in j.conn.execute(
+            "SELECT path FROM undo_entries WHERE batch_id = ? AND committed = 1 ORDER BY id",
+            (batch_id,),
+        )
+    )
 
 
 def _check_row(row: sqlite3.Row, root: Path) -> tuple[Path, bytes] | None:

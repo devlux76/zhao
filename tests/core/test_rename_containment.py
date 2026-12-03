@@ -30,7 +30,7 @@ def _record_read_bytes(monkeypatch, reads: list[str]) -> None:
     real_read_bytes = Path.read_bytes
 
     def recording_read_bytes(self: Path) -> bytes:
-        reads.append(str(self))
+        reads.append(os.path.realpath(self))
         return real_read_bytes(self)
 
     monkeypatch.setattr(Path, "read_bytes", recording_read_bytes)

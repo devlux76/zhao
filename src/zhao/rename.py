@@ -291,7 +291,11 @@ def _plan_rename(
             try:
                 stale_src = stale_path.read_bytes()
             except OSError:
-                continue
+                return fail(
+                    "stale_revision",
+                    f"{stale!r} is unindexed and unreadable; make it readable and reindex before renaming",
+                    path=stale,
+                )
             if whole_word_ranges(stale_src, old):
                 return fail(
                     "stale_revision",
@@ -396,27 +400,40 @@ def _plan_rename(
             # miss plain assignments and imports, and excluding rel here let
             # 'def foo' become 'def taken' beside an existing 'taken' binding.
             def_analysis = store.analyze_cached(pack, rel, sources[rel])
-            def_bound = (
-                set(def_analysis.bindings.module_defs)
-                | set(def_analysis.bindings.module_other)
-                | _analysis_import_names(def_analysis)
-                | file_import_bounds.get(rel, set())
-            )
-            if new_name in def_bound:
-                return fail("collision", f"{new_name!r} collides with an existing binding in {rel!r}", path=rel)
-            # An unaliased import binds new_name in the importing module once
-            # its source name is rewritten. Aliased imports keep their bound
-            # name, so only these files can gain a module-scope collision.
-            importer_files = {b.file for b in imports if b.bound_name == b.source_name} - {rel}
-            for f in sorted(importer_files):
-                analysis = store.analyze_cached(packs[f], f, sources[f])
-                bound = (
-                    set(analysis.bindings.module_defs)
-                    | set(analysis.bindings.module_other)
-                    | _analysis_import_names(analysis)
-                    | file_import_bounds.get(f, set())
+            collision_analyses = {rel: def_analysis}
+            for f in {b.file for b in imports} - {rel}:
+                collision_analyses[f] = store.analyze_cached(packs[f], f, sources[f])
+
+            def at_module_scope(f: str, start: int) -> bool:
+                bindings = collision_analyses[f].bindings
+                return not any(
+                    scope.start_byte <= start < scope.end_byte
+                    for scope in (*bindings.functions, *bindings.classes)
                 )
-                if new_name in bound:
+
+            def module_bound_names(f: str) -> set[str]:
+                analysis = collision_analyses[f]
+                bound = set(analysis.bindings.module_defs) | set(analysis.bindings.module_other)
+                for start, _end, imp in analysis.import_sites:
+                    if at_module_scope(f, start):
+                        bound.update(imp.names)
+                        if imp.alias:
+                            bound.add(imp.alias)
+                for site in packs[f].rename_import_sites(trees[f]):
+                    if site.bound_name and at_module_scope(f, site.statement_start):
+                        bound.add(site.bound_name)
+                return bound
+
+            if new_name in module_bound_names(rel):
+                return fail("collision", f"{new_name!r} collides with an existing binding in {rel!r}", path=rel)
+            importer_files = {
+                b.file
+                for b in imports
+                if b.bound_name == b.source_name
+                and at_module_scope(b.file, b.statement_start)
+            } - {rel}
+            for f in sorted(importer_files):
+                if new_name in module_bound_names(f):
                     return fail("collision", f"{new_name!r} collides with an existing binding in {f!r}", path=f)
 
         # Rewritten sites must still resolve to the target after the rename.
@@ -426,27 +443,36 @@ def _plan_rename(
         fmap_now = store.file_meta_map(repo.store)
         defs_now = store.defs_map(repo.store)
         import_by_key = {(b.file, b.name_start, b.name_end): b for b in imports}
+        def _post_offset(file: str, pos: int) -> int:
+            return pos + sum(
+                len(new_b) - (other["end_byte"] - other["start_byte"])
+                for other in sites
+                if other["file"] == file and other["end_byte"] <= pos
+            )
+
         for s in sites:
             f, sb, eb, kind = s["file"], s["start_byte"], s["end_byte"], s["kind"]
             if kind == "definition":
                 continue
+            post_sb = _post_offset(f, sb)
             if kind == "import":
                 binding = import_by_key.get((f, sb, eb))
                 if binding is None:
                     continue
                 post_analysis = store.analyze_cached(packs[f], f, new_sources[f])
                 post_names: set[str] = set()
+                post_statement_start = _post_offset(f, binding.statement_start)
                 for stmt_start, _stmt_end, imp in post_analysis.import_sites:
-                    if stmt_start == binding.statement_start:
+                    if stmt_start == post_statement_start:
                         post_names.update(imp.names)
-                target = new_name if new_name in post_names else binding.bound_name
+                target = binding.bound_name if binding.bound_name in post_names else new_name
                 in_symbol = None
             else:
                 target = new_name
                 in_symbol = _renamed_scope(
                     site_in_symbol.get((f, sb, eb)), canonical_np, new_np
                 )
-            ref = ExtractedRef(target, CALL_REF_KIND, sb, sb + len(new_b), in_symbol)
+            ref = ExtractedRef(target, CALL_REF_KIND, post_sb, post_sb + len(new_b), in_symbol)
             if _resolves_after_rename(
                 repo,
                 f,

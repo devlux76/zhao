@@ -577,12 +577,12 @@ def test_commit_rollback_refuses_parent_swapped_mid_batch(
         def swap_and_fail(path, data, *, root=None):
             nonlocal calls
             calls += 1
-            if calls == 1:
-                return real_write(path, data, root=root)
-            sub = repo.root / "sub"
-            sub.rename(repo.root / "sub-real")
-            sub.symlink_to(outside, target_is_directory=True)
-            raise OSError("injected failure")
+            if calls == 2:
+                sub = repo.root / "sub"
+                sub.rename(repo.root / "sub-real")
+                sub.symlink_to(outside, target_is_directory=True)
+                raise OSError("injected failure")
+            return real_write(path, data, root=root)
 
         monkeypatch.setattr(journal, "atomic_write", swap_and_fail)
         res = tx.apply_batch(
