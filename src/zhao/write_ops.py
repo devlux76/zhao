@@ -26,31 +26,34 @@ by atomic_write while ownership/ACLs/xattrs are not (documented there).
 
 from __future__ import annotations
 
+import re
+import subprocess
 import textwrap
 import uuid
 
 from zhao import container_check
 from zhao.indexer import index_repo
-from zhao.journal import Journal, atomic_write, open_repo_journal, record
+from zhao.journal import Journal, atomic_write, mark_committed, open_repo_journal, record
 from zhao.packs import pack_for_path, parse_source
 from zhao.read import Repo, indexed_outline, uses_of_definition
+from zhao.dynamic_callers import possible_method_callers
+from zhao.edit_guard import is_python, tidy_blank_lines
 from zhao.write import (
     ApplyResult,
     SpliceResult,
     _apply_failure,
     _body_refusal,
     _bytes_changed,
-    _candidates,
     _indexed_file,
     _preview_stale,
     _read_pre_image,
     _refusal,
     _sha,
-    _splice,
     _store_file,
     _structural_gate,
     _unified_diff,
-    file_revision,
+    replace_splice,
+    syntax_detail,
     validate,
 )
 
@@ -69,6 +72,8 @@ def _live_symbols(path: str, source: bytes) -> list[dict]:
     not the stale stored outline (I1 inside a batch).
     """
     pack = pack_for_path(path)
+    if pack is None:
+        return []  # plain text file (text_edit-only batches): no symbols
     tree = parse_source(pack, path, source)
     syms, _refs, _imports = pack.extract(tree, source)
     return [
@@ -87,7 +92,7 @@ def _live_symbols(path: str, source: bytes) -> list[dict]:
 
 def _finish(path: str, source: bytes, new_source: bytes) -> SpliceResult:
     """Validate the whole file + diff/byte accounting (replace_body's tail)."""
-    validation = validate(new_source, path)
+    validation = validate(new_source, path, source)
     return SpliceResult(
         ok=validation.ok,
         new_source=new_source,
@@ -97,6 +102,7 @@ def _finish(path: str, source: bytes, new_source: bytes) -> SpliceResult:
         diff=_unified_diff(path, source, new_source),
         bytes_changed=_bytes_changed(source, new_source),
         source_revision=_sha(source),
+        detail=None if validation.ok else syntax_detail(path, new_source, validation),
     )
 
 
@@ -119,12 +125,13 @@ def _commit(repo: Repo, path: str, preview: SpliceResult, check: bool) -> ApplyR
         record(j, batch_id, path, pre_image, _sha(pre_image), _sha(preview.new_source),
                check_digests=checked.digests if checked else None)
         atomic_write(target, preview.new_source)
+        mark_committed(j, batch_id)
         index_repo(repo.root, repo.graph)
     finally:
         j.conn.close()  # close-after-apply hygiene (m3.md §3.5, c6d7f84)
     return ApplyResult(
         applied=True,
-        new_revision=file_revision(repo, path),
+        new_revision=_sha(preview.new_source),  # == file_revision; also for plain text files
         batch_id=batch_id,
         validation=preview.validation,
         diff=preview.diff,
@@ -152,7 +159,9 @@ def _replace_body_on(
     refusal = _body_refusal(path, source, sym)
     if refusal is not None:
         return refusal
-    new_source = _splice(source, sym["body_start"], sym["body_end"], code, indent)
+    new_source, refusal = replace_splice(path, source, sym, code, indent)
+    if refusal is not None:
+        return refusal
     return _finish(path, source, new_source)
 
 
@@ -177,13 +186,16 @@ def _insert_adjacent_on(
     if refusal is not None:
         return refusal
     if position not in ("before", "after"):
-        return _refusal(source, "unknown_target")
+        return _refusal(source, "invalid_position",
+                        detail=f"position must be 'before' or 'after', got {position!r}")
 
     pack = pack_for_path(path)
     code_bytes = code.encode("utf-8")
     new_syms, _refs, _imports = pack.extract(parse_source(pack, path, code_bytes), code_bytes)
-    if not new_syms:
-        return _refusal(source, "unknown_target")  # no definition found in code
+    if not new_syms:  # a body-only snippet: insert_adjacent inserts whole definitions
+        return _refusal(source, "no_definition", detail=(
+            "code must be one or more complete definitions (def/class with header); "
+            "to change an existing body use replace_body"))
     # Target scope for the collision gate. Generic name_paths nest one
     # ``/``-segment deep (Calc/double); Elixir appends the ARITY, so its
     # pack answers the scope directly (bug 0386dbb): a sibling of
@@ -197,7 +209,7 @@ def _insert_adjacent_on(
     for ns in new_syms:
         full = f"{scope}/{ns.name_path}" if scope else ns.name_path
         if full in existing:
-            return _refusal(source, "collision")
+            return _refusal(source, "collision", detail=f"{full} already exists in {path}")
 
     eol = _ending(source).encode("utf-8")
     normalized = textwrap.dedent(code.replace("\r\n", "\n").replace("\r", "\n"))
@@ -219,14 +231,43 @@ def _insert_adjacent_on(
     if eol == b"\r\n":
         body = body.replace(b"\n", b"\r\n")
 
+    # PEP 8: two blank lines around top-level Python definitions, one elsewhere.
+    gap = eol * (2 if is_python(path) and not prefix else 1)
     if position == "before":
         point = line_start
-        insert = body + eol  # blank line between the new def and the target
+        insert = body + gap  # blank line(s) between the new def and the target
     else:
         nl = source.find(b"\n", sym["end_byte"])
         point = nl + 1 if nl != -1 else len(source)
-        insert = eol + body  # blank line between the target and the new def
+        insert = gap + body  # blank line(s) between the target and the new def
     return _finish(path, source, source[:point] + insert + source[point:])
+
+
+def _live_callers(
+    repo: Repo, callers: list[dict], path: str, source: bytes, symbols: list[dict], name_path: str
+) -> list[dict]:
+    """Drop same-file callers an earlier op of THIS batch already rewrote.
+
+    The graph is the pre-batch index; inside apply_batch the source has moved
+    on. A same-file caller still counts only while its enclosing symbol exists
+    in the evolving source AND still mentions the name (module-level callers
+    are always kept). Outside a batch source == index, so nothing is dropped.
+    """
+    try:
+        if (repo.root / path).read_bytes() == source:
+            return callers  # not inside a batch: the graph IS this source
+    except OSError:
+        pass
+    segs = [s for s in name_path.split("/") if not s.isdigit()]  # Elixir Mod/fun/2
+    word = re.compile(rb"\b" + re.escape((segs or [name_path])[-1].encode()) + rb"\b")
+    out = []
+    for c in callers:
+        if c.get("file") == path and c.get("in_symbol"):
+            live = [s for s in symbols if s["name_path"] == c["in_symbol"]]
+            if not any(word.search(source, s["start_byte"], s["end_byte"]) for s in live):
+                continue
+        out.append(c)
+    return out
 
 
 def _delete_on(
@@ -242,9 +283,15 @@ def _delete_on(
     sym, refusal = _structural_gate(path, source, symbols, name_path, revision, indexed_revision, delete=True)
     if refusal is not None:
         return refusal
-    callers = uses_of_definition(repo, name_path, path)
+    found = uses_of_definition(repo, name_path, path) + possible_method_callers(repo, path, name_path)
+    callers = _live_callers(repo, found, path, source, symbols, name_path)
     if callers:
-        return _refusal(source, "has_callers", callers=callers)
+        possible = sum(1 for c in callers if c.get("possible"))
+        return _refusal(source, "has_callers", callers=callers, detail=(
+            f"{len(callers) - possible} resolved caller(s) and {possible} possible "
+            f"obj.{name_path.rsplit('/', 1)[-1]}() call(s) (possible: true) still reference "
+            f"{name_path}; update or remove them first (error.callers). If every "
+            "possible call targets another class, delete with text_edit instead"))
 
     start, end = sym["start_byte"], sym["end_byte"]
     eol = _ending(source).encode("utf-8")
@@ -264,7 +311,11 @@ def _delete_on(
         and source[line_start - 2 * n : line_start - n] == eol
     ):
         start = line_start - n
-    return _finish(path, source, source[:start] + source[stop:])
+    new_source = source[:start] + source[stop:]
+    if is_python(path):  # PEP 8: never leave 3+ blank lines or a blank tail
+        top_level = source[line_start : sym["start_byte"]] == b""
+        new_source = tidy_blank_lines(new_source, start, eol, top_level=top_level)
+    return _finish(path, source, new_source)
 
 
 def _text_edit_on(
@@ -287,12 +338,18 @@ def _text_edit_on(
         offsets.append(i)
         i = source.find(fb, i + 1)
     if not offsets:
-        return _refusal(source, "unknown_target")
+        return _refusal(source, "unknown_target", detail=(
+            "find text does not occur in the file (it must match exactly, "
+            "including whitespace and line endings)" if fb else "find must be non-empty"))
     if len(offsets) > 1:
-        return _refusal(source, "ambiguous_match", occurrences=offsets)
+        return _refusal(source, "ambiguous_match", occurrences=offsets[:20], detail=(
+            f"find occurs {len(offsets)} times; include more surrounding text "
+            "so it occurs exactly once"))
     if revision is not None and revision != _sha(source):
         return _refusal(source, "stale_revision")
     off = offsets[0]
+    if _ending(source) == "\r\n":  # CRLF file: a bare-LF replacement would mix endings
+        rb = rb.replace(b"\r\n", b"\n").replace(b"\n", b"\r\n")
     return _finish(path, source, source[:off] + rb + source[off + len(fb) :])
 
 
@@ -351,14 +408,45 @@ def apply_delete(
     return _commit(repo, path, preview, check)
 
 
+def _plain_text_refusal(repo: Repo, path: str) -> str | None:
+    """Why an UNINDEXED file cannot take a text_edit, or None when it can (#170).
+
+    Non-code text files (README.md, pyproject.toml, *.json, ...) are editable
+    with text_edit: journaled and undoable like any write, never syntax
+    checked. Files a language pack owns must be indexed (git-ignored .py ...).
+    """
+    if pack_for_path(path) is not None:
+        return (f"{path} has a supported extension but is not indexed: it is git-ignored "
+                "or was excluded; Zhao never edits ignored source files")
+    if path.split("/", 1)[0] == ".git":
+        return "files under .git/ are never edited"
+    target = repo.root / path
+    if not target.is_file():
+        return f"{path} does not exist (text_edit edits existing files only)"
+    if target.stat().st_size > 2_000_000:
+        return f"{path} is larger than 2 MB"
+    try:
+        target.read_bytes().decode("utf-8")
+    except UnicodeDecodeError:
+        return f"{path} is not UTF-8 text"
+    ignored = subprocess.run(["git", "-C", str(repo.root), "check-ignore", "-q", "--", path],
+                             capture_output=True).returncode == 0
+    if ignored:
+        return f"{path} is git-ignored"
+    return None
+
+
 def preview_text_edit(
     repo: Repo, path: str, find: str, replace: str, revision: str | None = None
 ) -> SpliceResult:
     """Preview an exact literal byte replacement; never mutates anything."""
-    if not _indexed_file(repo, path):
-        return _refusal(b"", "unindexed_file")
+    plain = not _indexed_file(repo, path)
+    if plain:
+        reason = _plain_text_refusal(repo, path)
+        if reason is not None:
+            return _refusal(b"", "unindexed_file", detail=reason)
     source = _read_pre_image(repo.root / path)
-    if source is None or (revision is None and indexed_outline(repo, path)[0] != _sha(source)):
+    if source is None or (not plain and revision is None and indexed_outline(repo, path)[0] != _sha(source)):
         return _refusal(source or b"", "stale_revision")  # deleted after indexing
     return _text_edit_on(path, source, find, replace, revision)
 
@@ -372,129 +460,5 @@ def apply_text_edit(
     return _commit(repo, path, preview, check)
 
 
-# --- batch transaction (m3.md §3.2: all-or-nothing, ONE journal entry) -------
-
-_STRUCTURAL = ("replace_body", "delete", "insert_adjacent")
-
-
-def _batch_conflict(
-    path: str, source: bytes, symbols: list[dict], ops: list[dict]
-) -> SpliceResult | None:
-    """Two same-kind structural ops claiming the SAME symbol range.
-
-    Orderable overlaps (different kinds, inserts) are left to sequential
-    execution: they run in order or refuse with the op's own code.
-    Unresolvable targets are skipped here and surface their own code later.
-    """
-    claims: set[tuple] = set()
-    for op in ops:
-        kind = op.get("op")
-        if kind not in ("replace_body", "delete"):
-            continue
-        matches = [s for s in symbols if s["name_path"] == op.get("name_path")]
-        if len(matches) != 1:
-            continue
-        sym = matches[0]
-        claim = (kind, sym["start_byte"], sym["end_byte"])
-        if claim in claims:
-            return _refusal(source, "batch_conflict")
-        claims.add(claim)
-    return None
-
-
-def _run_op(
-    repo: Repo, path: str, source: bytes, symbols: list[dict], op: dict
-) -> SpliceResult:
-    """Dispatch one batch op against the current intermediate source.
-
-    Op schema: {"op": <tool>, ...args} minus path/revision/apply — those are
-    batch-level (the revision gate already ran on the pre-batch bytes).
-    """
-    kind = op.get("op")
-    if kind == "replace_body":
-        return _replace_body_on(
-            path, source, symbols, op.get("name_path", ""), op.get("code", ""),
-            None, op.get("indent", "    "),
-        )
-    if kind == "insert_adjacent":
-        return _insert_adjacent_on(
-            path, source, symbols, op.get("name_path", ""), op.get("position", ""),
-            op.get("code", ""), None,
-        )
-    if kind == "delete":
-        return _delete_on(repo, path, source, symbols, op.get("name_path", ""), None)
-    if kind == "text_edit":
-        return _text_edit_on(path, source, op.get("find", ""), op.get("replace", ""), None)
-    return _refusal(source, "unknown_target")  # unknown op name
-
-
-def preview_batch(
-    repo: Repo, path: str, ops: list[dict], revision: str | None = None
-) -> SpliceResult:
-    """Cumulative preview: each op re-resolved against the evolving source.
-
-    ANY op refusal ⇒ the whole batch refuses with that op's error_code and
-    the pre-batch bytes (zero mutation). Success carries the cumulative
-    diff/byte count from the ORIGINAL bytes to the final intermediate.
-    """
-    if not ops:
-        return _refusal(b"", "empty_batch")
-    indexed_revision, symbols = indexed_outline(repo, path)
-    if indexed_revision is None:
-        return _refusal(b"", "unindexed_file")
-    original = _read_pre_image(repo.root / path)
-    source_revision = _sha(original) if original is not None else None
-    if indexed_revision != source_revision or revision not in (None, source_revision):
-        targets: list[dict] = []
-        seen: set[tuple] = set()
-        for op in ops:
-            if op.get("op") not in _STRUCTURAL:
-                continue
-            for s in symbols:
-                key = (s["name_path"], s["start_byte"])
-                if s["name_path"] == op.get("name_path") and key not in seen:
-                    seen.add(key)
-                    targets.append(s)
-        return _refusal(original or b"", "stale_revision", candidates=_candidates(path, targets))
-    conflict = _batch_conflict(path, original, symbols, ops)
-    if conflict is not None:
-        return conflict
-
-    source = original
-    for op in ops:
-        result = _run_op(repo, path, source, symbols, op)
-        if not result.ok:
-            return SpliceResult(
-                ok=False,
-                new_source=original,  # zero mutation: the batch never landed
-                validation=result.validation,
-                error_code=result.error_code,
-                candidates=result.candidates,
-                diff=result.diff,
-                bytes_changed=result.bytes_changed,
-                callers=result.callers,
-                occurrences=result.occurrences,
-            )
-        source = result.new_source
-        symbols = _live_symbols(path, source)  # re-resolve at shifted ranges
-    return SpliceResult(
-        ok=True,
-        new_source=source,
-        validation=result.validation,
-        error_code=None,
-        candidates=[],
-        diff=_unified_diff(path, original, source),
-        bytes_changed=_bytes_changed(original, source),
-        source_revision=source_revision,  # disk bytes the preview actually used
-    )
-
-
-def apply_batch(
-    repo: Repo, path: str, ops: list[dict], revision: str | None = None, *, check: bool = False
-) -> ApplyResult:
-    """All-or-nothing: ONE journal entry (pre-batch image), ONE atomic write,
-    ONE reindex. Existing per-file undo_last restores the whole pre-batch."""
-    preview = preview_batch(repo, path, ops, revision)
-    if not preview.ok:
-        return _apply_failure(preview)
-    return _commit(repo, path, preview, check)
+# Batch transaction lives in zhao.write_batch (500-line rule); re-exported.
+from zhao.write_batch import _STRUCTURAL, apply_batch, preview_batch  # noqa: E402,F401

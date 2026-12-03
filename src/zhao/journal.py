@@ -60,9 +60,11 @@ CREATE TABLE IF NOT EXISTS undo_entries (
     pre_revision TEXT NOT NULL,
     post_revision TEXT NOT NULL,
     recorded_at INTEGER NOT NULL DEFAULT 0,
-    check_digests TEXT
+    check_digests TEXT,
+    committed INTEGER NOT NULL DEFAULT 1
 )
 """
+_KEEP_BATCHES = 1000  # undo history bound (#193)
 
 
 def _open(path: Path) -> Journal:
@@ -73,6 +75,8 @@ def _open(path: Path) -> Journal:
         columns = {column[1] for column in conn.execute("PRAGMA table_info(undo_entries)")}
         if "check_digests" not in columns:
             conn.execute("ALTER TABLE undo_entries ADD COLUMN check_digests TEXT")
+        if "committed" not in columns:  # legacy rows: treated as landed (never dropped)
+            conn.execute("ALTER TABLE undo_entries ADD COLUMN committed INTEGER NOT NULL DEFAULT 1")
         conn.commit()
     except BaseException:
         conn.close()
@@ -179,10 +183,24 @@ def record(
     """Append a batch's pre-image for ``path`` (write-ahead: call before write)."""
     j.conn.execute(
         "INSERT INTO undo_entries "
-        "(batch_id, path, pre_image, pre_revision, post_revision, check_digests) "
-        "VALUES (?, ?, ?, ?, ?, ?)",
+        "(batch_id, path, pre_image, pre_revision, post_revision, check_digests, committed) "
+        "VALUES (?, ?, ?, ?, ?, ?, 0)",
         (batch_id, path, sqlite3.Binary(pre_image), pre_revision, post_revision,
          json.dumps(check_digests, sort_keys=True) if check_digests is not None else None),
+    )
+    j.conn.commit()
+
+
+def mark_committed(j: Journal, batch_id: str) -> None:
+    """The batch's writes LANDED: recover() must never drop its rows again, even
+    when a later ``git checkout`` puts a file back at its pre-image (#166).
+    Also bounds the journal (#193): only the newest _KEEP_BATCHES batches keep
+    their pre-images; older batches can no longer be undone."""
+    j.conn.execute("UPDATE undo_entries SET committed = 1 WHERE batch_id = ?", (batch_id,))
+    j.conn.execute(
+        "DELETE FROM undo_entries WHERE batch_id IN (SELECT batch_id FROM undo_entries "
+        "GROUP BY batch_id ORDER BY MAX(id) DESC LIMIT -1 OFFSET ?)",
+        (_KEEP_BATCHES,),
     )
     j.conn.commit()
 
@@ -370,23 +388,32 @@ def recover(repo) -> None:
     j = open_repo_journal(store_file)  # quarantines a legacy shared journal once
     try:
         rows = j.conn.execute(
-            "SELECT id, path, pre_revision, post_revision FROM undo_entries"
+            "SELECT id, path, pre_revision, post_revision, committed FROM undo_entries"
         ).fetchall()
         drop_ids: list[int] = []
+        landed_ids: list[int] = []
         post_paths: set[str] = set()
-        for entry_id, path, pre_revision, post_revision in rows:
+        for entry_id, path, pre_revision, post_revision, committed in rows:
             target = repo.root / path
             if not target.is_file():
                 continue  # external deletion: keep the entry
             disk = _sha(target.read_bytes())
-            if disk == pre_revision:
-                drop_ids.append(entry_id)
+            if disk == pre_revision and not committed:
+                drop_ids.append(entry_id)  # interrupted before the write landed
             elif disk == post_revision:
                 post_paths.add(path)
+                if not committed:
+                    landed_ids.append(entry_id)  # landed, crashed before mark_committed
         if drop_ids:
             j.conn.executemany(
                 "DELETE FROM undo_entries WHERE id = ?",
                 [(entry_id,) for entry_id in drop_ids],
+            )
+            j.conn.commit()
+        if landed_ids:
+            j.conn.executemany(
+                "UPDATE undo_entries SET committed = 1 WHERE id = ?",
+                [(entry_id,) for entry_id in landed_ids],
             )
             j.conn.commit()
         if post_paths:

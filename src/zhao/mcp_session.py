@@ -32,6 +32,7 @@ from zhao import read
 from zhao.indexer import index_repo
 from zhao.journal import recover
 from zhao.state import repo_store_dir
+from zhao.store_recovery import mark_clean
 
 _ACTIVE_KEY = "zhao_active"
 _HELD_KEY = "zhao_held"
@@ -231,8 +232,12 @@ def get_active(
     return entry.repo if entry is not None else None
 
 
-def active_roots(state_dir: Path | None = None) -> list[str]:
-    """Every root active in this server process (plus persisted stdio roots)."""
+def active_roots(state_dir: Path | None = None, ctx: Context | None = None) -> list[str]:
+    """Roots visible to the caller: over HTTP only the roots THIS connection
+    activated (other agents' repos are not its business); over stdio every
+    root of the process plus the persisted ones."""
+    if _http_mode and ctx is not None:
+        return held_roots(ctx)
     with _LOCK:
         roots = set(_shared)
     if not _http_mode and state_dir is not None:
@@ -257,16 +262,21 @@ def status_repo(
     ctx: Context, root: str | None = None, state_dir: Path | None = None
 ) -> tuple[read.Repo | None, list[str]]:
     """Resolve the repo and active roots list for ``status``."""
+    # status is the discovery call: it never refuses. With several roots it
+    # reports the most recently activated one; roots lists all of THIS
+    # connection's roots (#172), never other connections'.
     repo = get_active(ctx, root, state_dir) if root is not None else current_active(ctx, state_dir)
-    return repo, active_roots(state_dir)
+    return repo, active_roots(state_dir, ctx)
 
 
 def _close_repo(repo: read.Repo) -> None:
     g = repo.graph
+    store = g.db.database_path
     try:
         g.conn.close()
     finally:
         g.db.close()
+        mark_clean(store)
 
 
 def _release(key: str) -> None:
@@ -282,8 +292,8 @@ def _release(key: str) -> None:
             if entry is None:
                 return
             entry.refs -= 1
-            if entry.refs > 0:
-                return
+            if entry.refs > 0 or _http_mode:
+                return  # HTTP: keep the handle warm for the next session
             del _shared[key]
         _close_repo(entry.repo)
 
@@ -294,6 +304,41 @@ def _release_connection(state: dict) -> None:
     state.pop(_ACTIVE_KEY, None)
     for key in keys:
         _release(key)
+
+
+class InvalidRootError(ValueError):
+    """activate_repo path is relative, empty, missing or not a directory."""
+
+
+class OverlappingRootError(RuntimeError):
+    """The new root contains, or is inside, a root this connection holds."""
+
+    def __init__(self, key: str, roots: list[str]) -> None:
+        self.key, self.roots = key, sorted(roots)
+        super().__init__(f"{key} overlaps held root(s) {', '.join(self.roots)}")
+
+
+def _inside(child: str, parent: str) -> bool:
+    return child.startswith(parent.rstrip("/") + "/")
+
+
+def validate_root_path(path: str) -> Path:
+    """Absolute, existing directory, resolved (symlinks followed)."""
+    raw = (path or "").strip()
+    if not raw or not Path(raw).expanduser().is_absolute():
+        raise InvalidRootError(
+            f"path must be an absolute directory path, got {path!r} (relative paths "
+            "would resolve against the server's own working directory)")
+    root = Path(raw).expanduser().resolve()
+    if not root.exists():
+        raise InvalidRootError(f"{root} does not exist")
+    if not root.is_dir():
+        raise InvalidRootError(f"{root} is not a directory; pass the repository root")
+    return root
+
+
+def held_roots(ctx: Context) -> list[str]:
+    return sorted(conn_state(ctx).get(_HELD_KEY) or [])
 
 
 def deactivate(ctx: Context) -> None:
@@ -308,7 +353,7 @@ def activate(ctx: Context, path: str, state_dir: Path) -> read.Repo:
     caller that activated two roots keeps both reachable by explicit ``root``
     while unnamed calls are refused as ``ambiguous_root``.
     """
-    root = Path(path).resolve()  # absolute: every echoed write path is absolute
+    root = validate_root_path(path)  # absolute: every echoed write path is absolute
     key = str(root)
     state = conn_state(ctx)
     held = state.get(_HELD_KEY) or []
@@ -318,17 +363,25 @@ def activate(ctx: Context, path: str, state_dir: Path) -> read.Repo:
         if entry is not None:
             _record_activated_root(key, state_dir)
             return entry.repo
+    overlap = [h for h in held if h != key and (_inside(key, h) or _inside(h, key))]
+    if overlap:
+        raise OverlappingRootError(key, overlap)
+    # The caller holds this root's call lock (mcp_server), so the expensive
+    # open + index runs OUTSIDE the process-wide _LOCK: other repos/worktrees
+    # keep working in parallel while this one indexes.
     with _LOCK:
         entry = _shared.get(key)
         if entry is not None:
             entry.refs += 1
-        else:
-            repo = read.activate_repo(root, state_dir=state_dir)
-            recover(repo)  # m3.md §3.6: reconcile interrupted writes BEFORE indexing
-            index_repo(repo.root, repo.graph)
-            entry = _SharedRepo(repo)
-            _shared[key] = entry
-        repo = entry.repo
+    if entry is None:
+        repo = read.activate_repo(root, state_dir=state_dir)
+        recover(repo)  # m3.md §3.6: reconcile interrupted writes BEFORE indexing
+        index_repo(repo.root, repo.graph)
+        with _LOCK:
+            entry = _shared[key] = _SharedRepo(repo)
+    else:
+        index_repo(entry.repo.root, entry.repo.graph)  # warm handle: pick up disk changes
+    repo = entry.repo
     _bind_connection(ctx, state, key)
     _record_activated_root(key, state_dir)
     return repo

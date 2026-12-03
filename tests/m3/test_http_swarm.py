@@ -23,8 +23,9 @@ SOURCES = {
 }
 
 
-async def _agent(url: str, root, i: int, use_revision: bool) -> int:
-    """One agent: activate, then change only its own marker line. Returns tries."""
+async def _agent(url: str, root, i: int, use_revision: bool) -> tuple[int, str]:
+    """One agent: activate, then change only its own marker line.
+    Returns (tries, batch_id of the landed edit)."""
     find = f"return 0  # <m{i}>"
     replace = f"return {i + 1}  # <m{i}>"
     async with connected_http(url) as (s, _):
@@ -39,7 +40,7 @@ async def _agent(url: str, root, i: int, use_revision: bool) -> int:
                 args["revision"] = payload["revision"]
             is_error, payload = await call(s, "text_edit", args)
             if not is_error:
-                return attempt
+                return attempt, payload["batch_id"]
             code = payload["error"]["code"]
             assert code == "stale_revision", f"agent {i}: unexpected refusal {payload}"
             await asyncio.sleep(0)
@@ -51,10 +52,10 @@ def test_concurrent_sessions_never_lose_updates(tmp_path):
 
     async def body():
         with http_server(root, tmp_path / "state", tmp_path) as hs:
-            tries = await asyncio.gather(
+            landed = await asyncio.gather(
                 *(_agent(hs.url, root, i, use_revision=i % 2 == 0) for i in range(AGENTS))
             )
-            assert all(t >= 1 for t in tries)
+            assert all(t >= 1 for t, _bid in landed)
             text = (root / FILE).read_text()
             for i in range(AGENTS):
                 assert f"return {i + 1}  # <m{i}>" in text, f"lost update for agent {i}"
@@ -66,9 +67,21 @@ def test_concurrent_sessions_never_lose_updates(tmp_path):
                 assert st["stale"] == [], st
                 diag = await ok(s, "diagnostics", {"path": FILE})
                 assert not diag.get("errors"), diag
-                # Every applied edit was journaled: undo walks all of them back.
-                for _ in range(AGENTS):
-                    await ok(s, "undo", {"path": FILE, "apply": True})
+                # undo {path} never reverts ANOTHER session's edit (#158).
+                is_error, payload = await call(s, "undo", {"path": FILE, "apply": True})
+                assert is_error and payload["error"]["code"] == "not_owner", payload
+                # Every applied edit was journaled: undo each by batch_id. Only the
+                # newest can restore cleanly; the others refuse stale_revision.
+                pending = [bid for _t, bid in landed]
+                while pending:
+                    for bid in list(pending):
+                        is_error, payload = await call(s, "undo", {"batch_id": bid, "apply": True})
+                        if not is_error:
+                            pending.remove(bid)
+                            break
+                        assert payload["error"]["code"] == "stale_revision", payload
+                    else:
+                        raise AssertionError(f"no batch could be undone: {pending}")
                 assert (root / FILE).read_bytes() == SOURCES[FILE]
                 assert (await ok(s, "status", {}))["stale"] == []
 

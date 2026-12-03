@@ -22,6 +22,7 @@ attribute surface is unchanged.
 
 from zhao import graph
 from zhao.packs import (
+    ATTRIBUTE_REF_KIND,
     EXTERNAL_REF_KIND,
     ExtractedImport,
     ExtractedRef,
@@ -52,6 +53,12 @@ from zhao.resolve_modules import (
     _ts_module_to_file,
 )
 from zhao.resolve_ts import ts_target_ids
+from zhao.resolve_attr import (  # noqa: F401 — re-exported, see module doc
+    _bound_names,
+    _resolve_attribute,
+    _shadowed,
+    _visible_imports,
+)
 
 
 def _resolve_core(
@@ -117,13 +124,15 @@ def _resolve_core(
         # A visible from-import binding t rebinds the name: def + import (or
         # try/except ImportError fallbacks) are ambiguous -> unresolved. A
         # wildcard import (names ["*"]) rebinds ANY name (m1.2.md §5b.1).
-        if any(t in imp.names or "*" in imp.names for imp in imports):
+        if any(t in _bound_names(imp) or "*" in imp.names for imp in imports):
             return None
         return eligible[0]
     if len(eligible) > 1:
         return None
     # Rule 2: from-imports map BOUND names -> ORIGINAL source_names; look
     # the original name up in the module's repo file; unique symbol wins.
+    if any(not imp.names and t in _bound_names(imp) for imp in imports):
+        return None  # t is bound to a module by a visible plain import
     found: set[int] = set()
     for imp in imports:
         if t not in imp.names:
@@ -159,10 +168,11 @@ def resolve_ref(g: graph.Graph, file: str, ref: ExtractedRef) -> int | None:
     candidate, pack.target_ids follows the import/re-export hop. No ``lang``
     string branch; unsupported language ⇒ no pack ⇒ None.
     """
-    if ref.kind not in RESOLVABLE_REF_KINDS:
+    attr = ref.kind == ATTRIBUTE_REF_KIND
+    if not attr and ref.kind not in RESOLVABLE_REF_KINDS:
         return None
     t = ref.target_name
-    if not t or "." in t:
+    if not t or ("." in t) != attr:
         return None
     # db6a7da: the File-meta and own-symbol lookups come from the cached
     # single-scan maps (maintained by replace_file/remove_file/bulk, seeded
@@ -175,6 +185,8 @@ def resolve_ref(g: graph.Graph, file: str, ref: ExtractedRef) -> int | None:
     pack = _pack_for_lang(lang)
     if pack is None:
         return None  # unsupported language: unresolved (unchanged)
+    if attr and not getattr(pack, "resolves_module_attributes", False):
+        return None
     analysis = _analysis_for(g, file, lang, digest)
     if analysis is None:
         return None
@@ -202,7 +214,8 @@ def resolve_ref(g: graph.Graph, file: str, ref: ExtractedRef) -> int | None:
 
     if g._vcache is None:
         g._vcache = {}
-    return _resolve_core(
+    engine = _resolve_attribute if attr else _resolve_core
+    return engine(
         ref, analysis, syms, lambda m: mapped_for(file, m), target_ids,
         g._vcache,
     )
@@ -279,10 +292,11 @@ class MapResolver:
         return val
 
     def resolve(self, file: str, ref: ExtractedRef) -> int | None:
-        if ref.kind not in RESOLVABLE_REF_KINDS:
+        attr = ref.kind == ATTRIBUTE_REF_KIND
+        if not attr and ref.kind not in RESOLVABLE_REF_KINDS:
             return None
         t = ref.target_name
-        if not t or "." in t:
+        if not t or ("." in t) != attr:
             return None
         meta = self.file_meta.get(file)
         if meta is None:
@@ -290,6 +304,8 @@ class MapResolver:
         lang, digest = meta
         pack = _pack_for_lang(lang)
         if pack is None:
+            return None
+        if attr and not getattr(pack, "resolves_module_attributes", False):
             return None
         analysis = self.analyses.get(analysis_key(lang, file, digest))
         if analysis is None:
@@ -311,65 +327,11 @@ class MapResolver:
                 f, n, plain_ids, analysis_for, lambda m: self.map_module(f, m)
             )
 
-        return _resolve_core(
+        engine = _resolve_attribute if attr else _resolve_core
+        return engine(
             ref, analysis, syms, lambda m: self.map_module(file, m), target_ids,
             self._vcache,
         )
-
-
-def _visible_imports(
-    bindings, import_sites, ref: ExtractedRef, vcache: dict | None = None
-) -> list[ExtractedImport]:
-    """Imports visible in the ref's scope chain (m1.2.md §5b.3).
-
-    A module-level import (no enclosing function scope) is visible everywhere.
-    A function-local import is visible only to refs inside that same function
-    scope (or nested within it) — a local import in sibling function g must
-    not block or feed resolution of a call in f.
-
-    The per-ref scan costs |sites| x |functions| and dominated the apply/undo
-    refresh once the graph probes were removed (db6a7da). With ``vcache``, each
-    bindings object is grouped ONCE — module-level sites plus sites bucketed
-    by their innermost enclosing function, exactly the classification the
-    uncached loop computes — and a ref only scans the buckets. Membership is
-    identical; the returned ORDER may differ (module sites first), which is
-    inert: both consumers only test ``t in imp.names`` (rule 1) or union into
-    a ``found`` SET (rule 2)."""
-    if vcache is None:
-        visible: list[ExtractedImport] = []
-        for sb, _eb, imp in import_sites:
-            enc = None
-            for sc in bindings.functions:
-                if sc.start_byte <= sb < sc.end_byte:
-                    if enc is None or sc.start_byte > enc.start_byte:
-                        enc = sc  # innermost enclosing function scope
-            if enc is None or (enc.start_byte <= ref.start_byte < enc.end_byte):
-                visible.append(imp)
-        return visible
-    key = id(bindings)
-    hit = vcache.get(key)
-    if hit is None or hit[0] is not bindings:
-        module_sites: list[ExtractedImport] = []
-        by_scope: dict[object, list] = {}
-        for sb, _eb, imp in import_sites:
-            enc = None
-            for sc in bindings.functions:
-                if sc.start_byte <= sb < sc.end_byte:
-                    if enc is None or sc.start_byte > enc.start_byte:
-                        enc = sc
-            if enc is None:
-                module_sites.append(imp)
-            else:
-                by_scope.setdefault(enc, []).append(imp)
-        hit = (bindings, module_sites, by_scope)
-        if len(vcache) > 512:  # strong refs bound the cache's memory
-            vcache.clear()
-        vcache[key] = hit
-    visible = list(hit[1])
-    for sc, sites in hit[2].items():
-        if sc.start_byte <= ref.start_byte < sc.end_byte:
-            visible.extend(sites)
-    return visible
 
 
 # --- write-pass machinery moved out of zhao.graph (500-line hook, db6a7da) --

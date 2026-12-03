@@ -236,12 +236,13 @@ def test_sibling_local_import_does_not_feed_rule2(tmp_path):
     init_schema(g)
     index_repo(repo, g)
 
-    # f has no visible import of helper: g's local import must not resolve it
-    assert _uses(g) == []
+    # f has no visible import of helper: g's local import must not resolve it.
+    # g's own call IS covered by its function-local import and resolves to m.
+    assert _uses(g) == [["s.py", "helper", "m.py", "helper"]]
     assert rows(
         g,
         "MATCH (r:Ref) WHERE r.file = 's.py' RETURN r.resolved ORDER BY r.start_byte",
-    ) == [[False], [False]]
+    ) == [[False], [True]]
     _assert_resolution_invariants(g)
 
 

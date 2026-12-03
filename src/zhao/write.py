@@ -27,7 +27,6 @@ files (see ``zhao.journal.atomic_write``).
 
 from __future__ import annotations
 
-import difflib
 import hashlib
 import os
 import uuid
@@ -37,9 +36,13 @@ from pathlib import Path
 from zhao import container_check
 from zhao.graph import _rows
 from zhao.indexer import index_repo
-from zhao.journal import Journal, atomic_write, open_repo_journal, record
+from zhao.journal import Journal, atomic_write, mark_committed, open_repo_journal, record
 from zhao.journal import _read_image as _read_pre_image
 from zhao.packs import BODY_AMBIGUOUS, BODY_EMPTY, BODY_OK, pack_for_path, parse_source
+from zhao.diffs import _bytes_changed, _unified_diff  # noqa: F401 (re-exported)
+from zhao.edit_guard import (
+    compile_reason, is_python, new_compile_errors, prepare_replace, symbol_revision,
+)
 from zhao.read import Repo, indexed_outline
 
 
@@ -75,6 +78,7 @@ class SpliceResult:
     # Defaulted so frozen constructions stay valid; every successful preview
     # produced here sets it, and every apply compares it to current disk bytes.
     source_revision: str | None = None
+    detail: str | None = None  # specific, actionable reason for a refusal
 
 
 @dataclass(frozen=True)
@@ -90,6 +94,7 @@ class ApplyResult:
     callers: list[dict] = field(default_factory=list)
     occurrences: list[int] = field(default_factory=list)
     check: container_check.CheckResult | None = None
+    detail: str | None = None
 
 
 def _sha(data: bytes) -> str:
@@ -186,11 +191,12 @@ def _splice(source: bytes, start: int, end: int, new_body: str, indent: str) -> 
     return source[:start] + spliced + source[end:]
 
 
-def validate(source: bytes, path: str) -> Validation:
-    """Port of spike.validate.validate: tolerant reparse, ERROR/MISSING scan."""
+def validate(source: bytes, path: str, pre: bytes | None = None) -> Validation:
+    """Tolerant reparse (ERROR/MISSING scan), then for Python the CPython
+    compile gate for errors the edit introduces relative to ``pre``."""
     pack = pack_for_path(path)
     if pack is None:
-        raise ValueError(f"unsupported language for {path!r}")
+        return Validation(ok=True, errors=[])  # plain text (README, toml ...): no grammar (#170)
     tree = parse_source(pack, path, source)
     errors: list[Range] = []
     stack = [tree.root_node]
@@ -199,65 +205,10 @@ def validate(source: bytes, path: str) -> Validation:
         if node.type == "ERROR" or node.is_missing:
             errors.append(Range(node.start_byte, node.end_byte))
         stack.extend(node.children)
+    if not errors:
+        errors = [Range(a, b) for a, b in new_compile_errors(path, pre, source)]
     errors.sort(key=lambda r: (r.start_byte, r.end_byte))
     return Validation(ok=not errors, errors=errors)
-
-
-def _unified_diff(path: str, old: bytes, new: bytes) -> str:
-    def lines(data: bytes) -> list[str]:
-        # Physical LF only: CRLF, lone CR and Unicode separators stay content.
-        parts = data.decode("utf-8", "replace").split("\n")
-        return [part + "\n" for part in parts[:-1]] + ([parts[-1]] if parts[-1] else [])
-
-    out: list[str] = []
-    for record in difflib.unified_diff(
-        lines(old), lines(new), fromfile=path, tofile=f"{path} (after)", n=3
-    ):
-        out.append(record)
-        if not record.endswith("\n"):  # EOF without LF: git needs the marker
-            out.append("\n\\ No newline at end of file\n")
-    return "".join(out)
-
-
-def _bytes_changed(old: bytes, new: bytes) -> int:
-    """Bytes rewritten/differing (not a length delta).
-
-    Same value as a whole-file byte SequenceMatcher (sum over non-equal
-    opcodes of max(i2-i1, j2-j1)), but without its quadratic cost: strip the
-    common prefix and suffix, diff the middle by line, and run the byte-level
-    matcher only inside each replaced line block. Pure insert/delete blocks
-    count their byte length directly.
-    """
-    if old == new:
-        return 0
-    limit = min(len(old), len(new))
-    head = 0
-    while head < limit and old[head] == new[head]:
-        head += 1
-    tail = 0
-    while tail < limit - head and old[-1 - tail] == new[-1 - tail]:
-        tail += 1
-    old_mid = old[head : len(old) - tail]
-    new_mid = new[head : len(new) - tail]
-    old_lines = old_mid.splitlines(keepends=True)
-    new_lines = new_mid.splitlines(keepends=True)
-    line_matcher = difflib.SequenceMatcher(a=old_lines, b=new_lines, autojunk=False)
-    total = 0
-    for tag, i1, i2, j1, j2 in line_matcher.get_opcodes():
-        if tag == "equal":
-            continue
-        block_old = b"".join(old_lines[i1:i2])
-        block_new = b"".join(new_lines[j1:j2])
-        if not block_old or not block_new:
-            total += max(len(block_old), len(block_new))
-            continue
-        matcher = difflib.SequenceMatcher(a=block_old, b=block_new, autojunk=False)
-        total += sum(
-            max(bi2 - bi1, bj2 - bj1)
-            for btag, bi1, bi2, bj1, bj2 in matcher.get_opcodes()
-            if btag != "equal"
-        )
-    return total
 
 
 def _refusal(
@@ -268,6 +219,7 @@ def _refusal(
     validation: Validation | None = None,
     callers: list[dict] | None = None,
     occurrences: list[int] | None = None,
+    detail: str | None = None,
 ) -> SpliceResult:
     return SpliceResult(
         ok=False,
@@ -279,6 +231,7 @@ def _refusal(
         bytes_changed=0,
         callers=callers or [],
         occurrences=occurrences or [],
+        detail=detail,
     )
 
 
@@ -321,7 +274,7 @@ def _structural_gate(
         return None, _refusal(source, "unknown_target")
     if len(matches) > 1:
         return None, _refusal(source, "ambiguous_target", candidates=candidates)
-    if revision not in (None, source_revision):
+    if revision not in (None, source_revision, symbol_revision(source, matches[0])):
         return None, _refusal(source, "stale_revision", candidates=candidates)
     if delete:
         refusal = _delete_safety(path, source, matches[0])
@@ -350,8 +303,10 @@ def preview_replace_body(
     if refusal is not None:
         return refusal
 
-    new_source = _splice(source, sym["body_start"], sym["body_end"], code, indent)
-    validation = validate(new_source, path)
+    new_source, refusal = replace_splice(path, source, sym, code, indent)
+    if refusal is not None:
+        return refusal
+    validation = validate(new_source, path, source)
     diff = _unified_diff(path, source, new_source)
     changed = _bytes_changed(source, new_source)
     if not validation.ok:
@@ -364,6 +319,7 @@ def preview_replace_body(
             diff=diff,
             bytes_changed=changed,
             source_revision=indexed_revision,
+            detail=syntax_detail(path, new_source, validation),
         )
     return SpliceResult(
         ok=True,
@@ -375,6 +331,31 @@ def preview_replace_body(
         bytes_changed=changed,
         source_revision=indexed_revision,
     )
+
+
+def syntax_detail(path: str, source: bytes, validation: Validation) -> str | None:
+    """'line L, col C: <source line>' for the first error (bytes are opaque to agents)."""
+    if validation.ok or not validation.errors:
+        return None
+    off = validation.errors[0].start_byte
+    line = source.count(b"\n", 0, off) + 1
+    ls = source.rfind(b"\n", 0, off) + 1
+    le = source.find(b"\n", off)
+    text = source[ls : le if le != -1 else len(source)].decode("utf-8", "replace")
+    detail = f"line {line}, col {off - ls + 1}: {text.strip()[:120]}"
+    reason = compile_reason(source, path) if is_python(path) else None
+    return f"{detail} ({reason})" if reason else detail
+
+
+def replace_splice(
+    path: str, source: bytes, sym: dict, code: str, indent: str
+) -> tuple[bytes, SpliceResult | None]:
+    """replace_body's splice: body mode or whole-definition mode (edit_guard)."""
+    prep = prepare_replace(path, source, sym, code)
+    if isinstance(prep, str):
+        return source, _refusal(source, prep, candidates=_candidates(path, [sym]))
+    start, end, text, _mode = prep
+    return _splice(source, start, end, text, indent), None
 
 
 def _store_dir(repo: Repo) -> Path:
@@ -406,6 +387,7 @@ def _apply_failure(
         callers=result.callers,
         occurrences=result.occurrences,
         check=check,
+        detail=result.detail,
     )
 
 
@@ -467,6 +449,7 @@ def apply_replace_body(
         record(j, batch_id, path, pre_image, pre_revision, post_revision,
                check_digests=checked.digests if checked else None)
         atomic_write(target, preview.new_source)
+        mark_committed(j, batch_id)
         # Incremental indexer: the graph is non-empty, so it takes its per-file
         # transactional path (only the written file + affected importers change).
         index_repo(repo.root, repo.graph)

@@ -13,13 +13,16 @@ match-case captures, imports inside the function scope) and class-body
 bindings. Module-level import names are deliberately NOT bindings.
 """
 
+import builtins
+import sys
 from collections import Counter
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import tree_sitter_python
 from tree_sitter import Language, Node, Parser, Tree
 
 from zhao.packs import (
+    EXTERNAL_REF_KIND,
     Analysis,
     ExtractedImport,
     ExtractedRef,
@@ -31,6 +34,7 @@ from zhao.packs import (
 from zhao.packs.checks import PYTHON_CHECK, CheckSpec
 from zhao.packs.python_resolve import module_candidates as _py_module_candidates
 from zhao.packs.python_resolve import reexport_ids
+from zhao.packs.python_imports import _from_imports, _plain_imports, analyze_imports
 from zhao.packs.rename import (
     python_definition_name_range,
     python_rename_import_sites,
@@ -41,10 +45,37 @@ _PARSER = Parser(Language(tree_sitter_python.language()))
 
 _DEF_TYPES = ("function_definition", "class_definition")
 _PATTERN_TYPES = ("tuple_pattern", "list_pattern", "pattern_list", "as_pattern_target")
+_BUILTINS = frozenset(dir(builtins))
 
 
 def _text(node: Node) -> str:
     return node.text.decode("utf-8", "replace")
+
+
+def _mark_external(refs: list[ExtractedRef], imports: list[ExtractedImport]) -> list[ExtractedRef]:
+    """Plain calls of a builtin, or of a name imported from the STANDARD
+    LIBRARY, become external_call (#171).
+
+    external_call is still resolution-attempted (a repo-local ``def compile``
+    resolves exactly as before); one that does NOT resolve counts as external,
+    not as a broken call. Names imported from repo or third-party modules stay
+    plain calls: when such a module disappears (deleted, renamed) the call
+    MUST surface as unresolved, so new_unresolved can report it.
+    """
+    stdlib = {
+        n
+        for imp in imports
+        if imp.module and not imp.module.startswith(".")
+        and imp.module.split(".")[0] in sys.stdlib_module_names
+        for n in imp.names
+        if n != "*"
+    }
+    out = []
+    for ref in refs:
+        if ref.kind == "call" and (ref.target_name in _BUILTINS or ref.target_name in stdlib):
+            ref = replace(ref, kind=EXTERNAL_REF_KIND)
+        out.append(ref)
+    return out
 
 
 class PythonPack:
@@ -57,6 +88,8 @@ class PythonPack:
 
     def definition_name_range(self, tree: Tree, byte: int) -> tuple[int, int] | None:
         return python_definition_name_range(tree, byte, _DEF_TYPES)
+
+    resolves_module_attributes = True  # `mod.func()` via a visible import
 
     def reference_name_node(self, node: Node) -> Node | None:
         return reference_name(
@@ -142,7 +175,7 @@ class PythonPack:
                 visit(ch, scopes, stack)
 
         visit(tree.root_node, (), ())
-        return symbols, refs, imports
+        return symbols, _mark_external(refs, imports), imports
 
     # --- resolution capabilities (language-abstraction.md §2) --------------
 
@@ -163,71 +196,6 @@ class PythonPack:
         return reexport_ids(file, name, plain_ids, analysis_for, hop_mapper)
 
 
-def _plain_imports(node: Node) -> list[ExtractedImport]:
-    """`import a, b as c` -> one ExtractedImport per bound module (names [])."""
-    out: list[ExtractedImport] = []
-    for ch in node.children:
-        if ch.type == "dotted_name":
-            out.append(ExtractedImport(_text(ch), [], [], None))
-        elif ch.type == "aliased_import":
-            nm = ch.child_by_field_name("name")
-            al = ch.child_by_field_name("alias")
-            if nm is not None:
-                out.append(
-                    ExtractedImport(_text(nm), [], [], _text(al) if al is not None else None)
-                )
-    return out
-
-
-def _from_imports(node: Node) -> list[ExtractedImport]:
-    """`from m import a, b as c, *` -> bound names + parallel source_names."""
-    mod = node.child_by_field_name("module_name")
-    names: list[str] = []
-    source_names: list[str] = []
-    for ch in node.children:
-        if mod is not None and ch.id == mod.id:
-            continue
-        if ch.type == "dotted_name":
-            names.append(_text(ch))
-            source_names.append(_text(ch))
-        elif ch.type == "aliased_import":
-            nm = ch.child_by_field_name("name")
-            al = ch.child_by_field_name("alias")
-            if nm is not None:
-                # names = BOUND local name; source_names = ORIGINAL
-                names.append(_text(al) if al is not None else _text(nm))
-                source_names.append(_text(nm))
-        elif ch.type == "wildcard_import":
-            names.append("*")
-            source_names.append("*")
-    return [ExtractedImport(_text(mod) if mod is not None else "", names, source_names, None)]
-
-
-def analyze_imports(tree: Tree) -> list[tuple[int, int, ExtractedImport]]:
-    """Import sites (start_byte, end_byte, ExtractedImport) in source order.
-
-    Parallel to extract()'s imports list; the byte ranges let the resolver
-    scope-limit rule-1/rule-2 conflict checks to imports VISIBLE in the ref's
-    scope chain (m1.2.md §5b.3) rather than file-wide.
-    """
-    out: list[tuple[int, int, ExtractedImport]] = []
-
-    def visit(node: Node) -> None:
-        if node.type == "import_statement":
-            for imp in _plain_imports(node):
-                out.append((node.start_byte, node.end_byte, imp))
-            return
-        if node.type == "import_from_statement":
-            for imp in _from_imports(node):
-                out.append((node.start_byte, node.end_byte, imp))
-            return
-        for ch in node.children:
-            visit(ch)
-
-    visit(tree.root_node)
-    return out
-
-
 # --- rule-0 binding analysis (m1.md §3.5) ----------------------------------
 
 
@@ -237,6 +205,9 @@ class FunctionScope:
     end_byte: int
     names: frozenset[str]
     has_star: bool = False  # a function-local `from m import *` binds unknown names
+    # Names bound ONLY by a function-local import. They are not rule-0 shadows:
+    # the import is visible to refs in this scope, so rule 2 resolves through it.
+    import_names: frozenset[str] = frozenset()
 
 
 @dataclass(frozen=True)
@@ -266,11 +237,12 @@ _COMP_TYPES = (
 class _Scope:
     """Mutable binding accumulator for one function/class scope."""
 
-    __slots__ = ("kind", "names", "has_star", "is_comp", "containing")
+    __slots__ = ("kind", "names", "import_names", "has_star", "is_comp", "containing")
 
     def __init__(self, kind: str, names: set[str] | None = None):
         self.kind = kind
         self.names = names if names is not None else set()
+        self.import_names: set[str] = set()
         self.has_star = False
         self.is_comp = False  # comprehension pseudo-scope (PEP 572 walrus escapes it)
         self.containing = None  # enclosing scope, for walrus-in-comprehension
@@ -475,7 +447,10 @@ def analyze_bindings(tree: Tree) -> Bindings:
             # inside a function/class scope they DO bind (local shadow).
             if scope is not None:
                 for name in import_bound_names(node):
-                    bind(name, scope)
+                    if scope.kind == "class":
+                        bind(name, scope)
+                    else:
+                        scope.import_names.add(name)
                 # m1.2.md §5b.1: a function-local `from m import *` binds
                 # unknown names -> mark the scope so ANY ref in it is uncertain.
                 if ntype == "import_from_statement" and any(
@@ -490,6 +465,12 @@ def analyze_bindings(tree: Tree) -> Bindings:
     return Bindings(
         dict(module_defs),
         dict(module_other),
-        tuple(FunctionScope(s, e, frozenset(sc.names), sc.has_star) for s, e, sc in functions),
+        tuple(
+            FunctionScope(
+                s, e, frozenset(sc.names), sc.has_star,
+                frozenset(sc.import_names - sc.names),
+            )
+            for s, e, sc in functions
+        ),
         tuple(ClassScope(s, e, np, frozenset(n)) for s, e, np, n in classes),
     )

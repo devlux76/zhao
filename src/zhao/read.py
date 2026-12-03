@@ -12,7 +12,8 @@ from pathlib import Path
 
 from zhao.graph import Graph, _rows, name_path_map
 from zhao.indexer import stale_files
-from zhao.packs import EXTERNAL_REF_KIND, pack_for_path, parse_source
+from zhao.edit_guard import compile_errors
+from zhao.packs import ATTRIBUTE_REF_KIND, EXTERNAL_REF_KIND, pack_for_path, parse_source
 from zhao.state import repo_store_dir
 from zhao.store_recovery import StoreLockedError, open_store  # noqa: F401 (re-exported)
 
@@ -76,8 +77,13 @@ def status(repo: Repo) -> dict:
         "unresolved": _rows(
             g,
             "MATCH (r:Ref) WHERE r.resolved = false AND r.kind <> $ext "
-            "RETURN count(r)",
-            {"ext": EXTERNAL_REF_KIND},
+            "AND r.kind <> $attr RETURN count(r)",
+            {"ext": EXTERNAL_REF_KIND, "attr": ATTRIBUTE_REF_KIND},
+        )[0][0],
+        # obj.method() / value.attr() calls: not statically resolvable, not broken
+        "dynamic": _rows(
+            g, "MATCH (r:Ref) WHERE r.resolved = false AND r.kind = $attr RETURN count(r)",
+            {"attr": ATTRIBUTE_REF_KIND},
         )[0][0],
         "external": _rows(
             g,
@@ -262,8 +268,9 @@ def uses(
     )
     drops = _declaration_head_drops(repo, rows)
     hits = [
-        {"file": f, "in_symbol": enc, "start_byte": sb, "end_byte": eb}
-        for i, (f, enc, sb, eb, _sym_file, _sym_np) in enumerate(rows)
+        {"file": f, "in_symbol": enc, "start_byte": sb, "end_byte": eb,
+         "target_file": sym_file, "target": sym_np}
+        for i, (f, enc, sb, eb, sym_file, sym_np) in enumerate(rows)
         if i not in drops
     ]
     return sorted(hits, key=lambda h: (h["file"], h["start_byte"]))
@@ -281,7 +288,7 @@ def uses_of_definition(repo: Repo, name_path: str, file: str) -> list[dict]:
     return uses(repo, name_path, file=file)
 
 
-def impact(repo: Repo, name_path: str, depth: int) -> list[list[str]]:
+def impact(repo: Repo, name_path: str, depth: int, detailed: bool = False) -> list[list]:
     """Layered users-of-users BFS (m1.md §3.6, M0 semantics).
 
     m1.4 §2.4: frontier name_path->id lookups use graph.name_path_map — one
@@ -309,7 +316,13 @@ def impact(repo: Repo, name_path: str, depth: int) -> list[list[str]]:
         fresh = sorted(users - visited)
         if not fresh:
             break
-        layers.append(fresh)
+        if detailed:
+            files: dict[str, set] = {}
+            for f, enc in rows:
+                files.setdefault(enc if enc is not None else f"file:{f}", set()).add(f)
+            layers.append([{"name_path": u, "file": sorted(files[u])[0]} for u in fresh])
+        else:
+            layers.append(fresh)
         visited.update(fresh)
         names = [u for u in fresh if not u.startswith("file:")]
         if not names:
@@ -320,13 +333,13 @@ def impact(repo: Repo, name_path: str, depth: int) -> list[list[str]]:
     return layers
 
 
-_FTS_QUERY = "CALL QUERY_FTS_INDEX('Symbol', 'symbol_fts', $q, top := 20) RETURN *"
+_FTS_QUERY = "CALL QUERY_FTS_INDEX('Symbol', 'symbol_fts', $q, top := {top}) RETURN *"
 
 
-def _fts_hits(repo: Repo, q: str) -> list[dict]:
+def _fts_hits(repo: Repo, q: str, top: int = 20) -> list[dict]:
     """Ranked FTS records for one already-normalized query term."""
     hits = []
-    for node, score in _rows(repo.graph, _FTS_QUERY, {"q": q}):
+    for node, score in _rows(repo.graph, _FTS_QUERY.format(top=int(top)), {"q": q}):
         rec = {k: v for k, v in node.items() if not k.startswith("_")}
         rec["score"] = float(score)
         hits.append(rec)
@@ -354,7 +367,7 @@ def _graph_hits(repo: Repo, token: str, *, prefix: bool) -> list[dict]:
     return [{**_symbol_dict(row), "score": 1.0} for row in rows]
 
 
-def search(repo: Repo, query: str) -> list[dict]:
+def search(repo: Repo, query: str, limit: int = 20, path: str | None = None) -> list[dict]:
     """Identifier search over Symbol.name_path (m2.md §3.3).
 
     Tokens are lowercased (capitalized symbols are findable from either
@@ -383,16 +396,22 @@ def search(repo: Repo, query: str) -> list[dict]:
             for hit in _graph_hits(repo, token, prefix=False):
                 add(hit)
             continue
-        found = _fts_hits(repo, token + "*")
+        top = limit if not path else limit * 10  # a path filter needs headroom
+        found = _fts_hits(repo, token + "*", top)
         if not found:
             # Some FTS builds miss a fully-spelled CamelCase term under a
             # wildcard but match the bare lowercase term ('service'/'Service').
-            found = _fts_hits(repo, token)
+            found = _fts_hits(repo, token, top)
         if not found:
             found = _graph_hits(repo, token, prefix=True)
         for hit in found:
             add(hit)
-    return sorted(hits.values(), key=lambda h: -h["score"])
+    ranked = sorted(hits.values(), key=lambda h: -h["score"])
+    if path:
+        exact = path.strip("/")  # a directory prefix OR one exact file
+        ranked = [h for h in ranked
+                  if (f := h.get("file") or "") == exact or f.startswith(exact + "/")]
+    return ranked[:limit]
 
 
 def diagnostics(repo: Repo, file: str, source: bytes | None = None) -> dict:
@@ -428,6 +447,9 @@ def diagnostics(repo: Repo, file: str, source: bytes | None = None) -> dict:
                 scan(ch)
 
         scan(tree.root_node)
+        if not parse_errors:  # tree-sitter tolerates what CPython rejects
+            parse_errors.extend({"start_byte": a, "end_byte": b, "type": "COMPILE"}
+                                for a, b in compile_errors(file, source))
     rows = _rows(
         repo.graph,
         "MATCH (r:Ref) WHERE r.file = $f AND r.resolved = false "
@@ -438,6 +460,7 @@ def diagnostics(repo: Repo, file: str, source: bytes | None = None) -> dict:
     display = getattr(pack, "display_target_name", None) if pack is not None else None
     unresolved: list[dict] = []
     external: list[dict] = []
+    dynamic: list[dict] = []
     for tn, kind, sb, eb, enc in rows:
         rec = {
             "file": file,
@@ -447,6 +470,7 @@ def diagnostics(repo: Repo, file: str, source: bytes | None = None) -> dict:
             "end_byte": eb,
             "in_symbol": enc,
         }
-        (external if kind == EXTERNAL_REF_KIND else unresolved).append(rec)
+        bucket = {EXTERNAL_REF_KIND: external, ATTRIBUTE_REF_KIND: dynamic}
+        bucket.get(kind, unresolved).append(rec)
     return {"parse_errors": parse_errors, "unresolved": unresolved,
-            "external": external}
+            "dynamic": dynamic, "external": external}

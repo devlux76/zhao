@@ -146,11 +146,12 @@ def test_activate_repo_returns_counts(mcp_env):
         async with connected(mcp_env.params) as (session, _):
             p = await activate(session, mcp_env.root)
             assert set(p) == {
-                "repo", "files", "symbols", "refs", "unresolved", "external", "stale",
+                "repo", "files", "symbols", "refs", "unresolved", "dynamic", "external", "stale",
             }
             assert Path(p["repo"]) == mcp_env.root
             assert p["files"] > 0
-            assert (p["files"], p["symbols"], p["refs"], p["unresolved"]) == (6, 12, 6, 3)
+            # obj.method() is dynamic, not unresolved (#171)
+            assert (p["files"], p["symbols"], p["refs"], p["unresolved"] + p["dynamic"]) == (6, 12, 6, 3)
             assert p["stale"] == []
 
     run(body())

@@ -172,8 +172,8 @@ def _walk_stats(repo: Path) -> list[tuple[str, int, int]]:
     """(rel posix path, mtime_ns, size) for pack-supported files that EXIST
     on disk, sorted by path (m1.md §3.4 semantics, m1.4 §2.3 hot path).
 
-    git ls-files when .git is present (respects .gitignore via the tracked
-    set); else an os.scandir traversal with default build-artifact excludes
+    git ls-files when .git is present: tracked plus untracked-not-ignored
+    files (a new file is indexed before it is staged); else an os.scandir traversal with default build-artifact excludes
     (same file set/order as the former os.walk implementation). ONE stat per
     file: the existence check and stored metadata come from the
     same syscall (DirEntry caches it), and no Path objects are built per
@@ -184,8 +184,8 @@ def _walk_stats(repo: Path) -> list[tuple[str, int, int]]:
     out: list[tuple[str, int, int]] = []
     if (repo / ".git").exists():
         proc = subprocess.run(
-            ["git", "ls-files", "-z"], cwd=repo, capture_output=True, check=True
-        )
+            ["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard"],
+            cwd=repo, capture_output=True, check=True)
         rels = [r for r in proc.stdout.decode("utf-8", "replace").split("\0") if r]
         for rel in sorted(set(rels)):
             if not _has_pack_suffix(rel, exts):

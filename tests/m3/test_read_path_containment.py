@@ -103,8 +103,8 @@ def test_null_byte_path_is_structured_refusal(tmp_path):
     run(body())
 
 
-def test_diagnostics_refuses_unindexed_existing_file(tmp_path):
-    """An untracked-but-readable file is not clean: it has no index entry."""
+def test_untracked_file_is_indexed_on_the_next_call(tmp_path):
+    """An untracked, not-ignored source file is indexed like a tracked one (#157)."""
     a = mk_repo(tmp_path / "a", WRITE_SOURCES)
     (a / "probe.py").write_bytes(b"def probe():\n    return 1\n")
 
@@ -112,15 +112,15 @@ def test_diagnostics_refuses_unindexed_existing_file(tmp_path):
         with http_server(a, tmp_path / "state", tmp_path) as hs:
             async with connected_http(hs.url) as (session, _):
                 await ok(session, "activate_repo", {"path": str(a)})
-                for name in ("outline", "diagnostics"):
-                    refusal = await err(session, name, {"path": "probe.py"})
-                    assert refusal["code"] == "unindexed_file", name
+                outline = await ok(session, "outline", {"path": "probe.py"})
+                assert [s["name_path"] for s in outline["symbols"]] == ["probe"]
+                assert (await ok(session, "diagnostics", {"path": "probe.py"}))["parse_errors"] == []
 
     run(body())
 
 
 def test_diagnostics_refuses_deleted_after_index(tmp_path):
-    """A file removed after indexing is stale, not merely unindexed."""
+    """A file removed after indexing leaves the index on the next call."""
     a = mk_repo(tmp_path / "a", WRITE_SOURCES)
 
     async def body():
@@ -130,13 +130,13 @@ def test_diagnostics_refuses_deleted_after_index(tmp_path):
                 (a / "arith.py").unlink()
                 for name in ("outline", "diagnostics"):
                     refusal = await err(session, name, {"path": "arith.py"})
-                    assert refusal["code"] == "stale_revision", name
+                    assert refusal["code"] == "unindexed_file", name
 
     run(body())
 
 
 def test_diagnostics_keeps_live_parse_and_marks_graph_stale(tmp_path):
-    """A changed indexed file keeps live parse output; refs are indexed data."""
+    """An external edit is reconciled first: live parse and index agree."""
     a = mk_repo(tmp_path / "a", WRITE_SOURCES)
     indexed = (a / "arith.py").read_bytes()
     live = b"def add(a, b):\n    return a +\n"
@@ -149,8 +149,8 @@ def test_diagnostics_keeps_live_parse_and_marks_graph_stale(tmp_path):
                 payload = await ok(session, "diagnostics", {"path": "arith.py"})
                 assert payload["parse_errors"], payload  # live reparse
                 assert payload["revision"] == _sha(live)
-                assert payload["indexed_revision"] == _sha(indexed)
-                assert payload["graph_stale"] is True
+                assert payload["indexed_revision"] == _sha(live) != _sha(indexed)
+                assert payload["graph_stale"] is False
                 assert "unresolved" in payload and "external" in payload
 
     run(body())

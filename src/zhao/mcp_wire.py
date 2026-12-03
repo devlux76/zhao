@@ -16,13 +16,14 @@ def _ok(payload) -> CallToolResult:
 
 
 _MESSAGES = {
-    "no_active_repo": "No repo is active. Call activate_repo first.",
-    "unknown_target": "name_path was not found. Re-read outline/where/inspect and retry with an exact target.",
-    "ambiguous_target": "name_path matches more than one symbol. Disambiguate using the attached candidates.",
-    "stale_revision": "The disk, index, or pinned revision differs. Check status, reindex if stale, and re-read before retrying an edit.",
-    "syntax_rejected": "The replacement body does not parse. Fix the code (see validation.errors) and retry.",
+    "no_active_repo": "No repo is active on this connection. Call activate_repo with the ABSOLUTE repo path first.",
+    "unknown_target": "Target not found; error.detail says exactly what is missing. name_path is exact ('func', 'Class', 'Class/method'); text_edit find must match exactly. Re-read (outline/inspect/where) and retry.",
+    "ambiguous_target": "name_path matches more than one symbol. Pick one of error.candidates.",
+    "stale_revision": "The target changed since you read it, or your revision pin is old. Re-read it (inspect/outline gives the current revision and symbol_revision) and retry.",
+    "syntax_rejected": "The result would not compile/parse, so nothing was written. error.detail gives line, column and reason; fix the code and retry.",
     "check_failed": "The container check blocked the write. See check for diagnostics.",
-    "unindexed_file": "The path is not in the index. Run activate_repo or reindex, then retry.",
+    "check_unavailable": "The container check could not run (Docker missing or not running). See error.detail.",
+    "unindexed_file": "The file is not indexed. Zhao indexes git-tracked and untracked-but-not-ignored files with a supported extension; see error.detail.",
     "store_locked": (
         "Another client session or the zhao-mcp server already serving this repo "
         "holds its store lock. Retry activate_repo once that client releases, or "
@@ -31,7 +32,21 @@ _MESSAGES = {
         "unaffected."
     ),
     "outside_active_root": "The target path resolves outside the repo this session activated. Address files inside that root, or activate the repo that owns the file.",
-    "ambiguous_root": "Several repos are active on this connection. Pass root=<absolute repo path> to name the one this call is for.",
+    "ambiguous_root": "Several repos are active on this connection. Pass root=<absolute repo path> (one of error.roots).",
+    "invalid_path": "activate_repo needs the ABSOLUTE path of an existing repository directory. See error.detail.",
+    "overlapping_root": "This path is inside (or contains) a root this connection already holds. Keep using that root (error.roots) instead.",
+    "invalid_position": "position must be 'before' or 'after'.",
+    "no_definition": "code must contain complete definitions (def/class line included).",
+    "name_mismatch": "The definition in code has a different name than name_path. replace_body keeps names; use rename to rename.",
+    "invalid_name": "new_name is not a valid identifier for this language (or is a keyword).",
+    "invalid_op": "An apply_batch op is malformed (unknown op or key, missing required key). error.detail names the op index.",
+    "collision": "The new name already exists in that scope. See error.detail.",
+    "has_callers": "Callers still reference this definition (error.callers). Update or remove them first, or do both in one apply_batch.",
+    "not_owner": "The newest edit to this file was made by another session. Undo your own edit by its batch_id.",
+    "batch_member": "The newest edit to this file belongs to a multi-file batch. Undo the whole batch with batch_id (error.detail).",
+    "ambiguous_match": "find occurs more than once. Include more surrounding text so it occurs exactly once (error.occurrences).",
+    "invalid_arguments": "Missing or mistyped arguments (error.detail lists each field). Check the tool's input schema and retry.",
+    "internal_error": "Unexpected server error (logged server-side). A write may or may not have landed: re-read the target (inspect/diagnostics) before retrying. See error.detail.",
 }
 
 
@@ -59,8 +74,50 @@ def _write_refusal(res) -> CallToolResult:
     return _err(
         res.error_code, candidates=res.candidates or None, validation=validation,
         callers=res.callers or None, occurrences=res.occurrences or None,
-        check=getattr(res, "check", None),
+        check=getattr(res, "check", None), detail=getattr(res, "detail", None),
     )
+
+
+def not_found_detail(rel: str, name_path: str, symbols: list[dict]) -> str:
+    """Why a name_path is missing, with the nearest real names."""
+    leaf = name_path.replace(".", "/").rsplit("/", 1)[-1]
+    near = [s["name_path"] for s in symbols if s["name_path"].rsplit("/", 1)[-1] == leaf]
+    msg = f"no def/class '{name_path}' in {rel}."
+    if near:
+        msg += f" Did you mean: {', '.join(near[:5])}?"
+    else:
+        msg += (" Module-level variables/constants are not symbols: edit them "
+                "with text_edit. outline lists every symbol of the file.")
+    return msg
+
+
+def undo_detail(j, repo, code: str, *, batch_id: str | None = None, path: str | None = None):
+    """Name the file(s) blocking an undo, and say whether they changed or vanished."""
+    if code == "unknown_target":
+        return (f"no journaled edit for batch {batch_id}" if batch_id
+                else f"no journaled edit for {path} (it may have been undone already)")
+    if code != "stale_revision":
+        return None
+    if batch_id:
+        rows = j.conn.execute(
+            "SELECT path, post_revision FROM undo_entries WHERE batch_id = ?", (batch_id,)
+        ).fetchall()
+    else:
+        rows = j.conn.execute(
+            "SELECT path, post_revision FROM undo_entries WHERE path = ? ORDER BY id DESC LIMIT 1",
+            (path,),
+        ).fetchall()
+    blocked = []
+    for rel, post in rows:
+        source = write._read_pre_image(repo.root / rel)
+        if source is None:
+            blocked.append(f"{rel} was deleted")
+        elif write._sha(source) != post:
+            blocked.append(f"{rel} changed after this edit")
+    if not blocked:
+        return None
+    return "; ".join(blocked) + (". Undo the later edits first, or restore the file, then retry"
+                                 " (nothing was restored).")
 
 
 def _val(v: write.Validation) -> dict:

@@ -371,7 +371,10 @@ def test_pack_analyze_returns_uniform_analysis(lang):
 def test_pack_module_candidates_generation(lang):
     pack = get_pack(lang)
     if lang == "python":
-        assert pack.module_candidates("app.py", "core") == ["core.py", "core/__init__.py"]
+        # repo root first, then the src/ layout (#167); still exactly-one-present
+        assert pack.module_candidates("app.py", "core") == [
+            "core.py", "core/__init__.py", "src/core.py", "src/core/__init__.py",
+        ]
         assert pack.module_candidates("pkg/mod.py", ".sib") == ["pkg/sib.py", "pkg/sib/__init__.py"]
         assert pack.module_candidates("app.py", "..up") == []  # multi-dot never maps
     elif lang == "go":
