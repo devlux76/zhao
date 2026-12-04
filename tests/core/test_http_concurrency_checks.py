@@ -1,15 +1,13 @@
 """Acceptance tests for #199: slow container checks must not serialize other MCP work.
 
-Spec: docs/specs/http-concurrency.md section 6. Tests marked xfail(strict=True) describe
-behaviour that phase 4 of the fix has not implemented yet.
+Spec: docs/specs/http-concurrency.md section 6. A slow check=true write runs outside
+the reader and writer paths, so it does not block reads or unrelated writes.
 """
 
 from __future__ import annotations
 
 import asyncio
 import time
-
-import pytest
 
 from tests.core.concurrency_harness import (
     call,
@@ -22,10 +20,6 @@ from tests.core.concurrency_harness import (
 from zhao import checks
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="#199 phase 4: a check=true write must not block read tools on the repo lock",
-)
 def test_slow_check_does_not_block_reads(tmp_path, monkeypatch):
     monkeypatch.setenv("ZHAO_STATE_DIR", str(tmp_path / "state"))
     root = demo_repo(tmp_path)
@@ -52,10 +46,6 @@ def test_slow_check_does_not_block_reads(tmp_path, monkeypatch):
     assert "return 7" in (root / "m0.demo").read_text(encoding="utf-8")
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="#199 phase 4: a check=true write must not hold up an unrelated write on the repo lock",
-)
 def test_slow_check_does_not_block_unrelated_write(tmp_path, monkeypatch):
     monkeypatch.setenv("ZHAO_STATE_DIR", str(tmp_path / "state"))
     root = demo_repo(tmp_path)

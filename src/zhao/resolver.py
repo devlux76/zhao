@@ -104,10 +104,10 @@ def _snap_mapped_module(
 def graph_mapped_module(
     store: GraphStore, pack: BaseLanguagePack, file: str, module: str
 ) -> str | None:
-    with store.lock:
-        snap = current_snapshot(store)
-        if snap is not None:
-            return _snap_mapped_module(store, snap, pack, file, module)
+    snap = current_snapshot(store)
+    if snap is not None:
+        return _snap_mapped_module(store, snap, pack, file, module)
+    with store.writer_lock:
         if store._files_gen != store._map_memo_gen or store._map_memo is None:
             store._map_memo_gen = store._files_gen
             store._map_memo = {}
@@ -292,54 +292,54 @@ def resolve_ref(
     pack_registry: PackRegistry | None = None,
 ) -> int | None:
     """Graph-backed conservative resolution of one ``ExtractedRef``."""
-    with store.lock:
-        if ref.kind not in RESOLVABLE_REF_KINDS:
-            return None
-        t = ref.target_name
-        if not t or "." in t:
-            return None
-        meta = file_meta_map(store).get(file)
-        if meta is None:
-            return None
-        lang, digest = meta
-        pack = get_pack(lang, pack_registry)
-        if pack is None:
-            return None
-        analysis = _graph_analysis_for(store, file, lang, digest, pack_registry)
-        if analysis is None:
-            return None
-        syms = defs_map(store).get(file, [])
+    if ref.kind not in RESOLVABLE_REF_KINDS:
+        return None
+    t = ref.target_name
+    if not t or "." in t:
+        return None
+    meta = file_meta_map(store).get(file)
+    if meta is None:
+        return None
+    lang, digest = meta
+    pack = get_pack(lang, pack_registry)
+    if pack is None:
+        return None
+    analysis = _graph_analysis_for(store, file, lang, digest, pack_registry)
+    if analysis is None:
+        return None
+    syms = defs_map(store).get(file, [])
 
-        def plain_ids(f: str, name: str) -> list[int]:
-            return [sid for sid, np in defs_map(store).get(f, []) if np == name]
+    def plain_ids(f: str, name: str) -> list[int]:
+        return [sid for sid, np in defs_map(store).get(f, []) if np == name]
 
-        def analysis_for(f: str) -> Analysis | None:
-            m = file_meta_map(store).get(f)
-            if m is None or m[0] != pack.language_id:
-                return None
-            return _graph_analysis_for(store, f, m[0], m[1], pack_registry)
+    def analysis_for(f: str) -> Analysis | None:
+        m = file_meta_map(store).get(f)
+        if m is None or m[0] != pack.language_id:
+            return None
+        return _graph_analysis_for(store, f, m[0], m[1], pack_registry)
 
-        def target_ids(f: str, name: str) -> Sequence[int]:
-            return pack.target_ids(
-                f, name, plain_ids, analysis_for, lambda m: graph_mapped_module(store, pack, f, m)
-            )
+    def target_ids(f: str, name: str) -> Sequence[int]:
+        return pack.target_ids(
+            f, name, plain_ids, analysis_for, lambda m: graph_mapped_module(store, pack, f, m)
+        )
 
-        snap = current_snapshot(store)
-        if snap is not None:
-            with snap.lock:
-                vcache = snap.memo.setdefault("vcache", {})
-        else:
+    snap = current_snapshot(store)
+    if snap is not None:
+        with snap.lock:
+            vcache = snap.memo.setdefault("vcache", {})
+    else:
+        with store.writer_lock:
             if store._vcache is None:
                 store._vcache = {}
             vcache = store._vcache
-        return resolve_core(
-            ref,
-            analysis,
-            syms,
-            lambda m: graph_mapped_module(store, pack, file, m),
-            target_ids,
-            vcache,
-        )
+    return resolve_core(
+        ref,
+        analysis,
+        syms,
+        lambda m: graph_mapped_module(store, pack, file, m),
+        target_ids,
+        vcache,
+    )
 
 
 def analysis_key(lang: str, file: str, digest: str) -> tuple[str, str, str]:
@@ -444,7 +444,7 @@ def refresh_resolution(
     current: dict[int, int | None] | None = None,
 ) -> int:
     """Re-resolve stored refs for ``path`` and diff-update USES & IMPORTS edges."""
-    with store.lock:
+    with store.writer_lock:
         if ref_rows is None:
             ref_rows = rows(
                 store,

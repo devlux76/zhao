@@ -50,7 +50,7 @@ edit, no lost write and no spurious refusal.
 ### U5. A preview doesn't say plainly that nothing was written
 - **v1:** `apply_batch` / `insert_adjacent` without `apply` return a normal-looking result (diff,
   `validation.ok: true`) with no explicit `applied: false`; the agent only noticed later that
-  nothing changed on disk. (P2-1; again P4-2, who took an `ok: true` diff for a write)
+  nothing changed on disk. (P2-1; again P4-2 and P5-3, who took an `ok: true` diff for a write)
 - **v2: fixed.** `tx_commit.commit_plan` previews return `"applied": False` explicitly.
 - **Fix (v1 only):** add `applied: false` / `dry_run: true` to preview payloads.
 

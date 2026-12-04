@@ -64,7 +64,7 @@ def repair_imports(store: GraphStore, reg: PackRegistry) -> set[str]:
         add, drop = want - have, have - want
         if not add and not drop:
             continue
-        with store.lock, write_tx(store):
+        with write_tx(store):
             conn = current_conn(store)
             for t in sorted(drop):
                 conn.execute(

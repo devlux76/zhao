@@ -392,8 +392,7 @@ def prepare_commit(
 def execute_commit(repo: Repo, prepared: PreparedCommit, *, apply: bool) -> dict[str, Any]:
     """Re-verify pre-images, then preview or atomically apply a prepared plan.
 
-    The caller holds the committer section (the store's writer lock), not
-    ``repo.store.lock``. The section serializes validate-then-apply and records each
+    The caller holds the committer section (the store's writer lock). The section serializes validate-then-apply and records each
     applied commit; this function takes it again, which is an RLock re-entry.
     """
     c = committer.committer_for(repo.store)

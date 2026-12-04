@@ -25,9 +25,9 @@ def test_container_check_runs_outside_store_lock(tmp_path, monkeypatch):
         got: dict[str, bool] = {}
 
         def try_lock() -> None:
-            got["acquired"] = repo.store.lock.acquire(blocking=False)
+            got["acquired"] = repo.store.writer_lock.acquire(blocking=False)
             if got["acquired"]:
-                repo.store.lock.release()
+                repo.store.writer_lock.release()
 
         worker = threading.Thread(target=try_lock)
         worker.start()
@@ -56,7 +56,7 @@ def test_prepare_then_execute_matches_commit_plan(tmp_path):
 
     prepared, refusal = tx_commit.prepare_commit(left, [_plan(old, new)], pack_registry=reg)
     assert refusal is None and prepared is not None
-    with left.store.lock:
+    with left.store.writer_lock:
         manual = tx_commit.execute_commit(left, prepared, apply=True)
     direct = tx_commit.commit_plan(right, [_plan(old, new)], apply=True, pack_registry=reg)
 
@@ -73,7 +73,7 @@ def test_prepare_then_execute_matches_commit_plan(tmp_path):
     # Preview through the same seam matches the direct preview exactly.
     prepared, _ = tx_commit.prepare_commit(right, [_plan(new, old)], pack_registry=reg)
     assert prepared is not None
-    with right.store.lock:
+    with right.store.writer_lock:
         preview = tx_commit.execute_commit(right, prepared, apply=False)
     assert preview == tx_commit.commit_plan(right, [_plan(new, old)], pack_registry=reg)
 

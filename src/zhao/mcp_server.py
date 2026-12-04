@@ -61,12 +61,11 @@ def _run(
     if repo is None:
         return err  # type: ignore[return-value]
     try:
-        with ms.repo_lock(repo):
-            if read:
-                with store.read_view(repo.store):
-                    res = fn(repo)
-            else:
+        if read:
+            with store.read_view(repo.store):
                 res = fn(repo)
+        else:
+            res = fn(repo)
     except nav.NavError as exc:
         return ms.nav_error_result(exc)
     except store.StoreLockedError as exc:
@@ -84,7 +83,7 @@ def _run(
 def activate_repo(ctx: Context, path: str) -> CallToolResult:
     try:
         repo = ms.activate(ctx, path, nav.state_dir_default())
-        with ms.repo_lock(repo), store.read_view(repo.store):
+        with store.read_view(repo.store):
             payload: dict[str, Any] = {"repo": str(repo.root), **nav.status(repo)}
     except nav.NavError as exc:
         return ms.nav_error_result(exc)
@@ -113,7 +112,7 @@ def status(ctx: Context, root: str | None = None) -> CallToolResult:
         return ms.ok_result(
             {**empty, **plugins.registry().status(), "surface": SURFACE, "repo": None, "roots": roots}
         )
-    with ms.repo_lock(repo), store.read_view(repo.store):
+    with store.read_view(repo.store):
         body = nav.status(repo)
     return ms.ok_result({**body, "surface": SURFACE, "repo": str(repo.root), "roots": roots})
 
@@ -329,13 +328,13 @@ def rename(
 
 
 def _undo_recorded(repo: nav.Repo, rels: frozenset[str], undo: Callable[[], Any]) -> Any:
-    """Run an applied undo under the store lock and record it in commit history.
+    """Run an applied undo inside the committer section and record it in commit history.
 
     The undo is a commit like any other: recording it lets read-set checks see
     that the rels (and the names they define or reference) changed.
     """
     cm = committer.committer_for(repo.store)
-    with repo.store.lock, cm.section():
+    with cm.section():
         before = committer.names_for(repo.store, rels)
         res = undo()
         if res.ok:

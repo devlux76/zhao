@@ -4,7 +4,8 @@ The MCP server may serve several clients in one process, so the active repo
 lives on the CONNECTION (the SDK's per-connection ``state`` dict), never in a
 process global. Repos are shared by canonical root with a refcount: one store
 never has two live Ladybug handles, yet two sessions can work on one repo; the
-shared handle's ``store.lock`` (an ``RLock``) serialises every tool call.
+reads run on snapshots; writes serialize on the shared handle's
+``store.writer_lock`` (an ``RLock``).
 
 ``activate`` atomically records each canonical root in
 ``<state_dir>/activated_roots.json`` so ephemeral stdio clients (one short-lived
@@ -285,11 +286,6 @@ def status_repo(
     return repo, active_roots(state_dir)
 
 
-def repo_lock(repo: nav.Repo) -> threading.RLock:  # type: ignore[valid-type]
-    """The per-repo ``RLock`` serialising every tool call on a shared handle."""
-    return repo.store.lock  # type: ignore[return-value]
-
-
 def _release(key: str) -> None:
     """Drop one session's claim on a shared repo; close it at refcount zero."""
     with _LOCK:
@@ -357,5 +353,5 @@ def activate(
 __all__ = [
     "AmbiguousRootError", "activate", "active_roots", "conn_state", "current_active",
     "deactivate", "error_result", "get_active", "nav_error_result", "ok_result",
-    "repo_lock", "set_transport_mode", "status_repo", "tx_result",
+    "set_transport_mode", "status_repo", "tx_result",
 ]

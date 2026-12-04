@@ -39,8 +39,8 @@ def test_two_clients_outline_concurrently(tmp_path, monkeypatch):
     with serve_http(demo_registry()) as url:
         results = asyncio.run(both(url))
     assert len(rec.intervals("outline")) == 2
-    # Same-repo tool calls are serialized by the repo lock: never more than one in flight.
-    assert rec.max_concurrency("outline") == 1
+    # Same-repo reads run on snapshots (no repo lock): both calls are in flight at once.
+    assert rec.max_concurrency("outline") == 2
     assert all(not err for err, _ in results), results
 
 

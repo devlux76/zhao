@@ -102,7 +102,7 @@ def test_stale_plan_refused_when_read_name_gets_new_caller(tmp_path):
         pack_registry=reg,
     )
     assert other["applied"] is True
-    with repo.store.lock:
+    with repo.store.writer_lock:
         res = tx_commit.execute_commit(repo, prepared, apply=True)
     assert res["ok"] is False and res["applied"] is False
     err = res["error"]
@@ -142,7 +142,7 @@ def test_stale_plan_applies_when_other_commit_touches_no_read_name(tmp_path):
         pack_registry=reg,
     )
     assert other["applied"] is True
-    with repo.store.lock:
+    with repo.store.writer_lock:
         res = tx_commit.execute_commit(repo, prepared, apply=True)
     assert res["ok"] is True and res["applied"] is True
     assert (repo.root / "a.demo").read_bytes() == new

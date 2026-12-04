@@ -1,7 +1,7 @@
 """Acceptance tests for same-repo read concurrency over HTTP (#199, phase 5).
 
-Tests marked xfail(strict=True) describe behaviour that the phase-5 fix has not
-implemented yet; the marker must be removed once the fix lands.
+Same-repo reads run on snapshots (no repo lock), so they overlap; the reader
+pool honours ZHAO_READ_CONCURRENCY.
 """
 
 from __future__ import annotations
@@ -27,7 +27,6 @@ def _state_dir(tmp_path, monkeypatch):
     monkeypatch.setenv("ZHAO_STATE_DIR", str(tmp_path / "state"))
 
 
-@pytest.mark.xfail(strict=True, reason="#199 phase 5: same-repo read tools overlap instead of queueing behind the repo lock")
 def test_same_repo_reads_overlap(tmp_path, monkeypatch):
     root = demo_repo(tmp_path, n_files=8)
     rec = IntervalRecorder()
@@ -92,7 +91,6 @@ def test_reads_overlap_across_tools_and_clients_all_succeed(tmp_path):
             assert body == baseline[tool][1], tool
 
 
-@pytest.mark.xfail(strict=True, reason="#199 phase 5: ZHAO_READ_CONCURRENCY caps same-repo read concurrency")
 def test_read_concurrency_limit_honoured(tmp_path, monkeypatch):
     monkeypatch.setenv("ZHAO_READ_CONCURRENCY", "4")
     root = demo_repo(tmp_path, n_files=8)

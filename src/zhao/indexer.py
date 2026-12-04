@@ -422,7 +422,7 @@ def index_repo(
     """Index ``repo_root`` into ``store`` (cold bulk on empty store, else incremental)."""
     reg = default_registry() if pack_registry is None else pack_registry
     root = canonical_root(repo_root)
-    with store.lock:
+    with store.writer_lock:
         store.root = root
         sync_pack_stamps(store, reg)
         walked = walk_repo_stats(root, reg)
@@ -577,7 +577,7 @@ def index_paths(
     """Targeted incremental reindex for Zhao self-writes (no full-repo disk scan)."""
     reg = default_registry() if pack_registry is None else pack_registry
     root = canonical_root(repo_root)
-    with store.lock, write_tx(store):
+    with write_tx(store):
         store.root = root
         sync_pack_stamps(store, reg)
         stored = file_map(store)
@@ -686,17 +686,16 @@ def stale_files(
     """Repo-relative paths whose on-disk state differs from ``store``."""
     reg = default_registry() if pack_registry is None else pack_registry
     root = canonical_root(repo_root)
-    with store.lock:
-        walked = walk_repo_stats(root, reg)
-        stored = file_map(store)
-        walk_map = {rel: (mt, sz) for rel, mt, sz in walked}
-        stale = set(stored) ^ set(walk_map)
-        for rel in set(stored) & set(walk_map):
-            try:
-                digest = hashlib.sha256(fsio.contained_read(root, rel)).hexdigest()
-            except OSError:
-                stale.add(rel)
-                continue
-            if digest != stored[rel][0]:
-                stale.add(rel)
-        return sorted(stale)
+    walked = walk_repo_stats(root, reg)
+    stored = file_map(store)
+    walk_map = {rel: (mt, sz) for rel, mt, sz in walked}
+    stale = set(stored) ^ set(walk_map)
+    for rel in set(stored) & set(walk_map):
+        try:
+            digest = hashlib.sha256(fsio.contained_read(root, rel)).hexdigest()
+        except OSError:
+            stale.add(rel)
+            continue
+        if digest != stored[rel][0]:
+            stale.add(rel)
+    return sorted(stale)

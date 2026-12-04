@@ -185,10 +185,6 @@ class GraphStore:
     versions: VersionStore = field(default_factory=VersionStore)
     _active_gens: Counter = field(default_factory=Counter)
 
-    @property
-    def lock(self) -> threading.RLock:  # transitional alias, removed in #199 phase 5 step 2
-        return self.writer_lock
-
 
 def read_pool_size() -> int:
     """Reader-connection count: ``ZHAO_READ_CONCURRENCY`` if positive, else a CPU-based default."""
@@ -786,10 +782,21 @@ def _snap_view(snap: Snapshot, field_name: str, build: Callable[[], dict]) -> ty
     return types.MappingProxyType(value)
 
 
+def _unbound_reader(store: GraphStore) -> bool:
+    """True for a thread outside read_view/write_tx once readers exist.
+
+    Store-level caches belong to the writer (it invalidates them inside write_tx). Such a thread
+    builds a fresh map from committed data instead of filling a cache the writer may be replacing.
+    """
+    return getattr(store._tls, "mode", None) is None and store.readers is not None
+
+
 def file_map(store: GraphStore) -> dict[str, tuple[str, int, int]]:
     snap = current_snapshot(store)
     if snap is not None:
         return _snap_view(snap, "files", lambda: _build_file_map(store))
+    if _unbound_reader(store):
+        return _build_file_map(store)
     if store._file_cache is None:
         store._file_cache = _build_file_map(store)
     return store._file_cache
@@ -799,6 +806,8 @@ def file_meta_map(store: GraphStore) -> dict[str, tuple[str, str]]:
     snap = current_snapshot(store)
     if snap is not None:
         return _snap_view(snap, "meta", lambda: _build_file_meta(store))
+    if _unbound_reader(store):
+        return _build_file_meta(store)
     if store._meta_cache is None:
         store._meta_cache = _build_file_meta(store)
     return store._meta_cache
@@ -808,6 +817,8 @@ def defs_map(store: GraphStore) -> dict[str, list[tuple[int, str]]]:
     snap = current_snapshot(store)
     if snap is not None:
         return _snap_view(snap, "defs", lambda: _build_defs(store))
+    if _unbound_reader(store):
+        return _build_defs(store)
     if store._defs_cache is None:
         store._defs_cache = _build_defs(store)
     return store._defs_cache
@@ -817,6 +828,8 @@ def name_path_map(store: GraphStore) -> dict[str, list[int]]:
     snap = current_snapshot(store)
     if snap is not None:
         return _snap_view(snap, "names", lambda: _build_names(store))
+    if _unbound_reader(store):
+        return _build_names(store)
     if store._np_cache is None:
         store._np_cache = _build_names(store)
     return store._np_cache
