@@ -75,6 +75,7 @@ zhao/
   repos/<repo-id>/          # repo-id = hash of canonical repo root
     ladybug/                # embedded graph + FTS + vector store
     journal.db              # SQLite undo journal
+    tx.db                   # SQLite transaction store (staged edits, op log, read sets)
     config.toml             # resolved repo config snapshot
   config.toml               # global defaults
 ```
@@ -102,10 +103,42 @@ contract = "eg2-768"            # model contract version
 
 ## 4. Concurrency
 
-Reads concurrent; writes serialize per repo behind a lock; the indexer shares
-the lock for store transactions (single-writer — Ladybug's model). A write in
-flight blocks re-indexing of its files until commit. Ladybug concurrent writes
-are experimental upstream; we do not rely on them ([storage.md](storage.md)).
+One server process serves many agents (MCP streamable HTTP) or one (stdio).
+The model is Postgres-shaped: **readers never wait for writers, writers never
+wait for readers, and writes are optimistic.** Design and rationale:
+[specs/http-concurrency.md](specs/http-concurrency.md) (#199).
+
+- **Snapshot reads.** Every read tool runs in `store.read_view`: a pooled
+  Ladybug connection inside `BEGIN TRANSACTION READ ONLY`, bound to the
+  immutable `Snapshot` (generation, file/def/name maps, memo) that was current
+  when the call started. A read sees one consistent generation even while a
+  commit lands. Bytes a snapshot still needs after a commit overwrote them are
+  kept in the `VersionStore` until no live reader's generation can need them
+  (the analogue of Postgres's xmin horizon).
+- **One writer at a time.** All graph and file mutation serializes on the
+  store's `writer_lock`: the outermost `write_tx`, the committer section
+  (verify pre-images → journal → atomic writes → reindex → publish), undo,
+  and full reindex. A commit is one graph transaction, published with the next
+  `Snapshot` under `publish_lock` (held for microseconds).
+- **Optimistic writes.** Write tools plan inside a read view, with no lock
+  held, then commit under the writer lock. The committer re-verifies every
+  pre-image on disk and checks the plan's **read set** against the
+  `CommitRecord` history since the plan's base generation. A conflict is
+  refused (`stale_revision`, with `reason: read_set_changed` and what changed),
+  never misapplied. Rename and non-forced delete carry the names they depend
+  on, so a caller added concurrently refuses them (write skew).
+- **Checks run outside the lock.** `check=true` container checks run during
+  planning, in parallel with other reads and writes.
+- **Transactions.** `begin_transaction` takes no lock; edits with `tx=…` stage
+  into a per-repo SQLite tx store (`tx.db`) without touching disk, and
+  `commit_transaction` lands the final state as one journal batch through the
+  same committer. A failed commit leaves the transaction open with typed
+  conflicts. See [tool-surface.md](tool-surface.md) §3.1.
+- **Limits.** `ZHAO_READ_CONCURRENCY` (reads, and the reader-pool size),
+  `ZHAO_WRITE_CONCURRENCY`, `ZHAO_CHECK_CONCURRENCY` cap concurrent work;
+  `status` reports their occupancy.
+
+Measured effect: [eval/b5/results-concurrency.md](../eval/b5/results-concurrency.md).
 
 ## 5. Failure model
 

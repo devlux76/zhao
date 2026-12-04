@@ -32,8 +32,43 @@ Cautions (accepted with eyes open):
   store lock covers the open handle). A normal opener therefore cannot enter the
   quarantine window and recreate the store while recovery has the old database
   renamed aside; its wait is bounded and expires as `store_locked`.
-- Concurrent writes experimental upstream — our single-writer indexer doesn't
-  need them.
+- Concurrent writes experimental upstream — we never use them: one writer per
+  store (`writer_lock`), many readers.
+
+### 1.1 Connections, transactions and snapshots (#199)
+
+Measured on the 0.22 pin: a `Database` serves several `Connection`s; queries
+release the GIL; `BEGIN TRANSACTION READ ONLY` gives a consistent MVCC snapshot;
+a second concurrent writer is refused at once; a nested `BEGIN` raises **and
+aborts the outer transaction** (so nesting is counted in Python, never sent);
+FTS works on extra connections.
+
+- `store.conn` is the **writer** connection. `write_tx(store)` takes
+  `writer_lock`, opens one explicit transaction (nested blocks are counted),
+  and on exit builds the next `Snapshot`, then commits and swaps it in under
+  `publish_lock`. `replace_file`, `remove_file`, `set_resolved` and the
+  pack-stamp writes all run inside it, so a multi-file commit becomes visible
+  at once, never file by file.
+- `store.readers` is a LIFO `ReaderPool` (`ZHAO_READ_CONCURRENCY`
+  connections). `read_view(store)` checks one out, opens
+  `BEGIN TRANSACTION READ ONLY`, and binds it and the current `Snapshot` to the
+  thread; `rows()` called outside any view opens a short one itself. Closing
+  the store drains checked-out readers (bounded).
+- `Snapshot` is immutable: generation, file/meta/def/name maps (lazily built
+  once per generation under `snap.lock`) and a memo for resolver caches.
+  Store-level caches belong to the writer only.
+- `VersionStore` keeps file bytes that a commit overwrote while a reader at an
+  older generation may still read them; it prunes to the oldest live reader's
+  generation (never past the published one) under a byte cap
+  (`ZHAO_VERSION_BYTES`).
+- The committer (`zhao.committer`) records a `CommitRecord(gen, batch_id,
+  paths, names)` per commit in a bounded ring (`ZHAO_COMMIT_HISTORY`, default
+  4096); plans made at an older generation are validated against it.
+- `epoch` is a fresh token per open: generations restart at each open, so a
+  transaction's `base_gen` is only comparable within the same epoch.
+- Beside the journal, `tx.db` (SQLite) holds open transactions: pinned base
+  bytes, staged bytes, the op log, read sets; idle ones expire
+  (`ZHAO_TX_IDLE_TTL`) and are swept on open.
 - Columnar heart is analytical; our shape is point lookups + bounded BFS +
   frequent small writes. Upstream added lookup joins and low-latency work for
   this; **prove it in the B5 gate and the M0 spike smoke test**
