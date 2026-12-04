@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import threading
+
 from zhao import committer, mcp_server, rename, tx, tx_commit
 
 from tests.core.test_rename import RenameDemoPack, _reg, _setup
@@ -17,12 +19,21 @@ def _racing(real, repo, reg, path, pre, post):
 
     def wrapper(*args, **kwargs):
         out = real(*args, **kwargs)
-        tx_commit.commit_plan(
-            repo,
-            [tx_commit.PlannedWrite(path=path, pre_image=pre, post_image=post)],
-            apply=True,
-            pack_registry=reg,
+        # Commit from another thread: the planner may be running inside a read view.
+        done: dict = {}
+        t = threading.Thread(
+            target=lambda: done.update(
+                tx_commit.commit_plan(
+                    repo,
+                    [tx_commit.PlannedWrite(path=path, pre_image=pre, post_image=post)],
+                    apply=True,
+                    pack_registry=reg,
+                )
+            )
         )
+        t.start()
+        t.join(10)
+        assert done.get("applied") is True, done
         return out
 
     return wrapper

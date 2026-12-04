@@ -452,9 +452,10 @@ def _run_structural(
     *,
     read_names: Sequence[str] = (),
 ) -> dict[str, Any]:
-    with repo.store.lock:
+    with store.read_view(repo.store):
         reg = plugins.registry() if pack_registry is None else pack_registry
-        base_gen = repo.store._gen if read_names else None
+        snap = store.current_snapshot(repo.store)
+        base_gen = ((snap.gen if snap is not None else repo.store._gen) if read_names else None)
         try:
             rel, disk_path = paths.resolve_target(repo.root, path)
         except paths.OutsideRepoError as exc:
@@ -470,10 +471,10 @@ def _run_structural(
         if err is not None or post is None:
             return err  # type: ignore[return-value]
         plan = PlannedWrite(rel, source, post, expected_revision=live_rev)
-        return tx_commit.commit_plan(
-            repo, [plan], apply=apply, check=check, pack_registry=reg, extra={"revision": live_rev},
-            base_gen=base_gen, read_names=read_names,
-        )
+    return tx_commit.commit_plan(
+        repo, [plan], apply=apply, check=check, pack_registry=reg, extra={"revision": live_rev},
+        base_gen=base_gen, read_names=read_names,
+    )
 
 
 # --- public transaction API ------------------------------------------------
@@ -486,12 +487,12 @@ def create_file(
     pack_registry: PackRegistry | None = None,
 ) -> dict[str, Any]:
     """Create a new file (or overwrite when ``overwrite=True``)."""
-    with repo.store.lock:
+    with store.read_view(repo.store):
         reg = plugins.registry() if pack_registry is None else pack_registry
         plan, err = _plan_create_file(repo, path, content, overwrite, revision=revision)
         if err is not None or plan is None:
             return err  # type: ignore[return-value]
-        return tx_commit.commit_plan(repo, [plan], apply=apply, check=check, pack_registry=reg)
+    return tx_commit.commit_plan(repo, [plan], apply=apply, check=check, pack_registry=reg)
 
 
 def text_edit(
@@ -500,7 +501,7 @@ def text_edit(
     apply: bool = False, check: bool = False, pack_registry: PackRegistry | None = None,
 ) -> dict[str, Any]:
     """Pack-free exact literal replacement with self-contained revision pinning."""
-    with repo.store.lock:
+    with store.read_view(repo.store):
         reg = plugins.registry() if pack_registry is None else pack_registry
         try:
             rel, disk_path = paths.resolve_target(repo.root, path)
@@ -517,7 +518,7 @@ def text_edit(
         if err is not None or post is None:
             return err  # type: ignore[return-value]
         plan = PlannedWrite(rel, source, post, expected_revision=live_rev)
-        return tx_commit.commit_plan(repo, [plan], apply=apply, check=check, pack_registry=reg, extra={"revision": live_rev})
+    return tx_commit.commit_plan(repo, [plan], apply=apply, check=check, pack_registry=reg, extra={"revision": live_rev})
 
 
 def replace_body(
@@ -563,7 +564,7 @@ def apply_batch(
     apply: bool = False, check: bool = False, pack_registry: PackRegistry | None = None,
 ) -> dict[str, Any]:
     """Atomically apply a heterogeneous single- or multi-file batch of edits."""
-    with repo.store.lock:
+    with store.read_view(repo.store):
         if not edits:
             return error_envelope("empty_batch", "edit batch is empty")
         reg = plugins.registry() if pack_registry is None else pack_registry
@@ -707,7 +708,7 @@ def apply_batch(
                             ],
                         )
 
-        return tx_commit.commit_plan(repo, plans, apply=apply, check=check, pack_registry=reg)
+    return tx_commit.commit_plan(repo, plans, apply=apply, check=check, pack_registry=reg)
 
 
 __all__ = ["apply_batch", "create_file", "delete", "insert_adjacent", "replace_body", "text_edit"]

@@ -60,14 +60,13 @@ class Committer:
         """Why a plan made at ``base_gen`` is stale, or None if its reads still hold."""
         if base_gen is None:
             return None
-        if (
-            len(self.history) == self.history.maxlen
-            and self.history[0].gen > base_gen + 1
-        ):
+        # Copy first: previews check without the section while a commit may append.
+        hist = tuple(self.history)
+        if len(hist) == self.history.maxlen and hist[0].gen > base_gen + 1:
             return {"reason": "history_truncated"}
         rp = frozenset(read_paths)
         rn = frozenset(read_names)
-        for rec in self.history:
+        for rec in hist:
             if rec.gen <= base_gen:
                 continue
             hit_paths = rec.paths & rp

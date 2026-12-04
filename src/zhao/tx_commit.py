@@ -633,6 +633,9 @@ def commit_plan(
     if prepared is None:
         assert refusal is not None
         return refusal
+    if not apply:
+        # A preview writes nothing, so it does not take the committer section.
+        return _execute_commit_locked(repo, prepared, apply=False, c=committer.committer_for(repo.store))
     with committer.committer_for(repo.store).section():
         return execute_commit(repo, prepared, apply=apply)
 

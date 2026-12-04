@@ -213,7 +213,7 @@ def _plan_rename(
     def fail(code: str, msg: str, **kw: Any) -> tuple[None, dict[str, Any]]:
         return None, _refusal(code, msg, applied_key=applied_key, **kw)
 
-    with repo.store.lock:
+    with store.read_view(repo.store):
         try:
             rel, disk_path = paths.resolve_target(repo.root, str(path))
         except paths.OutsideRepoError as exc:
