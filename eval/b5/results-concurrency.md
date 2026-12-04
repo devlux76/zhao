@@ -88,3 +88,52 @@ fast failure path, not a commit, and are not a usable write baseline. Run (b2) g
 - After the fix, expect throughput to rise with N at least until the 4 vCPUs saturate,
   p50 to stay near the N=1 value for reads, and (c) to improve for reads while writes stay
   serialized per file.
+
+## After phase 5 (unlock): reads on snapshots, one writer lock
+
+Same machine (4 vCPU), same driver. Raw JSON: `concurrency-p5-*.json`. The classifier now
+also reads the nested `error.code` that write tools return, so optimistic refusals count
+as `stale_revision`, not errors. (Before the unlock, no write ever ran concurrently, so
+none occurred.)
+
+### (a) reads only, 400 ops
+
+| clients | ops | wall s | ops/s | p50 ms | p95 ms | p99 ms | errors | stale_revision |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 1 | 400 | 2.797 | 143.0 | 6.54 | 9.4 | 10.98 | 0 | 0 |
+| 4 | 400 | 2.241 | 178.5 | 21.83 | 29.04 | 32.33 | 0 | 0 |
+| 16 | 400 | 2.086 | 191.8 | 81.02 | 111.72 | 129.69 | 0 | 0 |
+| 64 | 400 | 2.271 | 176.1 | 359.65 | 442.99 | 453.94 | 0 | 0 |
+
+### (b2) 10% writes, 0.01 s stub check, 400 ops
+
+| clients | ops | wall s | ops/s | p50 ms | p95 ms | p99 ms | errors | stale_revision |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 1 | 400 | 3.63 | 110.2 | 6.37 | 30.57 | 38.96 | 0 | 0 |
+| 4 | 400 | 2.308 | 173.3 | 14.77 | 86.7 | 123.54 | 0 | 1 |
+| 16 | 400 | 2.685 | 149.0 | 48.0 | 523.99 | 770.17 | 0 | 5 |
+| 64 | 400 | 2.412 | 165.8 | 236.8 | 1012.4 | 1388.17 | 0 | 6 |
+
+### (c) 10% writes, 0.5 s check stub, 200 ops
+
+| clients | ops | wall s | ops/s | p50 ms | p95 ms | p99 ms | errors | stale_revision |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 1 | 200 | 12.601 | 15.9 | 6.12 | 521.49 | 524.56 | 0 | 0 |
+| 4 | 200 | 3.283 | 60.9 | 10.91 | 530.32 | 569.02 | 0 | 1 |
+| 16 | 200 | 3.555 | 56.3 | 49.63 | 586.92 | 741.08 | 0 | 2 |
+| 64 | 200 | 1.983 | 100.9 | 356.21 | 1126.26 | 1331.09 | 0 | 0 |
+
+### What changed
+
+- **Slow checks no longer stall the server (c).** Checks run outside the writer lock, so
+  throughput rises with N (15 → 101 ops/s, 6×) and wall time drops from ~12 s to 2–3.5 s.
+  p50 at N=16 falls from 1141 ms to 50 ms: reads no longer queue behind a check.
+- **Cheap reads (a) are bound by something else.** Throughput rises only ~10–25% and p50
+  still grows with N. The repo lock is gone, so the remaining queue is per-request Python
+  work under the GIL (MCP/JSON handling and the harness's own clients share one process
+  on 4 vCPUs). Ladybug queries release the GIL; protocol handling does not. A
+  multi-process client run or free-threaded 3.14t would show the ceiling without the
+  harness in the way.
+- **Optimistic writes refuse instead of waiting.** The few `stale_revision`s in (b2)/(c)
+  are two writers on the same file while a check ran: the later commit is refused (no
+  lost update), as designed. Phase 6 transactions return the reason and let the agent retry.

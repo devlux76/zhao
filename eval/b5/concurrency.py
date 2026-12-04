@@ -84,7 +84,12 @@ def _pick(rng: random.Random, files: int, write_ratio: float) -> tuple[str, dict
 
 def _classify(is_error: bool, body: Any) -> str:
     """Map one tool result to ok, stale_revision or error."""
-    code = body.get("error_code") if isinstance(body, dict) else None
+    code = None
+    if isinstance(body, dict):
+        code = body.get("error_code")
+        err = body.get("error")
+        if code is None and isinstance(err, dict):
+            code = err.get("code")  # write tools nest the code: {"error": {"code": ...}}
     if code == "stale_revision":
         return "stale_revision"
     if is_error or code:
