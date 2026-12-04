@@ -16,7 +16,7 @@ from typing import Any
 from mcp.server.mcpserver import Context, MCPServer
 from mcp.types import CallToolResult, ToolAnnotations
 
-from zhao import __version__, checks, indexer, journal, nav, paths, plugins, store, tx
+from zhao import __version__, checks, committer, indexer, journal, nav, paths, plugins, store, tx
 from zhao import mcp_session as ms
 from zhao import rename as rename_lib
 
@@ -328,6 +328,22 @@ def rename(
     return _run(ctx, root, go, write=True)
 
 
+def _undo_recorded(repo: nav.Repo, rels: frozenset[str], undo: Callable[[], Any]) -> Any:
+    """Run an applied undo under the store lock and record it in commit history.
+
+    The undo is a commit like any other: recording it lets read-set checks see
+    that the rels (and the names they define or reference) changed.
+    """
+    cm = committer.committer_for(repo.store)
+    with repo.store.lock, cm.section():
+        before = committer.names_for(repo.store, rels)
+        res = undo()
+        if res.ok:
+            after = committer.names_for(repo.store, rels)
+            cm.record(committer.CommitRecord(repo.store._gen, res.batch_id, rels, before | after))
+        return res
+
+
 def _undo(repo: nav.Repo, path: str | None, batch_id: str | None, apply: bool) -> dict[str, Any]:
     j = repo.open_journal()
     try:
@@ -341,12 +357,17 @@ def _undo(repo: nav.Repo, path: str | None, batch_id: str | None, apply: bool) -
             targets = [str(paths.resolve_target(repo.root, p)[1]) for p in batch]
             res = journal.peek_batch(j, repo.root, batch_id)
             if res.ok and apply:
-                res = journal.undo_batch(j, repo.root, batch_id, store=repo.store)
+                rels = frozenset(batch)
+                res = _undo_recorded(
+                    repo, rels, lambda: journal.undo_batch(j, repo.root, batch_id, store=repo.store)
+                )
         elif path:
             rel, target = paths.resolve_target(repo.root, path)
             targets = [str(target)]
             if apply:
-                res = journal.undo_last(j, repo.root, rel, store=repo.store)
+                res = _undo_recorded(
+                    repo, frozenset({rel}), lambda: journal.undo_last(j, repo.root, rel, store=repo.store)
+                )
             else:
                 res = journal.peek_last(j, repo.root, rel)
         else:

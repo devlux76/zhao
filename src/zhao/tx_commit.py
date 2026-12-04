@@ -614,10 +614,20 @@ def commit_plan(
     check: bool = False,
     pack_registry: PackRegistry | None = None,
     extra: Mapping[str, Any] | None = None,
+    base_gen: int | None = None,
+    read_paths: Sequence[str] = (),
+    read_names: Sequence[str] = (),
 ) -> dict[str, Any]:
     """Validate, preview, or atomically commit a multi-file transaction plan."""
     prepared, refusal = prepare_commit(
-        repo, plans, check=check, pack_registry=pack_registry, extra=extra
+        repo,
+        plans,
+        check=check,
+        pack_registry=pack_registry,
+        extra=extra,
+        base_gen=base_gen,
+        read_paths=read_paths,
+        read_names=read_names,
     )
     if prepared is None:
         assert refusal is not None

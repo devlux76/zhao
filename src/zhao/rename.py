@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from zhao import fsio, indexer, journal, paths, plugins, resolver, store, tx_commit
+from zhao import committer, fsio, indexer, journal, paths, plugins, resolver, store, tx_commit
 from zhao.nav import Repo
 from zhao.plugins import PackRegistry
 from zhao.sdk import (
@@ -614,6 +614,7 @@ def apply_rename(
 ) -> dict[str, Any]:
     """Apply a graph-checked cross-file symbol rename atomically."""
     reg = plugins.registry() if pack_registry is None else pack_registry
+    base_gen = repo.store._gen
     plan, err = _plan_rename(repo, path, name_path, new_name, revision, strict, reg, applied_key=True)
     if err is not None or plan is None:
         return err  # type: ignore[return-value]
@@ -624,6 +625,9 @@ def apply_rename(
     return tx_commit.commit_plan(
         repo, plans, apply=True, check=check, pack_registry=reg,
         extra={"sites": plan.sites, "warnings": plan.uncertainty, "uncertainty": plan.uncertainty, "candidates": []},
+        base_gen=base_gen,
+        read_paths=sorted(plan.sources),
+        read_names={committer.leaf(name_path), new_name},
     )
 
 

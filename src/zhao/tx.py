@@ -7,7 +7,7 @@ from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
-from zhao import journal, nav, paths, plugins, store, tx_commit
+from zhao import committer, journal, nav, paths, plugins, store, tx_commit
 from zhao.nav import Repo
 from zhao.plugins import PackRegistry
 from zhao.sdk import BODY_AMBIGUOUS, BODY_EMPTY, BODY_OK, whole_word_ranges
@@ -449,9 +449,12 @@ def _run_structural(
     repo: Repo, path: str, revision: str | None, apply: bool, check: bool,
     pack_registry: PackRegistry | None,
     planner: Callable[[str, bytes, list[dict[str, Any]], Any, PackRegistry], tuple[list[tuple[int, int, bytes]] | None, dict[str, Any] | None]],
+    *,
+    read_names: Sequence[str] = (),
 ) -> dict[str, Any]:
     with repo.store.lock:
         reg = plugins.registry() if pack_registry is None else pack_registry
+        base_gen = repo.store._gen if read_names else None
         try:
             rel, disk_path = paths.resolve_target(repo.root, path)
         except paths.OutsideRepoError as exc:
@@ -467,7 +470,10 @@ def _run_structural(
         if err is not None or post is None:
             return err  # type: ignore[return-value]
         plan = PlannedWrite(rel, source, post, expected_revision=live_rev)
-        return tx_commit.commit_plan(repo, [plan], apply=apply, check=check, pack_registry=reg, extra={"revision": live_rev})
+        return tx_commit.commit_plan(
+            repo, [plan], apply=apply, check=check, pack_registry=reg, extra={"revision": live_rev},
+            base_gen=base_gen, read_names=read_names,
+        )
 
 
 # --- public transaction API ------------------------------------------------
@@ -547,6 +553,7 @@ def delete(
     return _run_structural(
         repo, path, revision, apply, check, pack_registry,
         lambda rel, src, syms, pack, reg: _plan_delete_splices(repo, rel, src, syms, pack, reg, name_path, force),
+        read_names=() if force else (committer.leaf(name_path),),
     )
 
 

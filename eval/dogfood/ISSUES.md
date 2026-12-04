@@ -65,7 +65,7 @@ edit, no lost write and no spurious refusal.
 ### U7. `new_unresolved` false positive for nested helper functions
 - **v1:** after an edit, `new_unresolved` listed a call to a helper defined *inside* the same
   function (`_copy` nested in `_capture`) as pointing at nothing. Noise that trains agents to
-  ignore the warning. (P3-1)
+  ignore the warning. (P3-1; P4-3 again: closure params and lambda-captured names)
 - **v2: n/a for now.** v2's write results have no `new_unresolved` field. If it is ported, the
   resolver must see function-local definitions.
 
@@ -99,6 +99,15 @@ edit, no lost write and no spurious refusal.
   "Field required", and unknown keys are dropped silently.
 - **Fix:** reject unknown keys by name and suggest the nearest parameter
   (`old_text` -> did you mean `find`?).
+
+### U12. Rename on a pack without rename support says `unknown_target`
+- **v2 (found by P4-3 while writing tests against v2):** `apply_rename` with a pack that has no
+  rename hooks refuses `unknown_target: cannot locate definition name range ...`
+  (`rename.py`), which reads as "the symbol does not exist". The agent lost a round-trip
+  thinking its fixture was wrong.
+- **v2: yes.**
+- **Fix:** a distinct code (`unsupported_operation`, naming the pack) when the pack cannot supply
+  a name range, kept separate from a real missing symbol.
 
 ## Swarm / concurrency
 
