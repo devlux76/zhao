@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import threading
 import weakref
 from typing import Any, Mapping, Sequence
@@ -9,7 +10,7 @@ from typing import Any, Mapping, Sequence
 from zhao import fsio, journal, tx, tx_commit, txstore
 from zhao.plugins import PackRegistry
 
-__all__ = ["abort", "begin", "commit", "stage", "status", "tx_lock", "txstore_for"]
+__all__ = ["abort", "begin", "commit", "contention", "stage", "status", "tx_lock", "txstore_for"]
 
 _TXSTORE_LOCK = threading.Lock()
 _TX_LOCKS: "weakref.WeakValueDictionary[str, threading.RLock]" = weakref.WeakValueDictionary()
@@ -34,12 +35,42 @@ def txstore_for(repo: Any) -> txstore.TxStore:
             ts = repo.store._txstore
             if ts is None:
                 ts = txstore.open_txstore(repo.store_path)
+                txstore.sweep(ts)
                 repo.store._txstore = ts
     return ts
 
 
-def _envelope(exc: txstore.TxError, tx_id: str | None) -> dict[str, Any]:
-    return tx_commit.error_envelope(exc.code, str(exc), tx=tx_id)
+def _envelope(exc: txstore.TxError, tx_id: str | None, ts: txstore.TxStore | None = None) -> dict[str, Any]:
+    env = tx_commit.error_envelope(exc.code, str(exc), tx=tx_id)
+    if exc.code == "tx_expired" and tx_id is not None and ts is not None:
+        # Expired work stays visible: the combined diff is read from the pins, which outlive the tx.
+        diffs = []
+        for path, (_, before, staged) in sorted(txstore.files(ts, tx_id).items()):
+            if staged is not None and staged != (before or b""):
+                diffs.append(tx_commit.unified_diff(path, before or b"", staged))
+        env["diff"] = "".join(diffs)
+        env["tx_state"] = "expired"
+    return env
+
+
+def contention(repo: Any, tx_id: str | None, paths: Sequence[str]) -> list[dict[str, Any]]:
+    """Advisory overlap with other open txs on ``paths``; never carries another tx's token."""
+    ts = txstore_for(repo)
+    wanted = set(paths)
+    out: list[dict[str, Any]] = []
+    for info in txstore.open_txs(ts):
+        if info.tx == tx_id:
+            continue
+        overlap = sorted(wanted.intersection(txstore.files(ts, info.tx)))
+        if overlap:
+            out.append(
+                {
+                    "by": info.label,
+                    "tx_hint": hashlib.sha256(info.tx.encode()).hexdigest()[:8],
+                    "paths": overlap,
+                }
+            )
+    return out
 
 
 def begin(repo: Any, *, isolation: str = "snapshot", label: str | None = None) -> dict[str, Any]:
@@ -54,7 +85,7 @@ def begin(repo: Any, *, isolation: str = "snapshot", label: str | None = None) -
             epoch=repo.store.epoch,
         )
     except txstore.TxError as exc:
-        return _envelope(exc, None)
+        return _envelope(exc, None, ts)
     return {
         "ok": True,
         "tx": info.tx,
@@ -92,7 +123,7 @@ def _stage_locked(
         txstore.get(ts, tx_id)
         files = txstore.files(ts, tx_id)
     except txstore.TxError as exc:
-        return _envelope(exc, tx_id)
+        return _envelope(exc, tx_id, ts)
     overlay = {path: staged for path, (_, _, staged) in files.items() if staged is not None}
     plans, deleted, err = tx.plan_batch(
         repo, edits, pack_registry=pack_registry, overlay=overlay
@@ -108,7 +139,7 @@ def _stage_locked(
             ts, tx_id, tool, {"edits": [dict(e) for e in edits]}, [p.path for p in plans], deleted
         )
     except txstore.TxError as exc:
-        return _envelope(exc, tx_id)
+        return _envelope(exc, tx_id, ts)
     diff = "".join(
         tx_commit.unified_diff(p.path, p.pre_image or b"", p.post_image) for p in plans
     )
@@ -117,6 +148,7 @@ def _stage_locked(
         "applied": False,
         "staged": True,
         "tx": tx_id,
+        "contention": contention(repo, tx_id, [p.path for p in plans]),
         "op_index": op_index,
         "diff": diff,
         "validation": {
@@ -142,7 +174,7 @@ def status(repo: Any, tx_id: str, *, pack_registry: PackRegistry | None = None) 
         files = txstore.files(ts, tx_id)
         op_log = txstore.ops(ts, tx_id)
     except txstore.TxError as exc:
-        return _envelope(exc, tx_id)
+        return _envelope(exc, tx_id, ts)
     diffs: list[str] = []
     validation: dict[str, Any] = {}
     conflicts: list[dict[str, Any]] = []
@@ -174,6 +206,7 @@ def status(repo: Any, tx_id: str, *, pack_registry: PackRegistry | None = None) 
         ],
         "diff": "".join(diffs),
         "validation": validation,
+        "contention": contention(repo, tx_id, list(files)),
         "would_commit": not conflicts,
         "conflicts": conflicts,
     }
@@ -185,7 +218,7 @@ def abort(repo: Any, tx_id: str) -> dict[str, Any]:
     try:
         txstore.set_state(ts, tx_id, "aborted")
     except txstore.TxError as exc:
-        return _envelope(exc, tx_id)
+        return _envelope(exc, tx_id, ts)
     return {"ok": True, "tx": tx_id, "tx_state": "aborted"}
 
 
@@ -217,7 +250,7 @@ def _commit_locked(
         op_log = txstore.ops(ts, tx_id)
     except txstore.TxError as exc:
         state = exc.code[3:] if exc.code in ("tx_committed", "tx_aborted", "tx_expired") else None
-        return {**_envelope(exc, tx_id), "tx": tx_id, "tx_state": state}
+        return {**_envelope(exc, tx_id, ts), "tx": tx_id, "tx_state": state}
     all_ops = [o["op_index"] for o in op_log]
     plans = [
         tx_commit.PlannedWrite(path, base_bytes, staged, expected_revision=base_sha)
