@@ -73,8 +73,12 @@ milestone ([roadmap.md](roadmap.md)).
 
 ## 5. Dataset hygiene
 
-Permissive-licensed repos only (MIT/BSD/Apache); license recorded per instance;
-no copyleft in shipped fixtures; no private/internal code published. Fixtures
+Fixtures vendored into this repository: permissive (MIT/BSD/Apache) or our
+own; no copyleft in shipped fixtures; no private/internal code published.
+Repositories only *referenced* by manifest (url + pinned commit, fetched at
+run time, e.g. commit replay — [pack-plugin-split.md §7](specs/pack-plugin-split.md#7-deferred-commit-replay--pack-evaluation--tool-use-training-corpus)) may carry
+any OSI licence; we replay their changes, we don't relicense or vendor them.
+License recorded per instance either way. Fixtures
 versioned under `bench/` with ground-truth post-images + check commands;
 hermetic, deterministic, no network. Contamination note: SWE-bench may be in
 pretraining — report the novel refactor suite as primary generalization
