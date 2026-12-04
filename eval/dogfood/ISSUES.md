@@ -29,7 +29,7 @@ edit, no lost write and no spurious refusal.
 ### U2. Responses too verbose for agents (token cost)
 - `outline` returns `id`, `file`, byte ranges, `body_status`, revision data for every symbol;
   agents wanted name_path + kind + signature. Every apply returns the full diff, which grows
-  while a file is built up step by step. `inspect` returns `source` and `body` by default. (P1-T1, T2, T4, T5, T6)
+  while a file is built up step by step. `inspect` returns `source` and `body` by default. (P1-T1, T2, T4, T5, T6; P2-4)
 - **v2: yes.** `nav.outline` returns `_record` with all of `_SYMBOL_KEYS` for each symbol.
   `inspect` has `include_source`/`include_body`, but both default to true. Write results always
   carry `diff`.
@@ -53,6 +53,14 @@ edit, no lost write and no spurious refusal.
   nothing changed on disk. (P2-1)
 - **v2: fixed.** `tx_commit.commit_plan` previews return `"applied": False` explicitly.
 - **Fix (v1 only):** add `applied: false` / `dry_run: true` to preview payloads.
+
+### U6. No small edit inside one symbol
+- To change one line inside a function, agents must resend the whole body (`replace_body`) or
+  use file-wide `text_edit`, whose `find` must be unique in the whole file. P2-2 built bodies by
+  transforming `inspect` output in Python. (P2-2)
+- **v2: yes.** `tx.text_edit` is file-scoped; there is no `name_path` scope.
+- **Fix:** optional `name_path` on `text_edit` restricting the match to that symbol's byte range
+  (uniqueness then only needs to hold inside the symbol).
 
 ## Swarm / concurrency
 
