@@ -1,0 +1,12 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "zhao",
+  "version": "0.0.0",
+  "description": "Get a grip on your code. Zhao gives Command Code a structural map of your repository (definitions, call sites, impact) and controlled, previewed, journaled edits by symbol name instead of line numbers.",
+  "author": {
+    "name": "devlux76"
+  },
+  "homepage": "https://github.com/devlux76/zhao",
+  "repository": "https://github.com/devlux76/zhao",
+  "keywords": ["code-graph", "refactoring", "mcp", "structural-editing"]
+}

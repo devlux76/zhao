@@ -23,8 +23,9 @@ GUIDANCE = ADAPTER / "guidance.md"
 README = ADAPTER / "README.md"
 CLAUDE_SKILL = ROOT / "adapters" / "claude-code" / "skills" / "zhao" / "SKILL.md"
 CODEX_SKILL = ROOT / "adapters" / "codex" / "zhao" / "skills" / "zhao" / "SKILL.md"
+COMMAND_CODE_SKILL = ROOT / "adapters" / "command-code" / "skills" / "zhao" / "SKILL.md"
 # Every doc that describes Zhao behaviour to an agent; drift is checked in all of them.
-AGENT_DOCS = (SKILL, GUIDANCE, CLAUDE_SKILL, CODEX_SKILL)
+AGENT_DOCS = (SKILL, GUIDANCE, CLAUDE_SKILL, CODEX_SKILL, COMMAND_CODE_SKILL)
 
 
 def _pyproject() -> dict:
