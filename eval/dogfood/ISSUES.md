@@ -44,6 +44,9 @@ edit, no lost write and no spurious refusal.
 
 ### U4. `insert_adjacent position=after` makes the caller track the last anchor
 - Growing a file means remembering the last inserted name to keep order. (P1-T5)
+- A file with no symbols yet (only imports) has no anchor at all, and module-level constants or
+  imports can't be placed by `insert_adjacent`; agents fall back to `text_edit` on an import line.
+  (P4-3, P5-4, P6-1)
 - **v2: yes** (same API).
 - **Fix:** allow `position: "end_of_file"` / `"start_of_file"` with no `name_path`.
 
@@ -108,6 +111,11 @@ edit, no lost write and no spurious refusal.
 - **v2: yes.**
 - **Fix:** a distinct code (`unsupported_operation`, naming the pack) when the pack cannot supply
   a name range, kept separate from a real missing symbol.
+
+### U13. Write results disagree on `ok`
+- **v1:** `text_edit` returns `ok` and `applied`; `apply_batch` and `insert_adjacent` return only
+  `applied`, so a client checking `ok` reads a success as a failure. (P5-4, P6-1)
+- **v2: fixed.** Every `tx_commit` envelope carries `ok` (and `applied` on writes).
 
 ## Swarm / concurrency
 
