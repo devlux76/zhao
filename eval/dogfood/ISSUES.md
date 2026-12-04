@@ -50,7 +50,7 @@ edit, no lost write and no spurious refusal.
 ### U5. A preview doesn't say plainly that nothing was written
 - **v1:** `apply_batch` / `insert_adjacent` without `apply` return a normal-looking result (diff,
   `validation.ok: true`) with no explicit `applied: false`; the agent only noticed later that
-  nothing changed on disk. (P2-1)
+  nothing changed on disk. (P2-1; again P4-2, who took an `ok: true` diff for a write)
 - **v2: fixed.** `tx_commit.commit_plan` previews return `"applied": False` explicitly.
 - **Fix (v1 only):** add `applied: false` / `dry_run: true` to preview payloads.
 
@@ -90,6 +90,15 @@ edit, no lost write and no spurious refusal.
 - **v2: yes** (same `body_start`/`body` model; tool-surface docs don't define where a body
   starts relative to a docstring).
 - **Fix:** document it in `tool-surface.md`, and return `docstring` separately in `inspect`.
+
+### U11. Wrong argument names get a bare "required" refusal
+- **v1:** `text_edit` called with `old_text`/`new_text` (names common in other edit tools) got
+  `invalid_arguments: find, replace required`, with no hint that the unknown keys were the
+  problem. (P4-2)
+- **v2: yes.** FastMCP validates against the typed signature: missing `find`/`replace` report
+  "Field required", and unknown keys are dropped silently.
+- **Fix:** reject unknown keys by name and suggest the nearest parameter
+  (`old_text` -> did you mean `find`?).
 
 ## Swarm / concurrency
 

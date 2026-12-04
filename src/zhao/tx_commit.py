@@ -16,7 +16,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from zhao import checks, fsio, indexer, journal, paths, plugins, store
+from zhao import checks, committer, fsio, indexer, journal, paths, plugins, store
 from zhao.nav import Repo
 from zhao.plugins import PackRegistry
 
@@ -392,8 +392,18 @@ def prepare_commit(
 def execute_commit(repo: Repo, prepared: PreparedCommit, *, apply: bool) -> dict[str, Any]:
     """Re-verify pre-images, then preview or atomically apply a prepared plan.
 
-    The caller must hold ``repo.store.lock``.
+    The caller must hold ``repo.store.lock``. The committer section serializes
+    validate-then-apply and records each applied commit.
     """
+    c = committer.committer_for(repo.store)
+    with c.section():
+        return _execute_commit_locked(repo, prepared, apply=apply, c=c)
+
+
+def _execute_commit_locked(
+    repo: Repo, prepared: PreparedCommit, *, apply: bool, c: committer.Committer
+) -> dict[str, Any]:
+    """Body of :func:`execute_commit`; the committer section is held."""
     resolved = prepared.resolved
     combined_diff = prepared.combined_diff
     total_changed = prepared.total_changed
@@ -406,6 +416,14 @@ def execute_commit(repo: Repo, prepared: PreparedCommit, *, apply: bool) -> dict
     pre_err = _verify_pre_images(resolved, repo.root)
     if pre_err is not None:
         return pre_err
+
+    conflict = c.conflicts(prepared.base_gen, prepared.read_paths, prepared.read_names)
+    if conflict is not None:
+        return error_envelope(
+            "stale_revision",
+            "something this edit depended on changed since it was planned",
+            **conflict,
+        )
 
     if not apply:
         payload: dict[str, Any] = {
@@ -470,6 +488,8 @@ def execute_commit(repo: Repo, prepared: PreparedCommit, *, apply: bool) -> dict
             batch_id=pending[0]["batch_id"],
             paths=sorted({row["path"] for row in pending}),
         )
+    written_rels = [item.rel for item in to_write]
+    before = committer.names_for(repo.store, written_rels)
     written: list[_ResolvedPlan] = []
     try:
         journal.record_batch(j, batch_id, entries, committed=False, check=check_dict)
@@ -540,6 +560,15 @@ def execute_commit(repo: Repo, prepared: PreparedCommit, *, apply: bool) -> dict
             pack_registry=reg,
         )
     except Exception as exc:
+        # The bytes landed even though the graph did not catch up: publish a new generation
+        # and record the commit (with the pre-write names) so plans made earlier still see
+        # that these paths changed.
+        store.publish_snapshot(repo.store)
+        c.record(
+            committer.CommitRecord(
+                repo.store._gen, batch_id, frozenset(written_rels), before
+            )
+        )
         return {
             **error_envelope(
                 "reindex_failed",
@@ -551,6 +580,12 @@ def execute_commit(repo: Repo, prepared: PreparedCommit, *, apply: bool) -> dict
             "batch_id": batch_id,
         }
 
+    after = committer.names_for(repo.store, written_rels)
+    c.record(
+        committer.CommitRecord(
+            repo.store._gen, batch_id, frozenset(written_rels), before | after
+        )
+    )
     payload = {
         "ok": True,
         "applied": True,
