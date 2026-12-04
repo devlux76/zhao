@@ -7,7 +7,7 @@ import threading
 import weakref
 from typing import Any, Mapping, Sequence
 
-from zhao import fsio, journal, tx, tx_commit, txstore
+from zhao import fsio, journal, plugins, store, tx, tx_commit, txstore
 from zhao.plugins import PackRegistry
 
 __all__ = [
@@ -251,11 +251,18 @@ def commit(
     tx_id: str,
     *,
     check: bool = False,
+    rebase: bool = False,
     pack_registry: PackRegistry | None = None,
 ) -> dict[str, Any]:
-    """Validate the tx's final state and land it as one journal batch (spec §6.4)."""
+    """Validate the tx's final state and land it as one journal batch (spec §6.4).
+
+    ``rebase=True`` re-bases a refused tx onto the current committed state when every op
+    replays cleanly; otherwise the tx stays open and nothing is committed.
+    """
     with tx_lock(tx_id):
-        return _commit_locked(repo, tx_id, check=check, pack_registry=pack_registry)
+        return _commit_locked(
+            repo, tx_id, check=check, rebase=rebase, pack_registry=pack_registry
+        )
 
 
 def _commit_locked(
@@ -263,6 +270,7 @@ def _commit_locked(
     tx_id: str,
     *,
     check: bool,
+    rebase: bool,
     pack_registry: PackRegistry | None,
 ) -> dict[str, Any]:
     from zhao.sdk import whole_word_ranges
@@ -354,7 +362,10 @@ def _commit_locked(
         return {**res, "tx": tx_id, "tx_state": "committed"}
     conflicts = _refusal_conflicts(repo, res, files, op_log)
     if conflicts:
-        return _keep_open(ts, tx_id, _conflict_envelope(tx_id, conflicts))
+        return _refused_with_rebase(
+            repo, ts, tx_id, conflicts,
+            check=check, rebase=rebase, pack_registry=pack_registry,
+        )
     return _keep_open(ts, tx_id, {**res, "tx": tx_id, "tx_state": "open"})
 
 
@@ -422,4 +433,109 @@ def _keep_open(ts: txstore.TxStore, tx_id: str, payload: dict[str, Any]) -> dict
     except txstore.TxError:
         pass
     return payload
+
+
+_STRUCTURAL_OPS = frozenset({"replace_body", "insert_adjacent", "delete"})
+
+
+def _symbol_source(
+    rel: str, source: bytes | None, name_path: str, pack_registry: PackRegistry | None
+) -> bytes | None:
+    """Source bytes of one named symbol in ``source``; None when absent or unsupported."""
+    if source is None:
+        return None
+    pack = plugins.pack_for_path(rel, pack_registry)
+    if pack is None:
+        return None
+    for sym in store.extract_cached(pack, rel, source).symbols:
+        if sym.name_path == name_path:
+            return source[sym.start_byte:sym.end_byte]
+    return None
+
+
+def _symbol_changed(
+    repo: Any,
+    files: Mapping[str, tuple[str | None, bytes | None, bytes | None]],
+    edit: Mapping[str, Any],
+    pack_registry: PackRegistry | None,
+) -> bool:
+    """True when the symbol a structural edit touches differs from the tx's pinned base."""
+    rel = edit.get("path")
+    name_path = edit.get("name_path")
+    if not isinstance(rel, str) or not isinstance(name_path, str):
+        return True
+    base = files[rel][1] if rel in files else None
+    before = _symbol_source(rel, base, name_path, pack_registry)
+    after = _symbol_source(rel, _disk_bytes(repo, rel), name_path, pack_registry)
+    if before is None and after is None:
+        return False  # created inside this tx by an earlier op: nothing committed to race with
+    return before is None or after is None or before != after
+
+
+def _replay(
+    repo: Any, tx_id: str, *, pack_registry: PackRegistry | None = None
+) -> tuple[bool, dict[str, Any], dict[str, bytes | None], dict[str, bytes | None]]:
+    """Dry-run the tx's ops against the current committed state (spec §6.5).
+
+    Returns ``(ok, preview, new_pins, new_staged)``. ``new_pins`` maps each touched path to
+    its current committed bytes; ``new_staged`` maps it to the replayed post-image.
+    """
+    ts = txstore_for(repo)
+    files = txstore.files(ts, tx_id)
+    overlay: dict[str, bytes | None] = {}
+    new_pins: dict[str, bytes | None] = {}
+    replayed: list[int] = []
+    failed: list[dict[str, Any]] = []
+    for op in txstore.ops(ts, tx_id):
+        index = op["op_index"]
+        edits = op["args"].get("edits", [])
+        live = {path: data for path, data in overlay.items() if data is not None}
+        plans, _deleted, err = tx.plan_batch(
+            repo, edits, overlay=live, pack_registry=pack_registry
+        )
+        if err is not None:
+            failed.append({"op": index, "code": (err.get("error") or {}).get("code")})
+            continue
+        if any(
+            edit.get("op") in _STRUCTURAL_OPS and _symbol_changed(repo, files, edit, pack_registry)
+            for edit in edits
+        ):
+            failed.append({"op": index, "code": "symbol_changed"})
+            continue
+        for plan in plans:
+            new_pins.setdefault(plan.path, plan.pre_image)
+            overlay[plan.path] = plan.post_image
+        replayed.append(index)
+    preview = {"replayed": replayed, "failed": failed}
+    return not failed, preview, new_pins, dict(overlay)
+
+
+def _refused_with_rebase(
+    repo: Any,
+    ts: txstore.TxStore,
+    tx_id: str,
+    conflicts: list[dict[str, Any]],
+    *,
+    check: bool,
+    rebase: bool,
+    pack_registry: PackRegistry | None,
+) -> dict[str, Any]:
+    """Answer a tx_conflict refusal: report rebaseability, or rebase and commit when asked."""
+    read_conflict = any(c.get("kind") == "read" for c in conflicts)
+    ok, preview, new_pins, new_staged = _replay(repo, tx_id, pack_registry=pack_registry)
+    rebaseable = ok and not read_conflict
+    if rebase and rebaseable:
+        txstore.rebase_reset(
+            ts,
+            tx_id,
+            base_gen=repo.store._gen,
+            epoch=repo.store.epoch,
+            pins=new_pins,
+            staged=new_staged,
+        )
+        return _commit_locked(repo, tx_id, check=check, rebase=False, pack_registry=pack_registry)
+    envelope = _conflict_envelope(tx_id, conflicts)
+    envelope["rebaseable"] = rebaseable
+    envelope["rebase_preview"] = preview
+    return _keep_open(ts, tx_id, envelope)
 

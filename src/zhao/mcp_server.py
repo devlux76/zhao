@@ -466,10 +466,14 @@ def transaction_status(ctx: Context, tx: str, root: str | None = None) -> CallTo
 
 @server.tool(
     name="commit_transaction", structured_output=False,
-    description="Validate and apply a transaction atomically as one undo batch; on conflict the tx stays open with the reasons.",
+    description="Validate and apply a transaction atomically as one undo batch; on conflict the tx stays open with the reasons. rebase=true replays its ops on the current state first (only when the conflict says rebaseable).",
 )
-def commit_transaction(ctx: Context, tx: str, check: bool = False, root: str | None = None) -> CallToolResult:
-    return _run(ctx, root, lambda r: txn.commit(r, tx, check=check), write=True)
+def commit_transaction(
+    ctx: Context, tx: str, check: bool = False, rebase: bool = False, root: str | None = None
+) -> CallToolResult:
+    return _run(
+        ctx, root, lambda r: txn.commit(r, tx, check=check, rebase=rebase), write=True
+    )
 
 
 @server.tool(

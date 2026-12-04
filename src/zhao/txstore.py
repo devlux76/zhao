@@ -454,6 +454,44 @@ def set_base_gen(ts: TxStore, tx: str, gen: int, *, now: float | None = None) ->
 
 
 @_locked
+def rebase_reset(
+    ts: TxStore,
+    tx: str,
+    *,
+    base_gen: int,
+    epoch: str,
+    pins: dict[str, bytes | None],
+    staged: dict[str, bytes | None],
+    now: float | None = None,
+) -> None:
+    """Replace an open tx's pins and staged blobs and re-base it, in one write block."""
+    now = _now() if now is None else now
+    get(ts, tx, now=now)
+    conn = _write(ts)
+    with conn:
+        conn.execute("DELETE FROM pins WHERE tx = ?", (tx,))
+        for path, base in pins.items():
+            staged_bytes = staged.get(path, base)
+            conn.execute(
+                "INSERT INTO pins (tx, path, base_sha, base_exists, base_bytes,"
+                " staged_exists, staged_bytes) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (
+                    tx,
+                    path,
+                    None if base is None else hashlib.sha256(base).hexdigest(),
+                    int(base is not None),
+                    base,
+                    int(staged_bytes is not None),
+                    staged_bytes,
+                ),
+            )
+        conn.execute(
+            "UPDATE txs SET base_gen = ?, epoch = ? WHERE tx = ?", (int(base_gen), epoch, tx)
+        )
+        _touch(conn, tx, now)
+
+
+@_locked
 def sweep(ts: TxStore, now: float | None = None) -> list[str]:
     """Expire idle open txs, delete txs that ended over 24 h ago; return newly expired ids."""
     now = _now() if now is None else now
