@@ -146,6 +146,9 @@ def _read_verified(repo: Repo, rel: str, disk_path: Path) -> tuple[bytes, str]:
         raise NavError("missing_file", f"{rel!r} is not readable", path=rel) from exc
     digest = hashlib.sha256(source).hexdigest()
     if digest != meta[0]:
+        retained = store.version_bytes(repo.store, meta[0])
+        if retained is not None:
+            return retained, meta[0]
         raise NavError(
             "stale_revision", f"{rel!r} changed on disk since it was indexed",
             path=rel, revision=digest, indexed_revision=meta[0],
@@ -176,7 +179,9 @@ def _read_source_or_none(repo: Repo, rel: str) -> bytes | None:
         source = fsio.contained_read(repo.root, rel)
     except OSError:
         return None
-    return source if hashlib.sha256(source).hexdigest() == meta[0] else None
+    if hashlib.sha256(source).hexdigest() == meta[0]:
+        return source
+    return store.version_bytes(repo.store, meta[0])
 
 def _matching_rows(repo: Repo, name: str, reg: PackRegistry) -> list[Sequence[Any]]:
     rows = store.rows(

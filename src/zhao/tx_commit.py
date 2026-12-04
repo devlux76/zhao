@@ -16,7 +16,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from zhao import checks, fsio, indexer, journal, paths, plugins
+from zhao import checks, fsio, indexer, journal, paths, plugins, store
 from zhao.nav import Repo
 from zhao.plugins import PackRegistry
 
@@ -420,6 +420,9 @@ def commit_plan(
         try:
             journal.record_batch(j, batch_id, entries, committed=False, check=check_dict)
             try:
+                for item in to_write:
+                    if item.plan.pre_image is not None:
+                        store.retain_version(repo.store, item.plan.pre_image)
                 for item in to_write:
                     _verify_write_target(item, repo.root)
                     journal.atomic_write(item.disk_path, item.plan.post_image, root=repo.root)
