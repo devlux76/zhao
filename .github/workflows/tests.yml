@@ -1,0 +1,33 @@
+name: tests
+
+# CI gate for zhao. Loop-proof by construction (see #141/#145/#146):
+# - read-only permissions: a workflow run can NEVER push commits or PR
+#   comments back, so no agent can auto-apply fixes from here;
+# - `not container` keeps the default gate Docker-free; container checks are
+#   opt-in locally (pytest -m container) so CI can't spawn image pulls unbounded;
+# - concurrency cancels superseded runs (credit discipline).
+
+on:
+  pull_request:
+  push:
+    branches: [main, "dev/v2"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  pytest:
+    name: pytest
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+      - run: uv sync --extra dev
+      - run: uv run pytest -q -m "not container"
