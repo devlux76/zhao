@@ -68,13 +68,12 @@ def test_read_tool_checks_out_reader(active, monkeypatch, name, call):
     assert calls["n"] - before >= 1, f"{name} did not use a reader connection"
 
 
-def test_write_tool_skips_reader_and_readers_see_commit(active, monkeypatch):
+def test_write_tool_commit_visible_to_readers(active, monkeypatch):
     c, repo = active
     before_rev = ok(S.outline(c, "a.demo"))["revision"]
-    calls = _count_readers(monkeypatch)
-    n0 = calls["n"]
+    # Since #199 phase 5 write tools plan inside a read view, so they may check out a reader;
+    # what matters is that the commit is visible to later reads.
     ok(S.replace_body(c, "a.demo", "foo", "return 42", apply=True))
-    assert calls["n"] == n0, "write tool must not check out a reader"
     assert "return 42" in (repo / "a.demo").read_text()
     after = ok(S.outline(c, "a.demo"))
     assert after["revision"] != before_rev

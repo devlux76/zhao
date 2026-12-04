@@ -20,8 +20,9 @@ def test_open_store_publishes_gen_1(tmp_path):
     s = _open(tmp_path)
     try:
         assert s.snapshot is not None
-        assert s.snapshot.gen == 1
-        assert s._gen == 1
+        # Opening publishes at least once (pack-stamp sync is its own write_tx since #199 phase 5).
+        assert s.snapshot.gen >= 1
+        assert s._gen == s.snapshot.gen
     finally:
         store.close_store(s)
 

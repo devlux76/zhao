@@ -35,8 +35,9 @@ def history_size() -> int:
 class Committer:
     """Per-store commit history used to validate plans made at an older generation."""
 
-    def __init__(self) -> None:
-        self.lock = threading.Lock()
+    def __init__(self, lock: threading.RLock | None = None) -> None:
+        # The store passes its writer lock so commit sections and write_tx serialize together.
+        self.lock = lock if lock is not None else threading.RLock()
         self.history: collections.deque[CommitRecord] = collections.deque(
             maxlen=history_size()
         )
@@ -92,7 +93,7 @@ def committer_for(store: GraphStore) -> Committer:
     with _REGISTRY_LOCK:
         existing = getattr(store, "_committer", None)
         if existing is None:
-            existing = Committer()
+            existing = Committer(store.writer_lock)
             store._committer = existing
         return existing
 

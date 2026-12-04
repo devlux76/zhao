@@ -164,7 +164,7 @@ class GraphStore:
     conn: ladybug.Connection
     path: Path
     root: Path | None = None
-    lock: threading.RLock = field(default_factory=threading.RLock)
+    writer_lock: threading.RLock = field(default_factory=threading.RLock)
     rebuilt: dict[str, Any] | None = None
     needs_resolve_langs: set[str] = field(default_factory=set)
     _np_cache: dict[str, list[int]] | None = None
@@ -184,6 +184,10 @@ class GraphStore:
     _gen: int = 0
     versions: VersionStore = field(default_factory=VersionStore)
     _active_gens: Counter = field(default_factory=Counter)
+
+    @property
+    def lock(self) -> threading.RLock:  # transitional alias, removed in #199 phase 5 step 2
+        return self.writer_lock
 
 
 def read_pool_size() -> int:
@@ -342,12 +346,21 @@ def source_for_file(store: GraphStore, file: str, digest: str) -> bytes | None:
 
 
 def rows(store: GraphStore, query: str, params: dict[str, Any] | None = None) -> list[list[Any]]:
-    with store.lock:
-        result = current_conn(store).execute(query, params or {})
-        out: list[list[Any]] = []
-        while result.has_next():
-            out.append(result.get_next())
-        return out
+    """Run a query without the writer lock: a short read_view unless this thread is bound."""
+    if getattr(store._tls, "mode", None) is None and store.readers is not None:
+        with read_view(store):
+            return _collect_rows(current_conn(store), query, params)
+    return _collect_rows(current_conn(store), query, params)
+
+
+def _collect_rows(
+    conn: ladybug.Connection, query: str, params: dict[str, Any] | None
+) -> list[list[Any]]:
+    result = conn.execute(query, params or {})
+    out: list[list[Any]] = []
+    while result.has_next():
+        out.append(result.get_next())
+    return out
 
 
 def current_conn(store: GraphStore) -> ladybug.Connection:
@@ -370,27 +383,31 @@ def write_tx(store: GraphStore) -> Iterator[None]:
         return
     if mode == "read":
         raise RuntimeError("write_tx inside read_view")
-    conn = store.conn
-    conn.execute("BEGIN TRANSACTION")
-    tls.conn, tls.mode, tls.depth, tls.snap = conn, "write", 1, None
+    store.writer_lock.acquire()
     try:
-        yield
-        snap = _capture(store, store._gen + 1)
-        with store.publish_lock:
-            conn.execute("COMMIT")
-            store._gen = snap.gen
-            store.snapshot = snap
-            store.versions.prune(_prune_bound(store))
-    except BaseException:
+        conn = store.conn
+        conn.execute("BEGIN TRANSACTION")
+        tls.conn, tls.mode, tls.depth, tls.snap = conn, "write", 1, None
         try:
-            conn.execute("ROLLBACK")
-        except RuntimeError as exc:
-            if "No active transaction" not in str(exc):
-                raise
-        reset_warm_maps(store)
-        raise
+            yield
+            snap = _capture(store, store._gen + 1)
+            with store.publish_lock:
+                conn.execute("COMMIT")
+                store._gen = snap.gen
+                store.snapshot = snap
+                store.versions.prune(_prune_bound(store))
+        except BaseException:
+            try:
+                conn.execute("ROLLBACK")
+            except RuntimeError as exc:
+                if "No active transaction" not in str(exc):
+                    raise
+            reset_warm_maps(store)
+            raise
+        finally:
+            tls.conn, tls.mode, tls.depth, tls.snap = None, None, 0, None
     finally:
-        tls.conn, tls.mode, tls.depth, tls.snap = None, None, 0, None
+        store.writer_lock.release()
 
 
 @contextmanager
@@ -453,7 +470,7 @@ def _release_reader_gen(store: GraphStore, gen: int) -> None:
 
 
 def close_store(store: GraphStore) -> None:
-    with store.lock:
+    with store.writer_lock:
         if store.readers is not None:
             store.readers.close()
         try:
@@ -643,7 +660,7 @@ def sync_pack_stamps(
 ) -> None:
     """Check active packs' ``extract_version`` and ``resolution_version`` stamps."""
     reg = default_registry() if pack_registry is None else pack_registry
-    with store.lock:
+    with write_tx(store):
         for pack in reg.packs.values():
             lang = pack.language_id
             ekey = EXTRACT_STAMP_PREFIX + lang
@@ -661,7 +678,7 @@ def sync_pack_stamps(
 
 
 def mark_pack_resolved(store: GraphStore, lang: str, resolution_version: str) -> None:
-    with store.lock:
+    with write_tx(store):
         _meta_set(store, RESOLVE_STAMP_PREFIX + lang, resolution_version)
         store.needs_resolve_langs.discard(lang)
 
@@ -844,7 +861,7 @@ def enclosing_for(symbols: Sequence[ExtractedSymbol], ref: ExtractedRef) -> str 
 
 
 def set_resolved(store: GraphStore, rid: int, target_sid: int | None) -> None:
-    with store.lock:
+    with write_tx(store):
         if target_sid is None:
             with write_tx(store):
                 conn = current_conn(store)
@@ -879,7 +896,7 @@ def replace_file(
     imports_mapper: Callable[[str], str | None],
 ) -> None:
     """Atomically replace one file's File/Symbol/Ref nodes and outgoing edges."""
-    with store.lock:
+    with write_tx(store):
         source = source_for_file(store, path, sha256)
         size = -1
         if store.root is not None:
@@ -1011,21 +1028,20 @@ def replace_file(
 
 def remove_file(store: GraphStore, path: str) -> None:
     """Remove a File node plus all its Symbols, Refs, and incident edges."""
-    with store.lock:
-        with write_tx(store):
-            conn = current_conn(store)
-            invalidate_symbol_cache(store)
-            for cache in (store._file_cache, store._ref_cache, store._meta_cache, store._defs_cache):
-                if cache is not None:
-                    cache.pop(path, None)
-            conn.execute(
-                "MATCH (f:File {path: $p})-[:DEFINES]->(s:Symbol)<-[:USES]-(r:Ref) "
-                "WHERE r.file <> $p SET r.resolved = false",
-                {"p": path},
-            )
-            conn.execute(
-                "MATCH (f:File {path: $p})-[:DEFINES]->(s:Symbol) DETACH DELETE s", {"p": path}
-            )
-            conn.execute("MATCH (r:Ref {file: $f}) DETACH DELETE r", {"f": path})
-            conn.execute("MATCH (f:File {path: $p})-[e:IMPORTS]->() DELETE e", {"p": path})
-            conn.execute("MATCH (f:File {path: $p}) DETACH DELETE f", {"p": path})
+    with write_tx(store):
+        conn = current_conn(store)
+        invalidate_symbol_cache(store)
+        for cache in (store._file_cache, store._ref_cache, store._meta_cache, store._defs_cache):
+            if cache is not None:
+                cache.pop(path, None)
+        conn.execute(
+            "MATCH (f:File {path: $p})-[:DEFINES]->(s:Symbol)<-[:USES]-(r:Ref) "
+            "WHERE r.file <> $p SET r.resolved = false",
+            {"p": path},
+        )
+        conn.execute(
+            "MATCH (f:File {path: $p})-[:DEFINES]->(s:Symbol) DETACH DELETE s", {"p": path}
+        )
+        conn.execute("MATCH (r:Ref {file: $f}) DETACH DELETE r", {"f": path})
+        conn.execute("MATCH (f:File {path: $p})-[e:IMPORTS]->() DELETE e", {"p": path})
+        conn.execute("MATCH (f:File {path: $p}) DETACH DELETE f", {"p": path})

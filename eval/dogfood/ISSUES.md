@@ -29,7 +29,7 @@ edit, no lost write and no spurious refusal.
 ### U2. Responses too verbose for agents (token cost)
 - `outline` returns `id`, `file`, byte ranges, `body_status`, revision data for every symbol;
   agents wanted name_path + kind + signature. Every apply returns the full diff, which grows
-  while a file is built up step by step. `inspect` returns `source` and `body` by default. (P1-T1, T2, T4, T5, T6; P2-4)
+  while a file is built up step by step. `inspect` returns `source` and `body` by default. (P1-T1, T2, T4, T5, T6; P2-4; P5-1: `outline` of store.py ~8k tokens)
 - **v2: yes.** `nav.outline` returns `_record` with all of `_SYMBOL_KEYS` for each symbol.
   `inspect` has `include_source`/`include_body`, but both default to true. Write results always
   carry `diff`.
