@@ -38,7 +38,7 @@ are hypotheses to confirm in the R2 baseline, §10):
 | F2 | Calls Zhao but feeds line numbers, diffs, or whole files | Targets are always `path` + `name_path`; code snippets only |
 | F3 | Edits blind (no navigation) | Plan-derived navigation precedes every edit (§3.3) |
 | F4 | Skips preview, or previews and never applies | `apply=false` → read preview → `apply=true` |
-| F5 | Gives up or flails on the first structured refusal | Injected, real refusals with correct recovery (§3.4) |
+| F5 | Gives up or flails on the first structured refusal | Happy path only: navigation supplies what avoids the refusal in the first place (§3.4) |
 | F6 | Uses `text_edit` for everything | `text_edit` only where structural ops cannot express the hunk |
 | F7 | Malformed tool-call arguments | Exact live schemas; exporter uses the model's own chat template (§5) |
 | F8 | Renames by hand, file by file | Graph rename with `uses`/`impact` first |
@@ -47,7 +47,17 @@ are hypotheses to confirm in the R2 baseline, §10):
 
 - **Every tool result in a trace is real.** Calls are executed against a real
   Zhao server on a real checkout; responses are recorded, never authored.
-  Errors in recovery segments are produced by actually triggering them.
+- **Happy path only.** No trace contains a model mistake, even one followed
+  by a recovery. Small models trained on mistake→recovery learn to make the
+  mistake first, then recover; they do not learn to recover. Mistakes found
+  in any source are removed and the trace rewritten as if they never
+  happened (§3.4, §4.1). Garbage in, garbage out.
+- **No Claude-authored dataset content.** Anthropic's terms rule out using
+  Claude outputs, or traces of real Claude sessions, to train other models.
+  Claude may *select, rank and label* traces produced by other means (§4.1);
+  no text, tool call or rationale written by Claude enters a dataset, and no
+  Claude session is recorded as a trace. Every trace records the
+  provenance of every assistant turn.
 - **Only verified traces ship.** A trace is kept only if its final tree
   passes the acceptance checks in §3.5.
 - **Regenerate, don't patch.** Traces record the tool surface version (`SURFACE`),
@@ -64,7 +74,7 @@ are hypotheses to confirm in the R2 baseline, §10):
 ```
 manifest ─► select commits ─► plan (hunk → ops) ─► execute via MCP ─► verify ─► annotate ─► canonical JSONL
                                    ▲                    │
-                                   └── navigation + recovery synthesis
+                                   └── navigation synthesis
 ```
 
 ### 3.1 Commit selection
@@ -120,21 +130,30 @@ Rules: reads are budgeted (realistic `budget`, follow cursors only when
 needed); no read whose result the trace never uses; order varied within
 valid constraints (seeded) so the model doesn't memorise a fixed script.
 
-### 3.4 Recovery synthesis
+### 3.4 Error-free by construction
 
-A configurable fraction of traces (default 20%) inject one real failure and
-its correct recovery (F5). Each is triggered for real:
+Traces show no failed calls. Instead, the happy path carries the step that
+makes the error impossible, so the model learns the habit rather than the
+detour:
 
-| Injection | How it's triggered | Correct recovery |
-|---|---|---|
-| `ambiguous_target` | address a duplicated name without enough `name_path` | pick from returned candidates, retry |
-| `unknown_target` | stale/misspelled `name_path` | re-navigate (`where`/`outline`) |
-| `stale_revision` | pin a revision, then mutate the file out-of-band between read and write | re-`inspect`, retry with new revision |
-| `syntax_rejected` | snippet with a planted syntax error | fix snippet using the reported error nodes |
-| `scope_uncertain` | strict rename where the pack reports uncertain sites | review sites; non-strict or per-site edits |
-| `overlap_conflict` | overlapping edits in one `apply_batch` | split/re-plan |
+| Error a model would hit | Happy-path habit in the trace |
+|---|---|
+| `ambiguous_target` | navigation returns the full `name_path`; the edit uses it |
+| `unknown_target` | the target comes from a `where`/`outline` result, never from memory |
+| `stale_revision` | `inspect` immediately before the edit, pinning that revision |
+| `syntax_rejected` | preview (`apply=false`), confirm `parse: clean`, then apply |
+| `scope_uncertain` | `uses` before `rename`; per-site edits where the pack is unsure |
+| `overlap_conflict` | one `apply_batch` per non-overlapping edit set |
 
-Recovery traces must also pass §3.5. Injection type is recorded in metadata.
+**Tool reports are not mistakes.** Some structured responses are the tool
+doing its job on the happy path and stay in traces: a `delete` preview
+listing dependents, a `rename` preview with uncertain sites, `truncated:
+true` with a cursor. The test: would a competent agent have avoided the
+response with information it already had? If yes, it's a mistake and is
+cleaned; if no, it's information and stays.
+
+Error recovery is still *measured* (§9) and can be revisited as an ablation
+(e.g. loss-masked mistake turns), but it is not in the default dataset.
 
 ### 3.5 Verification (gate for inclusion)
 
@@ -158,9 +177,10 @@ options, both recorded with provenance:
 - **Template** (deterministic, default): short, plain rationales from the
   plan ("`parse_frame` has 3 callers; checking impact before changing its
   signature").
-- **Teacher** (optional): a stronger model writes brief rationale for a fixed
-  trace. It may not add, remove or alter any tool call; output is validated
-  against the trace and rejected otherwise.
+- **Teacher** (optional): an open-weight model whose licence permits use of
+  its outputs for training writes brief rationale for a fixed trace. Never
+  Claude (§2). It may not add, remove or alter any tool call; output is
+  validated against the trace and rejected otherwise.
 
 The **user turn** is the task statement: a *directed* variant (names the
 symbols) and a *behavioural* variant (describes the problem, from the linked
@@ -172,11 +192,32 @@ verbatim code from the post-image).
 | Source | Content | Role |
 |---|---|---|
 | S1 Replay | §3 synthetic, verified traces | Coverage, correctness, volume |
-| S2 Teacher runs | Tier C (§7) runs by a strong model that pass every gate | Natural reasoning and exploration |
+| S2 Teacher runs | Tier C (§7) runs by open-weight models whose licences permit training on their outputs, cleaned (§4.1) and passing every gate | Natural reasoning and exploration |
 | S3 Drills | Short single-call examples per tool and argument shape | Fixes F2/F7 cheaply |
-| S4 Preference pairs (stage 2) | Chosen: Zhao trajectory · Rejected: same task via line-number/text edits, or skipped preview | DPO/ORPO after SFT if SFT alone doesn't move F1/F6 |
+| S4 Preference pairs (stage 2) | Chosen: Zhao trajectory · Rejected: same task via line-number/text edits, or skipped preview | DPO/ORPO after SFT if SFT alone doesn't move F1/F6; rejected examples are contrasted, never imitated |
 
 Starting ratio is an open question (§11); the exporter takes weights.
+
+### 4.1 Selecting and cleaning S2 traces
+
+Raw runs from teacher models (e.g. DeepSeek; check each model's licence)
+contain mistakes, dead ends and redundant reads. Pipeline:
+
+1. **Select.** A judge ranks and labels runs: task solved, Zhao used
+   throughout, quality of reasoning. Claude may act as judge here; its
+   output is labels and scores only, stored as metadata, never as dataset
+   text.
+2. **Label segments.** The judge (or deterministic rules where possible)
+   marks each turn: necessary step, harmless exploration, redundant read,
+   mistake, recovery from a mistake.
+3. **Clean.** Drop mistake and recovery turns and redundant reads. Where a
+   later step depended on information from a dropped turn, move the
+   happy-path habit (§3.4) into its place. Rationale text is kept from the
+   teacher (trimmed) or replaced by templates; it is never rewritten by
+   Claude.
+4. **Re-execute.** Replay the cleaned call sequence against a fresh checkout
+   so every tool result, revision and handle is real again (§2). Keep only
+   if it passes §3.5 and contains no failed call.
 
 ## 5. Formats and export
 
@@ -187,7 +228,8 @@ Starting ratio is an open question (§11); the exporter takes weights.
   "id": "py/<repo>/<sha>/v1",
   "meta": {"language": "python", "repo": "<url>", "commit": "<sha>", "parent": "<sha>",
            "license": "<spdx>", "surface": 1, "zhao": "<ver>", "packs": {"python": "<ver>"},
-           "statement_variant": "behavioural", "injection": "stale_revision",
+           "statement_variant": "behavioural", "source": "S1",
+           "provenance": {"assistant_turns": "template"},
            "split": "train", "verify": {"fidelity": true, "ast_equivalent": true, "check": "pass"}},
   "tools": [ /* exact MCP tool schemas captured from the live server */ ],
   "messages": [
@@ -270,6 +312,8 @@ adapter + Zhao. Report per language:
 - **Tool adoption** — % of edit tasks where the model edits via Zhao (F1).
 - **Structural share** — % of edits via structural ops vs `text_edit` (F6).
 - **Navigate-before-edit**, **preview-before-apply** rates (F3, F4).
+- **First-attempt success** — % of Zhao calls that succeed without a refusal
+  the model could have avoided (the happy-path habits of §3.4 at work).
 - **Recovery rate** — % of structured refusals followed by a successful retry (F5).
 - Apply-failure rate, fidelity violations, wrong-target edits.
 - Task success (behavioural tests), tokens, wall time.
@@ -282,16 +326,16 @@ success falling relative to the base model with text tools.
 | Id | Scope | Exit |
 |---|---|---|
 | R0 | Planner + executor + verifier for one pack (Python or Go), one repo | Tier A numbers: replay rate, structural coverage, fidelity = 0 |
-| R1 | Navigation + recovery synthesis, template annotation, canonical JSONL | ≥N verified traces across ≥5 repos for that pack (N set at R0) |
+| R1 | Navigation synthesis, happy-path habits, template annotation, canonical JSONL | ≥N verified traces across ≥5 repos for that pack (N set at R0) |
 | R2 | Exporter + reference recipe; baseline Tier C on one small open model | Base-model failure-mode profile (confirms §1 table); one LoRA trained and measured per §9 |
-| R3 | Remaining packs; Tier B; S2 teacher runs | Per-pack Tier A/B report; mixed-source dataset |
+| R3 | Remaining packs; Tier B; S2 teacher runs with select/clean/re-execute (§4.1) | Per-pack Tier A/B report; mixed-source dataset |
 | R4 | S4 preference pairs if SFT plateaus on F1/F6 | Measured delta vs SFT-only |
 
 ## 11. Open questions
 
 1. Data volume needed to move tool adoption for a ~10B model: unknown; R2
    measures a curve (e.g. 1k/3k/10k episodes).
-2. S1:S2:S3 ratio and recovery-injection rate.
+2. S1:S2:S3 ratio.
 3. Template vs teacher annotation: does rationale quality matter for small
    models, or only call correctness?
 4. Whether to include `check: true` gating in traces by default (needs
@@ -299,3 +343,6 @@ success falling relative to the base model with text tools.
 5. Handling commits that are partially inexpressible: drop, or keep with the
    `text_edit` remainder (teaches honest fallback, risks F6)?
 6. Initial repo list per language.
+7. Ablation, after the happy-path baseline: does a small share of
+   loss-masked mistake turns improve recovery without raising the mistake
+   rate? Default stays happy-path only until measured.
