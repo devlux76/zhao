@@ -23,6 +23,7 @@ from zhao.store import (
     RESOLVABLE_REF_KINDS,
     GraphStore,
     analyze_cached,
+    current_conn,
     defs_map,
     file_map,
     file_meta_map,
@@ -30,6 +31,7 @@ from zhao.store import (
     rows,
     set_resolved,
     source_for_file,
+    write_tx,
 )
 
 _MODULE_ROWS = (
@@ -409,7 +411,6 @@ def refresh_resolution(
 ) -> int:
     """Re-resolve stored refs for ``path`` and diff-update USES & IMPORTS edges."""
     with store.lock:
-        conn = store.conn
         if ref_rows is None:
             ref_rows = rows(
                 store,
@@ -451,8 +452,8 @@ def refresh_resolution(
         if not flips and not add and not drop:
             return unresolved
 
-        conn.execute("BEGIN TRANSACTION")
-        try:
+        with write_tx(store):
+            conn = current_conn(store)
             for rid, target in flips:
                 set_resolved(store, rid, target)
             for t in sorted(drop):
@@ -465,11 +466,4 @@ def refresh_resolution(
                     "MATCH (a:File {path: $p}), (b:File {path: $t}) MERGE (a)-[:IMPORTS]->(b)",
                     {"p": path, "t": t},
                 )
-            conn.execute("COMMIT")
-            return unresolved
-        except BaseException:
-            try:
-                conn.execute("ROLLBACK")
-            except Exception:
-                pass
-            raise
+        return unresolved

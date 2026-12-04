@@ -11,7 +11,7 @@ from typing import Iterable
 
 from zhao.plugins import PackRegistry
 from zhao.resolver import imports_mapper_for
-from zhao.store import GraphStore, rows
+from zhao.store import GraphStore, current_conn, rows, write_tx
 
 
 def reverse_importers(store: GraphStore, seeds: Iterable[str]) -> set[str]:
@@ -64,25 +64,17 @@ def repair_imports(store: GraphStore, reg: PackRegistry) -> set[str]:
         add, drop = want - have, have - want
         if not add and not drop:
             continue
-        with store.lock:
-            store.conn.execute("BEGIN TRANSACTION")
-            try:
-                for t in sorted(drop):
-                    store.conn.execute(
-                        "MATCH (a:File {path: $p})-[e:IMPORTS]->(b:File {path: $t}) DELETE e",
-                        {"p": path, "t": t},
-                    )
-                for t in sorted(add):
-                    store.conn.execute(
-                        "MATCH (a:File {path: $p}), (b:File {path: $t}) MERGE (a)-[:IMPORTS]->(b)",
-                        {"p": path, "t": t},
-                    )
-                store.conn.execute("COMMIT")
-            except BaseException:
-                try:
-                    store.conn.execute("ROLLBACK")
-                except Exception:
-                    pass
-                raise
+        with store.lock, write_tx(store):
+            conn = current_conn(store)
+            for t in sorted(drop):
+                conn.execute(
+                    "MATCH (a:File {path: $p})-[e:IMPORTS]->(b:File {path: $t}) DELETE e",
+                    {"p": path, "t": t},
+                )
+            for t in sorted(add):
+                conn.execute(
+                    "MATCH (a:File {path: $p}), (b:File {path: $t}) MERGE (a)-[:IMPORTS]->(b)",
+                    {"p": path, "t": t},
+                )
         changed.add(path)
     return changed

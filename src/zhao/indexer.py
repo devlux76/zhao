@@ -42,6 +42,7 @@ from zhao.sdk import EXTERNAL_REF_KIND, ExtractedRef
 from zhao.store import (
     GraphStore,
     analyze_cached,
+    current_conn,
     enclosing_for,
     extract_cached,
     file_map,
@@ -55,6 +56,7 @@ from zhao.store import (
     symbol_id,
     symbol_signature,
     sync_pack_stamps,
+    write_tx,
 )
 
 _EXCLUDE_DIRS = frozenset(
@@ -285,7 +287,7 @@ def _bulk_index(
             if target_file is not None:
                 imports_edges.add((rel, target_file))
 
-    conn = store.conn
+    conn = current_conn(store)
     with tempfile.TemporaryDirectory(prefix="zhao-bulk-") as td:
         csv_dir = Path(td)
 
@@ -377,17 +379,9 @@ def _refresh_stored_files(
             flips.append((rid, target))
 
     if flips:
-        store.conn.execute("BEGIN TRANSACTION")
-        try:
+        with write_tx(store):
             for rid, target in flips:
                 set_resolved(store, rid, target)
-            store.conn.execute("COMMIT")
-        except BaseException:
-            try:
-                store.conn.execute("ROLLBACK")
-            except Exception:
-                pass
-            raise
 
 
 def _count_unresolved(store: GraphStore) -> int:
@@ -442,7 +436,8 @@ def index_repo(
             for pack in reg.packs.values():
                 mark_pack_resolved(store, pack.language_id, pack.resolution_version)
             return IndexReport(indexed, 0, 0, n_sym, n_ref, unres)
-        return _index_per_file(root, store, walked, stored, reg)
+        with write_tx(store):
+            return _index_per_file(root, store, walked, stored, reg)
 
 
 def _index_per_file(
@@ -577,7 +572,7 @@ def index_paths(
     """Targeted incremental reindex for Zhao self-writes (no full-repo disk scan)."""
     reg = default_registry() if pack_registry is None else pack_registry
     root = canonical_root(repo_root)
-    with store.lock:
+    with store.lock, write_tx(store):
         store.root = root
         sync_pack_stamps(store, reg)
         stored = file_map(store)

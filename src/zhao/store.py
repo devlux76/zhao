@@ -649,20 +649,24 @@ def enclosing_for(symbols: Sequence[ExtractedSymbol], ref: ExtractedRef) -> str 
 def set_resolved(store: GraphStore, rid: int, target_sid: int | None) -> None:
     with store.lock:
         if target_sid is None:
-            store.conn.execute("MATCH (r:Ref {id: $rid}) SET r.resolved = false", {"rid": rid})
-            store.conn.execute("MATCH (r:Ref {id: $rid})-[e:USES]->() DELETE e", {"rid": rid})
+            with write_tx(store):
+                conn = current_conn(store)
+                conn.execute("MATCH (r:Ref {id: $rid}) SET r.resolved = false", {"rid": rid})
+                conn.execute("MATCH (r:Ref {id: $rid})-[e:USES]->() DELETE e", {"rid": rid})
             return
         if not rows(store, "MATCH (s:Symbol {id: $sid}) RETURN s.id", {"sid": target_sid}):
             raise ValueError(f"set_resolved: unknown symbol id {target_sid}")
-        store.conn.execute("MATCH (r:Ref {id: $rid}) SET r.resolved = true", {"rid": rid})
-        store.conn.execute(
-            "MATCH (r:Ref {id: $rid})-[e:USES]->(s:Symbol) WHERE s.id <> $sid DELETE e",
-            {"rid": rid, "sid": target_sid},
-        )
-        store.conn.execute(
-            "MATCH (r:Ref {id: $rid}), (s:Symbol {id: $sid}) MERGE (r)-[:USES]->(s)",
-            {"rid": rid, "sid": target_sid},
-        )
+        with write_tx(store):
+            conn = current_conn(store)
+            conn.execute("MATCH (r:Ref {id: $rid}) SET r.resolved = true", {"rid": rid})
+            conn.execute(
+                "MATCH (r:Ref {id: $rid})-[e:USES]->(s:Symbol) WHERE s.id <> $sid DELETE e",
+                {"rid": rid, "sid": target_sid},
+            )
+            conn.execute(
+                "MATCH (r:Ref {id: $rid}), (s:Symbol {id: $sid}) MERGE (r)-[:USES]->(s)",
+                {"rid": rid, "sid": target_sid},
+            )
 
 
 def replace_file(
@@ -686,13 +690,12 @@ def replace_file(
                 size = (store.root / path).stat().st_size
             except OSError:
                 size = -1
-        conn = store.conn
-        try:
+        with write_tx(store):
+            conn = current_conn(store)
             invalidate_symbol_cache(store)
             for cache in (store._file_cache, store._ref_cache, store._meta_cache, store._defs_cache):
                 if cache is not None:
                     cache.pop(path, None)
-            conn.execute("BEGIN TRANSACTION")
             conn.execute(
                 "MATCH (f:File {path: $p})-[:DEFINES]->(s:Symbol)<-[:USES]-(r:Ref) "
                 "WHERE r.file <> $p SET r.resolved = false",
@@ -795,7 +798,6 @@ def replace_file(
                         "MATCH (a:File {path: $p}), (b:File {path: $t}) MERGE (a)-[:IMPORTS]->(b)",
                         {"p": path, "t": target_file},
                     )
-            conn.execute("COMMIT")
             if store._ref_cache is not None:
                 store._ref_cache[path] = (
                     [
@@ -808,25 +810,17 @@ def replace_file(
                         if (enc := enclosing_for(symbols, r)) is not None
                     },
                 )
-        except BaseException:
-            try:
-                conn.execute("ROLLBACK")
-            except Exception:
-                pass
-            reset_warm_maps(store)
-            raise
 
 
 def remove_file(store: GraphStore, path: str) -> None:
     """Remove a File node plus all its Symbols, Refs, and incident edges."""
     with store.lock:
-        conn = store.conn
-        try:
+        with write_tx(store):
+            conn = current_conn(store)
             invalidate_symbol_cache(store)
             for cache in (store._file_cache, store._ref_cache, store._meta_cache, store._defs_cache):
                 if cache is not None:
                     cache.pop(path, None)
-            conn.execute("BEGIN TRANSACTION")
             conn.execute(
                 "MATCH (f:File {path: $p})-[:DEFINES]->(s:Symbol)<-[:USES]-(r:Ref) "
                 "WHERE r.file <> $p SET r.resolved = false",
@@ -838,11 +832,3 @@ def remove_file(store: GraphStore, path: str) -> None:
             conn.execute("MATCH (r:Ref {file: $f}) DETACH DELETE r", {"f": path})
             conn.execute("MATCH (f:File {path: $p})-[e:IMPORTS]->() DELETE e", {"p": path})
             conn.execute("MATCH (f:File {path: $p}) DETACH DELETE f", {"p": path})
-            conn.execute("COMMIT")
-        except BaseException:
-            try:
-                conn.execute("ROLLBACK")
-            except Exception:
-                pass
-            reset_warm_maps(store)
-            raise
