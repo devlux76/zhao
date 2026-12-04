@@ -13,6 +13,7 @@ import json
 import os
 import threading
 import time
+import types
 from collections import OrderedDict
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -82,6 +83,19 @@ class _SchemaMismatchError(RuntimeError):
         )
 
 
+@dataclass(eq=False)
+class Snapshot:
+    """Per-generation view of the warm caches, paired with a reader's Ladybug tx."""
+
+    gen: int
+    files: dict[str, tuple[str, int, int]] | None
+    meta: dict[str, tuple[str, str]] | None
+    defs: dict[str, list[tuple[int, str]]] | None
+    names: dict[str, list[int]] | None
+    memo: dict[Any, Any] = field(default_factory=dict)
+    lock: threading.Lock = field(default_factory=threading.Lock)
+
+
 @dataclass
 class GraphStore:
     """Embedded Ladybug database handle, per-repo RLock, and warm caches."""
@@ -105,6 +119,9 @@ class GraphStore:
     _defs_cache: dict[str, list[tuple[int, str]]] | None = None
     readers: "ReaderPool | None" = None
     _tls: threading.local = field(default_factory=threading.local)
+    snapshot: "Snapshot | None" = None
+    publish_lock: threading.Lock = field(default_factory=threading.Lock)
+    _gen: int = 0
 
 
 def read_pool_size() -> int:
@@ -293,10 +310,14 @@ def write_tx(store: GraphStore) -> Iterator[None]:
         raise RuntimeError("write_tx inside read_view")
     conn = store.conn
     conn.execute("BEGIN TRANSACTION")
-    tls.conn, tls.mode, tls.depth = conn, "write", 1
+    tls.conn, tls.mode, tls.depth, tls.snap = conn, "write", 1, None
     try:
         yield
-        conn.execute("COMMIT")
+        snap = _capture(store, store._gen + 1)
+        with store.publish_lock:
+            conn.execute("COMMIT")
+            store._gen = snap.gen
+            store.snapshot = snap
     except BaseException:
         try:
             conn.execute("ROLLBACK")
@@ -306,7 +327,7 @@ def write_tx(store: GraphStore) -> Iterator[None]:
         reset_warm_maps(store)
         raise
     finally:
-        tls.conn, tls.mode, tls.depth = None, None, 0
+        tls.conn, tls.mode, tls.depth, tls.snap = None, None, 0, None
 
 
 @contextmanager
@@ -318,8 +339,10 @@ def read_view(store: GraphStore) -> Iterator[None]:
         return
     conn = store.readers.get()
     try:
-        conn.execute("BEGIN TRANSACTION READ ONLY")
-        tls.conn, tls.mode, tls.depth = conn, "read", 0
+        with store.publish_lock:
+            snap = store.snapshot
+            conn.execute("BEGIN TRANSACTION READ ONLY")
+        tls.conn, tls.mode, tls.depth, tls.snap = conn, "read", 0, snap
         try:
             yield
             conn.execute("COMMIT")
@@ -331,7 +354,7 @@ def read_view(store: GraphStore) -> Iterator[None]:
                     raise
             raise
         finally:
-            tls.conn, tls.mode, tls.depth = None, None, 0
+            tls.conn, tls.mode, tls.depth, tls.snap = None, None, 0, None
     finally:
         store.readers.put(conn)
 
@@ -506,6 +529,7 @@ def open_store(
     store.rebuilt = rebuilt
     sync_pack_stamps(store, pack_registry)
     store.readers = ReaderPool(store.db, read_pool_size())
+    publish_snapshot(store)
     return store, rebuilt
 
 
@@ -566,45 +590,114 @@ def invalidate_symbol_cache(store: GraphStore) -> None:
     store._files_gen += 1
 
 
+def _capture(store: GraphStore, gen: int) -> Snapshot:
+    """Shallow copies of the working caches (writers replace values, never mutate them)."""
+    def _copy(d: dict | None) -> dict | None:
+        return None if d is None else dict(d)
+
+    return Snapshot(
+        gen=gen,
+        files=_copy(store._file_cache),
+        meta=_copy(store._meta_cache),
+        defs=_copy(store._defs_cache),
+        names=_copy(store._np_cache),
+    )
+
+
+def publish_snapshot(store: GraphStore) -> Snapshot:
+    """Publish the current working caches as the next generation's snapshot."""
+    with store.publish_lock:
+        store._gen += 1
+        snap = _capture(store, store._gen)
+        store.snapshot = snap
+        return snap
+
+
+def current_snapshot(store: GraphStore) -> Snapshot | None:
+    """The snapshot bound to this thread by read_view, else None."""
+    tls = store._tls
+    if getattr(tls, "mode", None) != "read":
+        return None
+    return getattr(tls, "snap", None)
+
+
+def _build_file_map(store: GraphStore) -> dict[str, tuple[str, int, int]]:
+    return {
+        p: (sha, mt, sz)
+        for p, sha, mt, sz in rows(
+            store, "MATCH (f:File) RETURN f.path, f.sha256, f.mtime_ns, f.size"
+        )
+    }
+
+
+def _build_file_meta(store: GraphStore) -> dict[str, tuple[str, str]]:
+    return {
+        p: (lang, sha)
+        for p, lang, sha in rows(store, "MATCH (f:File) RETURN f.path, f.lang, f.sha256")
+    }
+
+
+def _build_defs(store: GraphStore) -> dict[str, list[tuple[int, str]]]:
+    out: dict[str, list[tuple[int, str]]] = {}
+    for f, sid, np in rows(
+        store, "MATCH (f:File)-[:DEFINES]->(s:Symbol) RETURN f.path, s.id, s.name_path"
+    ):
+        out.setdefault(f, []).append((sid, np))
+    return out
+
+
+def _build_names(store: GraphStore) -> dict[str, list[int]]:
+    out: dict[str, list[int]] = {}
+    for sid, np in rows(store, "MATCH (s:Symbol) RETURN s.id, s.name_path"):
+        out.setdefault(np, []).append(sid)
+    return out
+
+
+def _snap_view(snap: Snapshot, field_name: str, build: Callable[[], dict]) -> types.MappingProxyType:
+    """Read-only view of one snapshot field, computed once per generation under snap.lock."""
+    value = getattr(snap, field_name)
+    if value is None:
+        with snap.lock:
+            value = getattr(snap, field_name)
+            if value is None:
+                value = build()
+                setattr(snap, field_name, value)
+    return types.MappingProxyType(value)
+
+
 def file_map(store: GraphStore) -> dict[str, tuple[str, int, int]]:
+    snap = current_snapshot(store)
+    if snap is not None:
+        return _snap_view(snap, "files", lambda: _build_file_map(store))
     if store._file_cache is None:
-        store._file_cache = {
-            p: (sha, mt, sz)
-            for p, sha, mt, sz in rows(
-                store, "MATCH (f:File) RETURN f.path, f.sha256, f.mtime_ns, f.size"
-            )
-        }
+        store._file_cache = _build_file_map(store)
     return store._file_cache
 
 
 def file_meta_map(store: GraphStore) -> dict[str, tuple[str, str]]:
+    snap = current_snapshot(store)
+    if snap is not None:
+        return _snap_view(snap, "meta", lambda: _build_file_meta(store))
     if store._meta_cache is None:
-        store._meta_cache = {
-            p: (lang, sha)
-            for p, lang, sha in rows(
-                store, "MATCH (f:File) RETURN f.path, f.lang, f.sha256"
-            )
-        }
+        store._meta_cache = _build_file_meta(store)
     return store._meta_cache
 
 
 def defs_map(store: GraphStore) -> dict[str, list[tuple[int, str]]]:
+    snap = current_snapshot(store)
+    if snap is not None:
+        return _snap_view(snap, "defs", lambda: _build_defs(store))
     if store._defs_cache is None:
-        out: dict[str, list[tuple[int, str]]] = {}
-        for f, sid, np in rows(
-            store, "MATCH (f:File)-[:DEFINES]->(s:Symbol) RETURN f.path, s.id, s.name_path"
-        ):
-            out.setdefault(f, []).append((sid, np))
-        store._defs_cache = out
+        store._defs_cache = _build_defs(store)
     return store._defs_cache
 
 
 def name_path_map(store: GraphStore) -> dict[str, list[int]]:
+    snap = current_snapshot(store)
+    if snap is not None:
+        return _snap_view(snap, "names", lambda: _build_names(store))
     if store._np_cache is None:
-        out: dict[str, list[int]] = {}
-        for sid, np in rows(store, "MATCH (s:Symbol) RETURN s.id, s.name_path"):
-            out.setdefault(np, []).append(sid)
-        store._np_cache = out
+        store._np_cache = _build_names(store)
     return store._np_cache
 
 

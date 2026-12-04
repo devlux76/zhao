@@ -62,6 +62,20 @@ edit, no lost write and no spurious refusal.
 - **Fix:** optional `name_path` on `text_edit` restricting the match to that symbol's byte range
   (uniqueness then only needs to hold inside the symbol).
 
+### U7. `new_unresolved` false positive for nested helper functions
+- **v1:** after an edit, `new_unresolved` listed a call to a helper defined *inside* the same
+  function (`_copy` nested in `_capture`) as pointing at nothing. Noise that trains agents to
+  ignore the warning. (P3-1)
+- **v2: n/a for now.** v2's write results have no `new_unresolved` field. If it is ported, the
+  resolver must see function-local definitions.
+
+### U8. Decorators are outside the symbol span for anchoring
+- **v1:** `text_edit` anchoring had to target `@dataclass\nclass GraphStore:` because the
+  decorator is not part of the class symbol; the agent avoided `replace_body` on decorated
+  functions for fear of duplicating the decorator. (P3-1)
+- **v2: to verify.** Spans come from each pack's extractor; needs a conformance test that a
+  decorated definition's `start_byte` includes its decorators (or documents that it doesn't).
+
 ## Swarm / concurrency
 
 ### S1. Undo retention is repo-wide and small
