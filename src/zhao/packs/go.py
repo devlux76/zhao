@@ -88,8 +88,11 @@ class GoPack:
         return GO_CHECK
 
     def definition_name_range(self, tree: Tree, byte: int) -> tuple[int, int] | None:
-        # Preserve the existing rename range coverage for Go functions.
-        return name_range(definition_at(tree.root_node, byte, ("function_declaration",)))
+        # Preserve the existing rename range coverage for Go functions, and
+        # anchor type declarations at their type_spec's name.
+        return name_range(
+            definition_at(tree.root_node, byte, ("function_declaration",))
+        ) or name_range(definition_at(tree.root_node, byte, ("type_spec",)))
 
     def rename_import_sites(self, tree: Tree) -> tuple[()]:
         # Package imports have no source identifier naming the imported symbol.
@@ -100,7 +103,7 @@ class GoPack:
             node,
             {"call_expression": ("function",)},
             {"selector_expression": "field"},
-            ("identifier", "field_identifier"),
+            ("identifier", "field_identifier", "type_identifier"),
         )
 
     def parse(self, source: bytes) -> Tree:
@@ -145,6 +148,58 @@ class GoPack:
                         visit(ch)
                     stack = old
                     return
+                for ch in node.children:
+                    visit(ch)
+                return
+            if ntype == "type_declaration":
+                for ch in node.children:
+                    if ch.type != "type_spec":
+                        continue
+                    name_node = ch.child_by_field_name("name")
+                    type_node = ch.child_by_field_name("type")
+                    if name_node is None or type_node is None:
+                        continue
+                    name = _text(name_node)
+                    kind = {"struct_type": "struct", "interface_type": "interface"}.get(
+                        type_node.type, "type"
+                    )
+                    symbols.append(
+                        ExtractedSymbol(
+                            name_path=name,
+                            kind=kind,
+                            start_byte=ch.start_byte,
+                            end_byte=ch.end_byte,
+                            body_start=type_node.start_byte,
+                            body_end=type_node.end_byte,
+                        )
+                    )
+                    # Field/receiver types inside the spec are uses BY the type:
+                    # keep the type symbol on the stack so impact names it.
+                    old = stack
+                    stack = stack + ((name, ch.start_byte, ch.end_byte),)
+                    for sub in ch.children:
+                        visit(sub)
+                    stack = old
+                return
+            if ntype == "type_identifier":
+                parent = node.parent
+                is_def_name = (
+                    parent is not None
+                    and parent.type == "type_spec"
+                    and parent.child_by_field_name("name") == node
+                )
+                # A type used through a package qualifier (other.Widget) has no
+                # per-use import site in analyze_imports; emitting the bare name
+                # could hit a same-named local type, so leave it unresolved.
+                in_qualified_type = parent is not None and parent.type == "qualified_type"
+                if not is_def_name and not in_qualified_type:
+                    refs.append(
+                        ExtractedRef(
+                            _text(node), "call",
+                            node.start_byte, node.end_byte,
+                            stack[-1][0] if stack else None,
+                        )
+                    )
                 for ch in node.children:
                     visit(ch)
                 return

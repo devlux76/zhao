@@ -200,7 +200,8 @@ def require_image(image):
 @pytest.mark.container
 @pytest.mark.parametrize(("image", "name", "good", "bad", "line"), [
     ("python:latest", "script.py", b"x = 1\n", b"x =\n", 3),
-    ("golang:latest", "source.go", b"package main\n", b"package main\nfunc (\n", 4),
+    ("golang:latest", "source.go", b"package main\n\nfunc main() {}\n",
+     b"package main\nfunc (\n", 4),
     ("oven/bun:latest", "component.tsx", b"const view = <div />;\n", b"const view = <div\n", 3),
     ("oven/bun:latest", "module.js", b"import x from 'missing';\n", b"const x = ;\n", 3),
     ("elixir:latest", "source.ex", b"defmodule Example do\nend\n", b"defmodule Example do\n", 3),
@@ -209,6 +210,7 @@ def test_real_container_reports_diagnostic(tmp_path, image, name, good, bad, lin
     from zhao.container_check import check_repo
 
     require_image(image)
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
     (tmp_path / name).write_bytes(good)
     result = check_repo(tmp_path, [name])
     assert result.ok, result
@@ -241,3 +243,34 @@ def test_real_watchdog_samples_engine_cpu_counter(tmp_path, monkeypatch):
     assert not result.ok
     [check] = result.checks
     assert check.exit_code == 137 and "no CPU progress" in check.error, result
+
+
+@pytest.mark.container
+def test_real_go_check_refuses_unused_import_and_unformatted_source(tmp_path):
+    from zhao.container_check import check_repo
+
+    require_image("golang:latest")
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    name = "main.go"
+    good = b'package main\n\nfunc main() {\n\tprintln("ok")\n}\n'
+    (tmp_path / name).write_bytes(good)
+    result = check_repo(tmp_path, [name])
+    assert result.ok, result
+    [passed] = result.checks
+    assert passed.exit_code == 0 and "sha256:" in passed.digest
+
+    unused = good.replace(b"func main() {", b'import "os/exec"\n\nfunc main() {')
+    result = check_repo(tmp_path, [name], {name: unused})
+    assert not result.ok
+    [failed] = result.checks
+    assert failed.exit_code not in (None, 0)
+    assert any(d.path == name and d.line == 3 and "imported and not used" in d.message
+               for d in failed.diagnostics), result
+    assert (tmp_path / name).read_bytes() == good
+
+    unformatted = b'package main\n\nfunc main() {\n    println("ok")\n}\n'
+    result = check_repo(tmp_path, [name], {name: unformatted})
+    assert not result.ok
+    [failed] = result.checks
+    assert failed.exit_code not in (None, 0)
+    assert (tmp_path / name).read_bytes() == good

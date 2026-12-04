@@ -55,17 +55,19 @@ def _collect(repo_root: Path, store_path: Path):
     return _rows(g, _REF_QUERY), report
 
 
-def _evaluate(lang: str, section: dict, tmp: Path) -> dict:
+def _evaluate(lang: str, section: dict, tmp: Path, *, dump: bool = False) -> dict:
     work = tmp / lang
     shutil.copytree(HERE / section["root"], work / "repo")
     rows, report = _collect(work / "repo", work / "store")
 
+    # A (file, target_name, in_symbol) key can name several refs (a signature
+    # may mention int in both parameter and result); count pins how many
+    # occurrences the manifest expects.
     actual: dict = {}
     for f, tn, _sb, enc, tf, tnp in rows:
         key = (f, tn, enc)
-        if key in actual:
-            raise SystemExit(f"{lang}: duplicate ref key {key} — manifest needs byte offsets")
-        actual[key] = None if tf is None else {"file": tf, "name_path": tnp}
+        target = None if tf is None else {"file": tf, "name_path": tnp}
+        actual.setdefault(key, []).append(target)
 
     expected: dict = {}
     for e in section["refs"]:
@@ -74,39 +76,52 @@ def _evaluate(lang: str, section: dict, tmp: Path) -> dict:
             raise SystemExit(f"{lang}: duplicate manifest key {key}")
         expected[key] = e
 
-    missing = sorted(set(expected) - set(actual))
-    extra = sorted(set(actual) - set(expected))
+    missing = sorted(set(expected) - set(actual), key=repr)
+    extra = sorted(set(actual) - set(expected), key=repr)
+    count_mismatch = sorted(
+        [
+            (key, expected[key].get("count", 1), len(actual[key]))
+            for key in set(expected) & set(actual)
+            if len(actual[key]) != expected[key].get("count", 1)
+        ],
+        key=lambda item: repr(item[0]),
+    )
 
     false_positives: list = []
     misses: list = []
     correct = 0
-    n_resolvable = sum(1 for e in section["refs"] if e["expected"] is not None)
-    n_resolved = sum(1 for v in actual.values() if v is not None)
-    for key, e in sorted(expected.items()):
-        act = actual.get(key)
+    n_resolvable = sum(
+        e.get("count", 1) for e in section["refs"] if e["expected"] is not None
+    )
+    n_resolved = sum(
+        1 for targets in actual.values() for target in targets if target is not None
+    )
+    for key, e in sorted(expected.items(), key=lambda kv: repr(kv[0])):
         exp = e["expected"]
-        if exp is None:
-            if act is not None:
-                false_positives.append({"ref": key, "resolved_to": act, "why": "must stay unresolved"})
-        elif act is None:
-            misses.append({"ref": key, "expected": exp, "pattern": e["pattern"]})
-        elif act != exp:
-            false_positives.append({"ref": key, "resolved_to": act, "why": f"wrong target, expected {exp}"})
-        else:
-            correct += 1
+        for act in actual.get(key, []):
+            if exp is None:
+                if act is not None:
+                    false_positives.append({"ref": key, "resolved_to": act, "why": "must stay unresolved"})
+            elif act is None:
+                misses.append({"ref": key, "expected": exp, "pattern": e["pattern"]})
+            elif act != exp:
+                false_positives.append({"ref": key, "resolved_to": act, "why": f"wrong target, expected {exp}"})
+            else:
+                correct += 1
 
     precision = correct / n_resolved if n_resolved else 1.0
     recall = correct / n_resolvable if n_resolvable else 1.0
     gate = (
         not missing
         and not extra
+        and not count_mismatch
         and precision == PRECISION_GATE
         and n_resolvable >= MIN_RESOLVABLE
     )
-    return {
+    result = {
         "language": lang,
         "files": report.indexed,
-        "refs_total": len(actual),
+        "refs_total": sum(len(v) for v in actual.values()),
         "refs_resolvable": n_resolvable,
         "refs_resolved": n_resolved,
         "correct": correct,
@@ -118,13 +133,24 @@ def _evaluate(lang: str, section: dict, tmp: Path) -> dict:
         "misses": misses,
         "manifest_missing_from_corpus": [list(k) for k in missing],
         "corpus_refs_missing_from_manifest": [list(k) for k in extra],
+        "count_mismatches": [
+            {"ref": list(k), "expected": want, "actual": got}
+            for k, want, got in count_mismatch
+        ],
         "gate_pass": gate,
     }
+    if dump:
+        result["actual_refs"] = [
+            {"key": list(k), "targets": v}
+            for k, v in sorted(actual.items(), key=lambda kv: repr(kv[0]))
+        ]
+    return result
 
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--json", action="store_true", help="print a JSON summary")
+    ap.add_argument("--dump", action="store_true", help="include every stored ref group")
     args = ap.parse_args()
 
     manifest = json.loads((HERE / "manifest.json").read_text(encoding="utf-8"))
@@ -132,7 +158,7 @@ def main() -> int:
     with tempfile.TemporaryDirectory(prefix="zhao-go-resolution-") as td:
         tmp = Path(td)
         for lang in manifest:
-            results.append(_evaluate(lang, manifest[lang], tmp))
+            results.append(_evaluate(lang, manifest[lang], tmp, dump=args.dump))
 
     if args.json:
         print(json.dumps({"results": results, "gate_pass": all(r["gate_pass"] for r in results)}, indent=2))
@@ -153,6 +179,11 @@ def main() -> int:
                 print(f"  MANIFEST ENTRY WITHOUT CORPUS REF: {k}")
             for k in r["corpus_refs_missing_from_manifest"]:
                 print(f"  CORPUS REF WITHOUT MANIFEST ENTRY: {k}")
+            for m in r["count_mismatches"]:
+                print(
+                    f"  COUNT MISMATCH: {m['ref']} "
+                    f"expected {m['expected']} got {m['actual']}"
+                )
             print(f"  gate: {'PASS' if r['gate_pass'] else 'FAIL'}")
         ok = all(r["gate_pass"] for r in results)
         print(f"RESOLUTION GATE: {'PASS' if ok else 'FAIL'}")
