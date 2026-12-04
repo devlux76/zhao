@@ -10,7 +10,10 @@ from typing import Any, Mapping, Sequence
 from zhao import fsio, journal, tx, tx_commit, txstore
 from zhao.plugins import PackRegistry
 
-__all__ = ["abort", "begin", "commit", "contention", "stage", "status", "tx_lock", "txstore_for"]
+__all__ = [
+    "abort", "begin", "commit", "contention", "read_overlay", "record_reads", "stage", "status",
+    "tx_lock", "txstore_for",
+]
 
 _TXSTORE_LOCK = threading.Lock()
 _TX_LOCKS: "weakref.WeakValueDictionary[str, threading.RLock]" = weakref.WeakValueDictionary()
@@ -210,6 +213,27 @@ def status(repo: Any, tx_id: str, *, pack_registry: PackRegistry | None = None) 
         "would_commit": not conflicts,
         "conflicts": conflicts,
     }
+
+
+def read_overlay(repo: Any, tx_id: str) -> dict[str, bytes]:
+    """Staged bytes of an open tx by path: the view its outline/inspect/diagnostics read."""
+    ts = txstore_for(repo)
+    txstore.get(ts, tx_id)
+    return {
+        path: staged
+        for path, (_, _, staged) in sorted(txstore.files(ts, tx_id).items())
+        if staged is not None
+    }
+
+
+def record_reads(
+    repo: Any, tx_id: str, *, paths: Sequence[str] = (), names: Sequence[str] = (),
+) -> None:
+    """Record reads in a serializable tx's read set; snapshot txs do not track browsing (spec 6.3)."""
+    ts = txstore_for(repo)
+    info = txstore.get(ts, tx_id)
+    if info.isolation == "serializable" and (paths or names):
+        txstore.add_reads(ts, tx_id, paths, names)
 
 
 def abort(repo: Any, tx_id: str) -> dict[str, Any]:

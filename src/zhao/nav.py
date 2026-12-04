@@ -13,7 +13,7 @@ import hashlib
 import os
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Sequence
+from typing import Any, Mapping, Sequence
 
 import platformdirs
 
@@ -231,13 +231,39 @@ def status(
         "packs": pack_view["packs"], "pack_errors": pack_view["pack_errors"],
     }
 
+
+def _staged_hit(overlay: Mapping[str, bytes] | None, rel: str) -> bytes | None:
+    """Staged bytes of ``rel`` when the transaction overlay holds it, else None."""
+    return None if overlay is None else overlay.get(rel)
+
+def _overlay_rows(pack: Any, rel: str, source: bytes) -> list[tuple[Any, ...]]:
+    """Graph-shaped symbol rows for staged bytes, extracted in memory (negative ids, file order)."""
+    symbols = sorted(store.extract_cached(pack, rel, source).symbols, key=lambda s: s.start_byte)
+    return [
+        (-(i + 1), rel, sym.name_path, sym.kind, sym.start_byte, sym.end_byte,
+         sym.body_start, sym.body_end, sym.body_status, store.symbol_signature(source, sym))
+        for i, sym in enumerate(symbols)
+    ]
+
+
 def outline(
-    repo: Repo, path: str, *, pack_registry: PackRegistry | None = None
+    repo: Repo, path: str, *, pack_registry: PackRegistry | None = None,
+    overlay: Mapping[str, bytes] | None = None,
 ) -> dict[str, Any]:
-    """Bounded symbol headers for one verified file revision (no bodies)."""
+    """Bounded symbol headers for one verified file revision (no bodies).
+
+    A path held in ``overlay`` (staged bytes of a transaction) is read from the overlay.
+    """
     reg = _registry(pack_registry)
     rel, disk_path = _resolve(repo, path)
-    _pack_for(rel, reg)
+    pack = _pack_for(rel, reg)
+    staged = _staged_hit(overlay, rel)
+    if staged is not None:
+        rows = _overlay_rows(pack, rel, staged)
+        return {
+            "path": rel, "revision": hashlib.sha256(staged).hexdigest(), "overlay": True,
+            "symbols": [_record(r, staged) for r in rows],
+        }
     source, revision = _read_verified(repo, rel, disk_path)
     rows = store.rows(
         repo.store,
@@ -250,17 +276,23 @@ def inspect(
     repo: Repo, path: str, name_path: str | None = None, *,
     include_source: bool = True, include_body: bool = True,
     pack_registry: PackRegistry | None = None,
+    overlay: Mapping[str, bytes] | None = None,
 ) -> dict[str, Any]:
     """One symbol with revision, signature and pinned source/body slices."""
     reg = _registry(pack_registry)
     rel, disk_path = _resolve(repo, path)
     pack = _pack_for(rel, reg)
-    source, revision = _read_verified(repo, rel, disk_path)
-    rows = store.rows(
-        repo.store,
-        f"MATCH (s:Symbol) WHERE s.file = $f RETURN {_SYMBOL_COLS} "
-        "ORDER BY s.start_byte", {"f": rel},
-    )
+    staged = _staged_hit(overlay, rel)
+    if staged is not None:
+        source, revision = staged, hashlib.sha256(staged).hexdigest()
+        rows = _overlay_rows(pack, rel, staged)
+    else:
+        source, revision = _read_verified(repo, rel, disk_path)
+        rows = store.rows(
+            repo.store,
+            f"MATCH (s:Symbol) WHERE s.file = $f RETURN {_SYMBOL_COLS} "
+            "ORDER BY s.start_byte", {"f": rel},
+        )
     if name_path is None:
         candidates = list(rows)
     else:
@@ -279,6 +311,8 @@ def inspect(
         )
     rec = _record(candidates[0], source)
     rec["revision"], rec["path"] = revision, rel
+    if staged is not None:
+        rec["overlay"] = True
     if include_source:
         rec["source"] = source[rec["start_byte"]:rec["end_byte"]].decode("utf-8", "replace")
     if include_body:
@@ -452,20 +486,31 @@ def search(
 def diagnostics(
     repo: Repo, path: str, *, source: bytes | None = None,
     pack_registry: PackRegistry | None = None,
+    overlay: Mapping[str, bytes] | None = None,
 ) -> dict[str, Any]:
-    """Live parse errors plus unresolved/external refs from the index."""
+    """Live parse errors plus unresolved/external refs from the index.
+
+    A path held in ``overlay`` is parsed from the staged bytes without disk or index
+    verification; ``indexed_revision`` is then the committed revision (None if unindexed).
+    """
     reg = _registry(pack_registry)
     rel, disk_path = _resolve(repo, path)
     pack = _pack_for(rel, reg)
-    meta = _indexed_meta(repo, rel, disk_path)
-    if source is None:
-        try:
-            source = fsio.contained_read(repo.root, rel)
-        except paths.OutsideRepoError as exc:
-            raise NavError("outside_active_root", str(exc), path=rel) from exc
-        except OSError as exc:
-            raise NavError("missing_file", f"{rel!r} is not readable", path=rel) from exc
+    staged = _staged_hit(overlay, rel)
+    if staged is not None:
+        source = staged
+        meta = store.file_map(repo.store).get(rel)
+    else:
+        meta = _indexed_meta(repo, rel, disk_path)
+        if source is None:
+            try:
+                source = fsio.contained_read(repo.root, rel)
+            except paths.OutsideRepoError as exc:
+                raise NavError("outside_active_root", str(exc), path=rel) from exc
+            except OSError as exc:
+                raise NavError("missing_file", f"{rel!r} is not readable", path=rel) from exc
     revision = hashlib.sha256(source).hexdigest()
+    indexed = None if meta is None else meta[0]
     tree = store.parse_cached(pack, rel, source)
     parse_errors: list[dict[str, Any]] = []
     root_node = getattr(tree, "root_node", None)
@@ -494,11 +539,14 @@ def diagnostics(
             {"file": rel, "target_name": pack.display_target_name(target_name),
              "kind": kind, "start_byte": start, "end_byte": end, "in_symbol": enc}
         )
-    return {
-        "path": rel, "revision": revision, "indexed_revision": meta[0],
-        "graph_stale": revision != meta[0], "parse_errors": parse_errors,
+    result: dict[str, Any] = {
+        "path": rel, "revision": revision, "indexed_revision": indexed,
+        "graph_stale": revision != indexed, "parse_errors": parse_errors,
         "unresolved": unresolved, "external": external,
     }
+    if staged is not None:
+        result["overlay"] = True
+    return result
 
 __all__ = [
     "STATE_DIR_ENV", "NavError", "Repo", "state_dir_default", "store_path_for",

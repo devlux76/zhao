@@ -18,7 +18,7 @@ from mcp.types import CallToolResult, ToolAnnotations
 
 from zhao import (
     __version__, checks, committer, indexer, journal, limits, nav, paths, plugins, store, tx,
-    tx_commit, txn,
+    tx_commit, txn, txstore,
 )
 from zhao import mcp_session as ms
 from zhao import rename as rename_lib
@@ -78,6 +78,35 @@ def _run(
     except store.StoreLockedError as exc:
         return _locked(exc)
     return ms.tx_result(res) if write else ms.ok_result(res)
+
+
+def _tx_overlay(repo: nav.Repo, tx_id: str | None) -> dict[str, bytes] | None:
+    """Staged view of a transaction for a read tool; a dead transaction is a refusal."""
+    if tx_id is None:
+        return None
+    try:
+        return txn.read_overlay(repo, tx_id)
+    except txstore.TxError as exc:
+        raise nav.NavError(exc.code, str(exc), tx=tx_id) from exc
+
+
+def _tx_reads(
+    repo: nav.Repo, tx_id: str | None, *, paths: tuple[str, ...] = (), names: tuple[str, ...] = (),
+) -> None:
+    """Record what a read tool looked at in the transaction's read set (serializable only)."""
+    if tx_id is None:
+        return
+    try:
+        txn.record_reads(repo, tx_id, paths=paths, names=names)
+    except txstore.TxError as exc:
+        raise nav.NavError(exc.code, str(exc), tx=tx_id) from exc
+
+
+def _committed_view(tx_id: str | None, res: Any) -> Any:
+    """Graph-backed reads answer from the committed index: say so when a tx is in play."""
+    if tx_id is None:
+        return res
+    return {"tx_view": "committed", "results": res}
 
 
 def _clean(edit: dict[str, Any]) -> dict[str, Any]:
@@ -143,8 +172,12 @@ def status(ctx: Context, root: str | None = None) -> CallToolResult:
     name="outline", annotations=_READ_ONLY, structured_output=False,
     description="Bounded symbol headers of one file (no bodies), e.g. path 'pkg/mod.ext'.",
 )
-def outline(ctx: Context, path: str, root: str | None = None) -> CallToolResult:
-    return _run(ctx, root, lambda r: nav.outline(r, path), read=True)
+def outline(ctx: Context, path: str, root: str | None = None, tx: str | None = None) -> CallToolResult:
+    def go(r: nav.Repo) -> dict[str, Any]:
+        res = nav.outline(r, path, overlay=_tx_overlay(r, tx))
+        _tx_reads(r, tx, paths=(res["path"],))
+        return res
+    return _run(ctx, root, go, read=True)
 
 
 @server.tool(
@@ -153,53 +186,74 @@ def outline(ctx: Context, path: str, root: str | None = None) -> CallToolResult:
 )
 def inspect(
     ctx: Context, path: str, name_path: str | None = None, include_source: bool = True,
-    include_body: bool = True, root: str | None = None,
+    include_body: bool = True, root: str | None = None, tx: str | None = None,
 ) -> CallToolResult:
-    return _run(
-        ctx, root,
-        lambda r: nav.inspect(r, path, name_path, include_source=include_source, include_body=include_body),
-        read=True,
-    )
+    def go(r: nav.Repo) -> dict[str, Any]:
+        res = nav.inspect(
+            r, path, name_path, include_source=include_source, include_body=include_body,
+            overlay=_tx_overlay(r, tx),
+        )
+        _tx_reads(r, tx, paths=(res["path"],))
+        return res
+    return _run(ctx, root, go, read=True)
 
 
 @server.tool(
     name="where", annotations=_READ_ONLY, structured_output=False,
     description="Find declarations by exact name_path or bare name.",
 )
-def where(ctx: Context, name: str, root: str | None = None) -> CallToolResult:
-    return _run(ctx, root, lambda r: nav.where(r, name), read=True)
+def where(ctx: Context, name: str, root: str | None = None, tx: str | None = None) -> CallToolResult:
+    def go(r: nav.Repo) -> Any:
+        _tx_reads(r, tx, names=(name,))
+        return _committed_view(tx, nav.where(r, name))
+    return _run(ctx, root, go, read=True)
 
 
 @server.tool(
     name="uses", annotations=_READ_ONLY, structured_output=False,
     description="Every reference site of a symbol (callers, importers).",
 )
-def uses(ctx: Context, name_path: str, root: str | None = None) -> CallToolResult:
-    return _run(ctx, root, lambda r: nav.uses(r, name_path), read=True)
+def uses(ctx: Context, name_path: str, root: str | None = None, tx: str | None = None) -> CallToolResult:
+    def go(r: nav.Repo) -> Any:
+        _tx_reads(r, tx, names=(name_path,))
+        return _committed_view(tx, nav.uses(r, name_path))
+    return _run(ctx, root, go, read=True)
 
 
 @server.tool(
     name="impact", annotations=_READ_ONLY, structured_output=False,
     description="Layered users-of-users blast radius of a symbol, up to depth.",
 )
-def impact(ctx: Context, name_path: str, depth: int = 3, root: str | None = None) -> CallToolResult:
-    return _run(ctx, root, lambda r: nav.impact(r, name_path, depth=depth), read=True)
+def impact(
+    ctx: Context, name_path: str, depth: int = 3, root: str | None = None, tx: str | None = None,
+) -> CallToolResult:
+    def go(r: nav.Repo) -> Any:
+        _tx_reads(r, tx, names=(name_path,))
+        return _committed_view(tx, nav.impact(r, name_path, depth=depth))
+    return _run(ctx, root, go, read=True)
 
 
 @server.tool(
     name="search", annotations=_READ_ONLY, structured_output=False,
     description="Ranked identifier search across the indexed repo.",
 )
-def search(ctx: Context, query: str, root: str | None = None) -> CallToolResult:
-    return _run(ctx, root, lambda r: nav.search(r, query), read=True)
+def search(ctx: Context, query: str, root: str | None = None, tx: str | None = None) -> CallToolResult:
+    def go(r: nav.Repo) -> Any:
+        _tx_reads(r, tx, names=(query,))
+        return _committed_view(tx, nav.search(r, query))
+    return _run(ctx, root, go, read=True)
 
 
 @server.tool(
     name="diagnostics", annotations=_READ_ONLY, structured_output=False,
     description="Parse errors plus unresolved/external references for one file.",
 )
-def diagnostics(ctx: Context, path: str, root: str | None = None) -> CallToolResult:
-    return _run(ctx, root, lambda r: nav.diagnostics(r, path), read=True)
+def diagnostics(ctx: Context, path: str, root: str | None = None, tx: str | None = None) -> CallToolResult:
+    def go(r: nav.Repo) -> dict[str, Any]:
+        res = nav.diagnostics(r, path, overlay=_tx_overlay(r, tx))
+        _tx_reads(r, tx, paths=(res["path"],))
+        return res
+    return _run(ctx, root, go, read=True)
 
 
 @server.tool(
