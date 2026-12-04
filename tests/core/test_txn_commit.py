@@ -1,0 +1,165 @@
+"""Transaction commit: one journal batch, refusals keep the tx open (spec §6.3-6.4)."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from tests.core.test_tx_and_checks import TxDemoPack, _activate, _registry
+from zhao import mcp_server, tx, txn
+
+A_SRC = (
+    "def foo():\n"
+    "    x = 1\n"
+    "\n"
+    "    return 1\n"
+)
+B_SRC = "def bar():\n    return 0\n"
+
+
+def _open(tmp_path: Path):
+    reg = _registry(TxDemoPack())
+    repo = _activate(tmp_path, {"a.demo": A_SRC, "b.demo": B_SRC}, reg)
+    return repo, reg
+
+
+def _disk(tmp_path: Path, rel: str) -> str:
+    return (tmp_path / "repo" / rel).read_text(encoding="utf-8")
+
+
+def test_two_files_commit_as_one_batch_and_undo_restores_both(tmp_path: Path):
+    repo, reg = _open(tmp_path)
+    try:
+        tx_id = txn.begin(repo)["tx"]
+        assert txn.stage(repo, tx_id, "text_edit", [
+            {"op": "text_edit", "path": "a.demo", "find": "x = 1", "replace": "x = 5"},
+        ], pack_registry=reg)["ok"] is True
+        assert txn.stage(repo, tx_id, "text_edit", [
+            {"op": "text_edit", "path": "a.demo", "find": "return 1", "replace": "return 2"},
+        ], pack_registry=reg)["ok"] is True
+        assert txn.stage(repo, tx_id, "replace_body", [
+            {"op": "replace_body", "path": "b.demo", "name_path": "bar", "code": "return 7"},
+        ], pack_registry=reg)["ok"] is True
+
+        res = txn.commit(repo, tx_id, pack_registry=reg)
+        assert res["ok"] is True and res["applied"] is True
+        assert res["tx_state"] == "committed" and res["batch_id"]
+        assert _disk(tmp_path, "a.demo") == A_SRC.replace("return 1", "return 2").replace("x = 1", "x = 5")
+        assert _disk(tmp_path, "b.demo") == B_SRC.replace("return 0", "return 7")
+
+        undone = mcp_server._undo(repo, None, res["batch_id"], True)
+        assert undone.get("ok") is True
+        assert _disk(tmp_path, "a.demo") == A_SRC
+        assert _disk(tmp_path, "b.demo") == B_SRC
+
+        again = txn.stage(repo, tx_id, "replace_body", [
+            {"op": "replace_body", "path": "a.demo", "name_path": "foo", "code": "return 3"},
+        ], pack_registry=reg)
+        assert again["ok"] is False and again["error"]["code"] == "tx_committed"
+    finally:
+        repo.close()
+
+
+def test_empty_commit_applies_with_no_batch(tmp_path: Path):
+    repo, reg = _open(tmp_path)
+    try:
+        tx_id = txn.begin(repo)["tx"]
+        res = txn.commit(repo, tx_id, pack_registry=reg)
+        assert res == {
+            "ok": True,
+            "applied": True,
+            "tx": tx_id,
+            "tx_state": "committed",
+            "batch_id": None,
+            "paths": [],
+        }
+    finally:
+        repo.close()
+
+
+def test_write_conflict_keeps_tx_open_and_abort_works(tmp_path: Path):
+    repo, reg = _open(tmp_path)
+    try:
+        tx_id = txn.begin(repo)["tx"]
+        assert txn.stage(repo, tx_id, "replace_body", [
+            {"op": "replace_body", "path": "a.demo", "name_path": "foo", "code": "return 2"},
+        ], pack_registry=reg)["ok"] is True
+        outside = tx.text_edit(repo, "a.demo", "return 1", "return 9", apply=True, pack_registry=reg)
+        assert outside["applied"] is True
+
+        res = txn.commit(repo, tx_id, pack_registry=reg)
+        assert res["ok"] is False and res["applied"] is False
+        assert res["error"]["code"] == "tx_conflict"
+        assert res["tx_state"] == "open"
+        assert res["conflicts"][0]["kind"] == "write"
+        assert res["conflicts"][0]["path"] == "a.demo"
+        assert res["conflicts"][0]["ops"] == [0]
+        assert _disk(tmp_path, "a.demo") == A_SRC.replace("return 1", "return 9")
+
+        aborted = txn.abort(repo, tx_id)
+        assert aborted == {"ok": True, "tx": tx_id, "tx_state": "aborted"}
+    finally:
+        repo.close()
+
+
+def test_read_conflict_names_the_deleted_name(tmp_path: Path):
+    repo, reg = _open(tmp_path)
+    try:
+        tx_id = txn.begin(repo)["tx"]
+        staged = txn.stage(repo, tx_id, "delete", [
+            {"op": "delete", "path": "a.demo", "name_path": "foo", "force": False},
+        ], pack_registry=reg)
+        assert staged["ok"] is True, staged
+
+        outside = tx.text_edit(repo, "b.demo", "return 0", "return call(foo)", apply=True, pack_registry=reg)
+        assert outside["applied"] is True
+
+        res = txn.commit(repo, tx_id, pack_registry=reg)
+        assert res["ok"] is False and res["error"]["code"] == "tx_conflict"
+        assert res["tx_state"] == "open"
+        read = [c for c in res["conflicts"] if c["kind"] == "read"]
+        assert read and "foo" in read[0]["names"]
+        assert read[0]["ops"] == [0]
+        assert _disk(tmp_path, "a.demo") == A_SRC
+    finally:
+        repo.close()
+
+
+def test_has_callers_over_final_state_keeps_tx_open(tmp_path: Path):
+    repo, reg = _open(tmp_path)
+    try:
+        tx_id = txn.begin(repo)["tx"]
+        assert txn.stage(repo, tx_id, "delete", [
+            {"op": "delete", "path": "a.demo", "name_path": "foo", "force": False},
+        ], pack_registry=reg)["ok"] is True
+        assert txn.stage(repo, tx_id, "text_edit", [
+            {"op": "text_edit", "path": "b.demo", "find": "return 0", "replace": "return call(foo)"},
+        ], pack_registry=reg)["ok"] is True
+
+        res = txn.commit(repo, tx_id, pack_registry=reg)
+        assert res["ok"] is False and res["applied"] is False
+        assert res["error"]["code"] == "has_callers"
+        assert res["error"]["name"] == "foo"
+        assert res["error"]["path"] == "b.demo"
+        assert res["error"]["ops"] == [0]
+        assert res["tx_state"] == "open"
+        assert _disk(tmp_path, "a.demo") == A_SRC
+    finally:
+        repo.close()
+
+
+def test_epoch_change_reports_history_truncated(tmp_path: Path):
+    repo, reg = _open(tmp_path)
+    try:
+        tx_id = txn.begin(repo)["tx"]
+        assert txn.stage(repo, tx_id, "delete", [
+            {"op": "delete", "path": "a.demo", "name_path": "foo", "force": False},
+        ], pack_registry=reg)["ok"] is True
+        repo.store.epoch = "other"
+
+        res = txn.commit(repo, tx_id, pack_registry=reg)
+        assert res["ok"] is False and res["error"]["code"] == "tx_conflict"
+        assert res["conflicts"] == [{"kind": "history_truncated", "ops": [0]}]
+        assert res["tx_state"] == "open"
+        assert _disk(tmp_path, "a.demo") == A_SRC
+    finally:
+        repo.close()

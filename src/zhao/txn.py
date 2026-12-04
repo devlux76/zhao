@@ -9,7 +9,7 @@ from typing import Any, Mapping, Sequence
 from zhao import fsio, journal, tx, tx_commit, txstore
 from zhao.plugins import PackRegistry
 
-__all__ = ["abort", "begin", "stage", "status", "tx_lock", "txstore_for"]
+__all__ = ["abort", "begin", "commit", "stage", "status", "tx_lock", "txstore_for"]
 
 _TXSTORE_LOCK = threading.Lock()
 _TX_LOCKS: "weakref.WeakValueDictionary[str, threading.RLock]" = weakref.WeakValueDictionary()
@@ -187,4 +187,182 @@ def abort(repo: Any, tx_id: str) -> dict[str, Any]:
     except txstore.TxError as exc:
         return _envelope(exc, tx_id)
     return {"ok": True, "tx": tx_id, "tx_state": "aborted"}
+
+
+def commit(
+    repo: Any,
+    tx_id: str,
+    *,
+    check: bool = False,
+    pack_registry: PackRegistry | None = None,
+) -> dict[str, Any]:
+    """Validate the tx's final state and land it as one journal batch (spec §6.4)."""
+    with tx_lock(tx_id):
+        return _commit_locked(repo, tx_id, check=check, pack_registry=pack_registry)
+
+
+def _commit_locked(
+    repo: Any,
+    tx_id: str,
+    *,
+    check: bool,
+    pack_registry: PackRegistry | None,
+) -> dict[str, Any]:
+    from zhao.sdk import whole_word_ranges
+
+    ts = txstore_for(repo)
+    try:
+        info = txstore.get(ts, tx_id)
+        files = txstore.files(ts, tx_id)
+        op_log = txstore.ops(ts, tx_id)
+    except txstore.TxError as exc:
+        state = exc.code[3:] if exc.code in ("tx_committed", "tx_aborted", "tx_expired") else None
+        return {**_envelope(exc, tx_id), "tx": tx_id, "tx_state": state}
+    all_ops = [o["op_index"] for o in op_log]
+    plans = [
+        tx_commit.PlannedWrite(path, base_bytes, staged, expected_revision=base_sha)
+        for path, (base_sha, base_bytes, staged) in sorted(files.items())
+        if staged is not None and staged != base_bytes
+    ]
+    if not plans:
+        txstore.set_state(ts, tx_id, "committed")
+        return {
+            "ok": True,
+            "applied": True,
+            "tx": tx_id,
+            "tx_state": "committed",
+            "batch_id": None,
+            "paths": [],
+        }
+
+    # Cross-file delete-caller check over the final staged state (spec §6.4).
+    delete_ops: dict[str, list[int]] = {}
+    for op in op_log:
+        if any(e.get("op") == "delete" for e in op["args"].get("edits", [])):
+            for name in op["read_names"]:
+                delete_ops.setdefault(name, []).append(op["op_index"])
+    hits: list[dict[str, Any]] = []
+    for name, indexes in delete_ops.items():
+        for path, (_sha, _base, staged) in sorted(files.items()):
+            if staged is not None and whole_word_ranges(staged, name):
+                hits.append({"path": path, "name": name, "ops": indexes})
+    if hits:
+        first = hits[0]
+        return _keep_open(
+            ts,
+            tx_id,
+            {
+                "ok": False,
+                "applied": False,
+                "tx": tx_id,
+                "tx_state": "open",
+                "error": {
+                    "code": "has_callers",
+                    "message": f"{len(hits)} deleted name(s) still referenced",
+                    "path": first["path"],
+                    "name": first["name"],
+                    "ops": first["ops"],
+                },
+                "hits": hits,
+            },
+        )
+
+    # Read set: every op's read names; serializable also keeps the browsed reads.
+    read_names = {name for op in op_log for name in op["read_names"]}
+    read_paths: set[str] = set()
+    if info.isolation == "serializable":
+        paths, names = txstore.reads(ts, tx_id)
+        read_paths |= paths
+        read_names |= names
+    base_gen = info.base_gen if info.epoch == repo.store.epoch else None
+    if base_gen is None and (read_names or read_paths):
+        return _keep_open(
+            ts, tx_id, _conflict_envelope(tx_id, [{"kind": "history_truncated", "ops": all_ops}])
+        )
+
+    res = tx_commit.commit_plan(
+        repo,
+        plans,
+        apply=True,
+        check=check,
+        pack_registry=pack_registry,
+        extra={"tx": tx_id, "tx_label": info.label},
+        base_gen=base_gen,
+        read_paths=sorted(read_paths),
+        read_names=sorted(read_names),
+    )
+    if res.get("applied") is True:
+        # Bytes landed even when ok is False (reindex_failed, journal_commit_failed).
+        txstore.set_state(ts, tx_id, "committed")
+        return {**res, "tx": tx_id, "tx_state": "committed"}
+    conflicts = _refusal_conflicts(repo, res, files, op_log)
+    if conflicts:
+        return _keep_open(ts, tx_id, _conflict_envelope(tx_id, conflicts))
+    return _keep_open(ts, tx_id, {**res, "tx": tx_id, "tx_state": "open"})
+
+
+def _refusal_conflicts(
+    repo: Any, res: Mapping[str, Any], files: Any, op_log: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    """Map a commit_plan stale_revision refusal onto spec §6.4 conflict records."""
+    err = res.get("error") or {}
+    if err.get("code") != "stale_revision":
+        return []
+    reason = err.get("reason")
+    if reason == "read_set_changed":
+        names = set(err.get("names") or ())
+        paths = set(err.get("paths") or ())
+        ops = [
+            o["op_index"]
+            for o in op_log
+            if (names & set(o["read_names"])) or (paths & set(o["paths"]))
+        ]
+        return [
+            {
+                "kind": "read",
+                "names": sorted(names),
+                "paths": sorted(paths),
+                "by": {"batch_id": err.get("batch_id")},
+                "ops": ops,
+            }
+        ]
+    if reason == "history_truncated":
+        return [{"kind": "history_truncated", "ops": [o["op_index"] for o in op_log]}]
+    raw = err.get("path")
+    if raw is None:
+        return []
+    out: list[dict[str, Any]] = []
+    for path in [raw] if isinstance(raw, str) else list(raw):
+        current = _disk_bytes(repo, path)
+        out.append(
+            {
+                "kind": "write",
+                "path": path,
+                "base_revision": files[path][0] if path in files else None,
+                "current_revision": None if current is None else journal.sha256_bytes(current),
+                "ops": [o["op_index"] for o in op_log if path in o["paths"]],
+            }
+        )
+    return out
+
+
+def _conflict_envelope(tx_id: str, conflicts: list[dict[str, Any]]) -> dict[str, Any]:
+    return {
+        "ok": False,
+        "applied": False,
+        "tx": tx_id,
+        "tx_state": "open",
+        "error": {"code": "tx_conflict", "message": f"{len(conflicts)} conflict(s)"},
+        "conflicts": conflicts,
+        "rebaseable": False,
+    }
+
+
+def _keep_open(ts: txstore.TxStore, tx_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+    """A refused commit leaves the tx open; touch it so it does not expire mid-retry."""
+    try:
+        txstore.touch(ts, tx_id)
+    except txstore.TxError:
+        pass
+    return payload
 
