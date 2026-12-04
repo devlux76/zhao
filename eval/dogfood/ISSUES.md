@@ -17,7 +17,7 @@ edit, no lost write and no spurious refusal.
 ### U1. Body indentation: a first line at column 0 with later lines indented
 - **v1:** `replace_body` refuses `syntax_rejected: unexpected indent`. Agents hit this when they
   paste a body copied from the file: the first line loses its indent, the rest keep theirs.
-  The tool description says "any common indentation is fine", which doesn't cover this shape. (P1-T3)
+  The tool description says "any common indentation is fine", which doesn't cover this shape. (P1-T3; P3-3 avoided `replace_body` entirely because of it)
 - **v2: yes, and worse.** Probed with `tx.replace_body` on the demo pack: code `"a = 2\n    return a"`
   is **accepted** and writes `return a` at 8 spaces instead of 4. `_dedent_keeping_blank` takes
   the common margin over all lines, the col-0 first line makes it empty, so nothing is dedented. A
@@ -75,6 +75,12 @@ edit, no lost write and no spurious refusal.
   functions for fear of duplicating the decorator. (P3-1)
 - **v2: to verify.** Spans come from each pack's extractor; needs a conformance test that a
   decorated definition's `start_byte` includes its decorators (or documents that it doesn't).
+
+### U9. `insert_adjacent` blank-line spacing is undocumented and inconsistent
+- **v1:** inserting after the last definition of a file left 2 extra blank lines; agents could not
+  tell what separator the tool adds, and fixed spacing by hand with `text_edit`. (P3-2, P3-3)
+- **v2: to verify.** v2's `insert_adjacent` spacing comes from `_plan_insert_adjacent_splices`;
+  document the rule and test end-of-file insertion.
 
 ## Swarm / concurrency
 
