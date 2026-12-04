@@ -29,7 +29,7 @@ edit, no lost write and no spurious refusal.
 ### U2. Responses too verbose for agents (token cost)
 - `outline` returns `id`, `file`, byte ranges, `body_status`, revision data for every symbol;
   agents wanted name_path + kind + signature. Every apply returns the full diff, which grows
-  while a file is built up step by step. `inspect` returns `source` and `body` by default. (P1-T1, T2, T4, T5, T6; P2-4; P5-1: `outline` of store.py ~8k tokens)
+  while a file is built up step by step. `inspect` returns `source` and `body` by default. (P1-T1, T2, T4, T5, T6; P2-4; P5-1: `outline` of store.py ~8k tokens; P6-5b grepped `^def` instead)
 - **v2: yes.** `nav.outline` returns `_record` with all of `_SYMBOL_KEYS` for each symbol.
   `inspect` has `include_source`/`include_body`, but both default to true. Write results always
   carry `diff`.
@@ -126,6 +126,15 @@ edit, no lost write and no spurious refusal.
 - **v2: yes** for the first: `tx.plan_batch` says `unknown batch operation None`. (v2 takes `path`
   per edit, so the second does not apply.)
 - **Fix:** `invalid_arguments: edit[i] is missing 'op'` when the key is absent.
+
+### U15. `unknown_target` from `insert_adjacent` doesn't name the missing anchor
+- **v1:** an `insert_adjacent` preview after a `name_path` that did not exist yet refused
+  `unknown_target` with the hint "error.detail says exactly what is missing", but the envelope did
+  not name the anchor; the agent had to infer it. (P6-6)
+- **v2: to verify.** v2's hint is the generic "no matching target"; the message must carry the
+  path and `name_path` that failed to resolve, plus the nearest existing names.
+- **Fix:** put `path`, `name_path` and up to 5 close matches in `error.detail` for every
+  unknown_target refusal.
 
 ## Swarm / concurrency
 
