@@ -1,0 +1,66 @@
+# Dogfood pain points: v1 swarm on #199 work
+
+Running log, kept while Haiku agents built the #199 phases with **Zhao v1** (`main` @ ad801d8)
+over one shared `zhao-mcp --http` server. For each item: what happened, whether it **carries
+over to v2** (`dev/v2`, checked against the code, not assumed), and a suggested fix. Items that
+carry over will be filed as a GitHub issue when the #199 work is done.
+
+Legend: **v2: yes** = still present in v2 · **v2: fixed** · **v2: n/a** = not a Zhao problem.
+
+## Correctness
+
+None so far. Across phase 1 (6 agents, concurrent edits through one server) there was no wrong
+edit, no lost write and no spurious refusal.
+
+## Usability
+
+### U1. Body indentation: a first line at column 0 with later lines indented
+- **v1:** `replace_body` refuses `syntax_rejected: unexpected indent`. Agents hit this when they
+  paste a body copied from the file: the first line loses its indent, the rest keep theirs.
+  The tool description says "any common indentation is fine", which doesn't cover this shape. (P1-T3)
+- **v2: yes, and worse.** Probed with `tx.replace_body` on the demo pack: code `"a = 2\n    return a"`
+  is **accepted** and writes `return a` at 8 spaces instead of 4. `_dedent_keeping_blank` takes
+  the common margin over all lines, the col-0 first line makes it empty, so nothing is dedented. A
+  pack with strict syntax refuses it, but indentation-insensitive languages get a silently
+  mis-formatted body, and indentation-sensitive ones could change block structure.
+- **Fix:** dedent with the first line exempt (like `inspect.cleandoc`): compute the margin over
+  lines 2..n when line 1 has none. Add a test for this shape.
+
+### U2. Responses too verbose for agents (token cost)
+- `outline` returns `id`, `file`, byte ranges, `body_status`, revision data for every symbol;
+  agents wanted name_path + kind + signature. Every apply returns the full diff, which grows
+  while a file is built up step by step. `inspect` returns `source` and `body` by default. (P1-T1, T2, T4, T5, T6)
+- **v2: yes.** `nav.outline` returns `_record` with all of `_SYMBOL_KEYS` for each symbol.
+  `inspect` has `include_source`/`include_body`, but both default to true. Write results always
+  carry `diff`.
+- **Fix:** a `detail` / `compact` option (default compact for outline; `diff_lines` cap or
+  `diff=false` on apply), keeping full data one flag away.
+
+### U3. No `create_file`; imports can't be added structurally
+- **v1:** agents had to make new files outside Zhao, and `insert_adjacent` can't add an import
+  (module level is not a symbol), though `text_edit` can. (P1-T1)
+- **v2: fixed for `create_file`** (tool exists). Imports: **yes**, still `text_edit` only.
+- **Fix:** document `text_edit` as the import path, or add an `add_import` op later.
+
+### U4. `insert_adjacent position=after` makes the caller track the last anchor
+- Growing a file means remembering the last inserted name to keep order. (P1-T5)
+- **v2: yes** (same API).
+- **Fix:** allow `position: "end_of_file"` / `"start_of_file"` with no `name_path`.
+
+## Swarm / concurrency
+
+### S1. Undo retention is repo-wide and small
+- `ZHAO_UNDO_ENTRIES` defaults to 20 batches **for the whole repo**. In a swarm, other agents'
+  commits prune an agent's batches before it can undo them. The swarm test had to raise it to
+  100000. (P1-T6)
+- **v2: yes** (`journal.DEFAULT_MAX_BATCHES`, `_prune`).
+- **Fix:** retention by age and/or per-session quota, never pruning a batch younger than N
+  minutes; report `undo_expired` distinctly from `unknown_target`.
+
+## Not Zhao (recorded so they aren't re-reported)
+- `zh` wrapper traceback on error envelopes, and shell quoting for multi-line code. Fixed in
+  the wrapper (`zh <tool> @args.json`). **v2: n/a**
+- "File changed on disk" notices after an agent's own `zh` edit: Claude Code file tracking.
+  **v2: n/a**
+- Test demo pack: refs only from `call(name)`; no container check spec. Test fixture behaviour.
+  **v2: n/a**
