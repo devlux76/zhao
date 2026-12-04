@@ -213,6 +213,7 @@ class ReaderPool:
         self._idle: list[ladybug.Connection] = []
         self._all: list[ladybug.Connection] = []
         self._closed = False
+        self._out = 0  # checked-out connections (drained by close)
 
     def get(self) -> ladybug.Connection:
         with self._cond:
@@ -220,26 +221,45 @@ class ReaderPool:
                 if self._closed:
                     raise RuntimeError("ReaderPool is closed")
                 if self._idle:
+                    self._out += 1
                     return self._idle.pop()
                 if len(self._all) < self._size:
                     conn = ladybug.Connection(self._db)
                     self._all.append(conn)
+                    self._out += 1
                     return conn
                 self._cond.wait()
 
     def put(self, conn: ladybug.Connection) -> None:
         with self._cond:
-            self._idle.append(conn)
-            self._cond.notify()
+            self._out -= 1
+            if not self._closed:
+                self._idle.append(conn)
+                self._cond.notify_all()
+                return
+            # Pool closed (or closing): a late returner closes its own connection.
+            if conn in self._all:
+                self._all.remove(conn)
+            self._cond.notify_all()
+        conn.close()
 
-    def close(self) -> None:
+    def close(self, drain_s: float = 30.0) -> None:
+        deadline = time.monotonic() + drain_s
         with self._cond:
             self._closed = True
-            conns = list(self._all)
-            self._all.clear()
-            self._idle.clear()
             self._cond.notify_all()
-        for conn in conns:
+            # Drain: wait for every checked-out connection to be put back, within budget.
+            while self._out > 0:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    break
+                self._cond.wait(remaining)
+            idle = list(self._idle)
+            self._idle.clear()
+            for conn in idle:
+                self._all.remove(conn)
+        # Connections still checked out after a timed-out drain stay in _all; their put() closes them.
+        for conn in idle:
             conn.close()
 
 
@@ -297,9 +317,12 @@ def parse_cached(pack: BaseLanguagePack, path: str, source: bytes) -> Any:
     digest = remember_source(source)
     key = (pack.language_id, pack.extract_version, path, digest)
     hit = _lru_get(_TREE_CACHE, key)
-    if hit is not None:
-        return hit
-    return _lru_put(_TREE_CACHE, key, pack.parse(path, source))
+    if hit is None:
+        hit = _lru_put(_TREE_CACHE, key, pack.parse(path, source))
+    # Never hand out the cached Tree itself: each caller gets its own copy, so threads don't share one.
+    # Packs may return non-tree-sitter parse results (test doubles); those have no copy() and are returned as-is.
+    copier = getattr(hit, "copy", None)
+    return copier() if callable(copier) else hit
 
 
 def extract_cached(pack: BaseLanguagePack, path: str, source: bytes) -> Extraction:

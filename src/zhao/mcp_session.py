@@ -107,6 +107,11 @@ class _SharedRepo:
 _shared: dict[str, _SharedRepo] = {}
 
 
+def _shared_get(key: str) -> _SharedRepo | None:
+    with _LOCK:
+        return _shared.get(key)
+
+
 def conn_state(ctx: Context) -> dict[str, Any]:
     """Per-connection scratch state; survives every request on the connection."""
     conn = getattr(getattr(ctx, "session", None), "_connection", None)
@@ -231,7 +236,7 @@ def get_active(
         except paths.OutsideRepoError:
             return None
         if key in held:
-            entry = _shared.get(key)
+            entry = _shared_get(key)
             return entry.repo if entry is not None else None
         if state_dir is not None and key in _persisted_roots(state_dir):
             return _reattach(ctx, key, state_dir, pack_registry=pack_registry)
@@ -246,7 +251,7 @@ def get_active(
         return None
     if len(held) > 1:
         raise AmbiguousRootError(sorted(held))
-    entry = _shared.get(held[0])
+    entry = _shared_get(held[0])
     return entry.repo if entry is not None else None
 
 
@@ -264,7 +269,7 @@ def current_active(
 ) -> nav.Repo | None:
     """The most recently activated root on this connection (status display)."""
     key = conn_state(ctx).get(_ACTIVE_KEY)
-    entry = _shared.get(key) if key is not None else None
+    entry = _shared_get(key) if key is not None else None
     if entry is not None:
         return entry.repo
     if not _http_mode and state_dir is not None:
@@ -330,7 +335,7 @@ def activate(
     state = conn_state(ctx)
     if key in (state.get(_HELD_KEY) or []):
         state[_ACTIVE_KEY] = key
-        entry = _shared.get(key)
+        entry = _shared_get(key)
         if entry is not None:
             _record_activated_root(key, resolved_state)
             return entry.repo

@@ -25,6 +25,7 @@ See ``docs/specs/pack-plugin-split.md`` section 4.2.
 from __future__ import annotations
 
 import os
+import threading
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from importlib import metadata
@@ -415,20 +416,24 @@ def discover_packs(
 # --- default registry & module-level lookups ------------------------------
 
 _default_registry: PackRegistry | None = None
+_registry_lock = threading.Lock()  # guards the lazy global in registry() and reset_registry()
 
 
 def registry() -> PackRegistry:
     """The process-wide registry, discovered once on first use."""
     global _default_registry
     if _default_registry is None:
-        _default_registry = discover_packs()
+        with _registry_lock:
+            if _default_registry is None:
+                _default_registry = discover_packs()
     return _default_registry
 
 
 def reset_registry(discovered: PackRegistry | None = None) -> PackRegistry:
     """Replace the process-wide registry (startup and tests)."""
     global _default_registry
-    _default_registry = discovered
+    with _registry_lock:
+        _default_registry = discovered
     return registry()
 
 
