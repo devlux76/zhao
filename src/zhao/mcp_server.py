@@ -1,4 +1,4 @@
-"""Zhao MCP server: 19 language-neutral tools over stdio (default) or ``--http``.
+"""Zhao MCP server: 23 language-neutral tools over stdio (default) or ``--http``.
 
 Imports strictly downward (``mcp_session`` -> core modules). Every repo-scoped
 call runs under the shared repo's ``RLock`` so concurrent HTTP sessions never
@@ -16,11 +16,15 @@ from typing import Any
 from mcp.server.mcpserver import Context, MCPServer
 from mcp.types import CallToolResult, ToolAnnotations
 
-from zhao import __version__, checks, committer, indexer, journal, limits, nav, paths, plugins, store, tx
+from zhao import (
+    __version__, checks, committer, indexer, journal, limits, nav, paths, plugins, store, tx,
+    tx_commit, txn,
+)
 from zhao import mcp_session as ms
 from zhao import rename as rename_lib
+from zhao import tx as tx_engine
 
-SURFACE = 1
+SURFACE = 2
 _READ_ONLY = ToolAnnotations(read_only_hint=True)
 _DEFAULT_HTTP_HOST = "127.0.0.1"
 _DEFAULT_HTTP_PORT = 8765
@@ -74,6 +78,18 @@ def _run(
     except store.StoreLockedError as exc:
         return _locked(exc)
     return ms.tx_result(res) if write else ms.ok_result(res)
+
+
+def _clean(edit: dict[str, Any]) -> dict[str, Any]:
+    """Drop None-valued keys so a staged edit carries only what the caller set."""
+    return {k: v for k, v in edit.items() if v is not None}
+
+
+def _stage(
+    ctx: Context, root: str | None, tx_id: str, tool: str, edits: list[dict[str, Any]],
+) -> CallToolResult:
+    """Record edits into an open transaction; nothing touches disk."""
+    return _run(ctx, root, lambda r: txn.stage(r, tx_id, tool, edits), write=True)
 
 
 # --- repo & read tools -------------------------------------------------------
@@ -211,16 +227,22 @@ def reindex(ctx: Context, root: str | None = None) -> CallToolResult:
 
 @server.tool(
     name="create_file", structured_output=False,
-    description="Create a new file; preview first (apply=false). Refuses existing files unless overwrite=true.",
+    description="Create a new file; preview first (apply=false). Refuses existing files unless overwrite=true. With tx=..., stages into the transaction instead.",
 )
 def create_file(
     ctx: Context, path: str, content: str, overwrite: bool = False,
     revision: str | None = None, apply: bool = False,
-    check: bool = False, root: str | None = None,
+    check: bool = False, root: str | None = None, tx: str | None = None,
 ) -> CallToolResult:
+    if tx is not None:
+        edit = _clean({
+            "op": "create_file", "path": path, "content": content,
+            "overwrite": overwrite, "revision": revision,
+        })
+        return _stage(ctx, root, tx, "create_file", [edit])
     return _run(
         ctx, root,
-        lambda r: tx.create_file(
+        lambda r: tx_engine.create_file(
             r, path, content, overwrite=overwrite, revision=revision,
             apply=apply, check=check,
         ),
@@ -230,16 +252,22 @@ def create_file(
 
 @server.tool(
     name="replace_body", structured_output=False,
-    description="Replace a symbol's body (or whole definition with include_signature=true) by name_path.",
+    description="Replace a symbol's body (or whole definition with include_signature=true) by name_path. With tx=..., stages into the transaction instead.",
 )
 def replace_body(
     ctx: Context, path: str, name_path: str, code: str, revision: str | None = None,
     include_signature: bool = False, indent: str | None = None, apply: bool = False,
-    check: bool = False, root: str | None = None,
+    check: bool = False, root: str | None = None, tx: str | None = None,
 ) -> CallToolResult:
+    if tx is not None:
+        edit = _clean({
+            "op": "replace_body", "path": path, "name_path": name_path, "code": code,
+            "include_signature": include_signature, "indent": indent, "revision": revision,
+        })
+        return _stage(ctx, root, tx, "replace_body", [edit])
     return _run(
         ctx, root,
-        lambda r: tx.replace_body(
+        lambda r: tx_engine.replace_body(
             r, path, name_path, code, revision=revision, include_signature=include_signature,
             indent=indent, apply=apply, check=check,
         ),
@@ -249,16 +277,22 @@ def replace_body(
 
 @server.tool(
     name="insert_adjacent", structured_output=False,
-    description="Insert code before|after|first_in_body|last_in_body of a symbol by name_path.",
+    description="Insert code before|after|first_in_body|last_in_body of a symbol by name_path. With tx=..., stages into the transaction instead.",
 )
 def insert_adjacent(
     ctx: Context, path: str, name_path: str, position: str, code: str,
     revision: str | None = None, apply: bool = False, check: bool = False,
-    root: str | None = None,
+    root: str | None = None, tx: str | None = None,
 ) -> CallToolResult:
+    if tx is not None:
+        edit = _clean({
+            "op": "insert_adjacent", "path": path, "name_path": name_path,
+            "position": position, "code": code, "revision": revision,
+        })
+        return _stage(ctx, root, tx, "insert_adjacent", [edit])
     return _run(
         ctx, root,
-        lambda r: tx.insert_adjacent(
+        lambda r: tx_engine.insert_adjacent(
             r, path, name_path, position, code, revision=revision, apply=apply, check=check
         ),
         write=True,
@@ -267,15 +301,22 @@ def insert_adjacent(
 
 @server.tool(
     name="delete", structured_output=False,
-    description="Delete a symbol by name_path; refuses live callers unless force=true.",
+    description="Delete a symbol by name_path; refuses live callers unless force=true. With tx=..., stages into the transaction instead.",
 )
 def delete(
     ctx: Context, path: str, name_path: str, revision: str | None = None,
     force: bool = False, apply: bool = False, check: bool = False, root: str | None = None,
+    tx: str | None = None,
 ) -> CallToolResult:
+    if tx is not None:
+        edit = _clean({
+            "op": "delete", "path": path, "name_path": name_path,
+            "force": force, "revision": revision,
+        })
+        return _stage(ctx, root, tx, "delete", [edit])
     return _run(
         ctx, root,
-        lambda r: tx.delete(
+        lambda r: tx_engine.delete(
             r, path, name_path, revision=revision, force=force, apply=apply, check=check
         ),
         write=True,
@@ -284,16 +325,22 @@ def delete(
 
 @server.tool(
     name="text_edit", structured_output=False,
-    description="Exact literal replacement in any text file; preview returns a revision to pin on apply.",
+    description="Exact literal replacement in any text file; preview returns a revision to pin on apply. With tx=..., stages into the transaction instead.",
 )
 def text_edit(
     ctx: Context, path: str, find: str, replace: str, revision: str | None = None,
     replace_all: bool = False, apply: bool = False, check: bool = False,
-    root: str | None = None,
+    root: str | None = None, tx: str | None = None,
 ) -> CallToolResult:
+    if tx is not None:
+        edit = _clean({
+            "op": "text_edit", "path": path, "find": find, "replace": replace,
+            "replace_all": replace_all, "revision": revision,
+        })
+        return _stage(ctx, root, tx, "text_edit", [edit])
     return _run(
         ctx, root,
-        lambda r: tx.text_edit(
+        lambda r: tx_engine.text_edit(
             r, path, find, replace, revision=revision, replace_all=replace_all,
             apply=apply, check=check,
         ),
@@ -303,34 +350,80 @@ def text_edit(
 
 @server.tool(
     name="apply_batch", structured_output=False,
-    description="Apply several heterogeneous edits atomically under one batch_id (all or nothing).",
+    description="Apply several heterogeneous edits atomically under one batch_id (all or nothing). With tx=..., stages into the transaction instead.",
 )
 def apply_batch(
     ctx: Context, edits: list[dict[str, Any]], path: str | None = None,
     revision: str | None = None, apply: bool = False, check: bool = False,
-    root: str | None = None,
+    root: str | None = None, tx: str | None = None,
 ) -> CallToolResult:
+    if tx is not None:
+        defaults = _clean({"path": path, "revision": revision})
+        staged = [_clean({**defaults, **edit}) for edit in edits]
+        return _stage(ctx, root, tx, "apply_batch", staged)
     return _run(
         ctx, root,
-        lambda r: tx.apply_batch(r, edits, path=path, revision=revision, apply=apply, check=check),
+        lambda r: tx_engine.apply_batch(r, edits, path=path, revision=revision, apply=apply, check=check),
         write=True,
     )
 
 
 @server.tool(
     name="rename", structured_output=False,
-    description="Graph-checked cross-file symbol rename; strict=true refuses uncertain scope.",
+    description="Graph-checked cross-file symbol rename; strict=true refuses uncertain scope. tx=... is refused (unsupported_in_tx) for now.",
 )
 def rename(
     ctx: Context, path: str, name_path: str, new_name: str, revision: str | None = None,
     strict: bool = True, apply: bool = False, check: bool = False, root: str | None = None,
+    tx: str | None = None,
 ) -> CallToolResult:
+    if tx is not None:
+        refusal = tx_commit.error_envelope(
+            "unsupported_in_tx", "rename cannot be staged yet; commit or abort the transaction first",
+            tx=tx,
+        )
+        return _run(ctx, root, lambda r: refusal, write=True)
+
     def go(r: nav.Repo) -> dict[str, Any]:
         if apply:
             return rename_lib.apply_rename(r, path, name_path, new_name, revision, strict, check=check)
         return rename_lib.preview_rename(r, path, name_path, new_name, revision, strict)
 
     return _run(ctx, root, go, write=True)
+
+
+@server.tool(
+    name="begin_transaction", structured_output=False,
+    description="Start an optimistic transaction (no lock taken); stage edits with tx=..., then commit_transaction. Returns tx, base_gen, expires_at.",
+)
+def begin_transaction(
+    ctx: Context, isolation: str = "snapshot", label: str | None = None, root: str | None = None,
+) -> CallToolResult:
+    return _run(ctx, root, lambda r: txn.begin(r, isolation=isolation, label=label), write=True)
+
+
+@server.tool(
+    name="transaction_status", annotations=_READ_ONLY, structured_output=False,
+    description="Staged ops, combined diff, validation and current conflicts of a tx.",
+)
+def transaction_status(ctx: Context, tx: str, root: str | None = None) -> CallToolResult:
+    return _run(ctx, root, lambda r: txn.status(r, tx), write=True)
+
+
+@server.tool(
+    name="commit_transaction", structured_output=False,
+    description="Validate and apply a transaction atomically as one undo batch; on conflict the tx stays open with the reasons.",
+)
+def commit_transaction(ctx: Context, tx: str, check: bool = False, root: str | None = None) -> CallToolResult:
+    return _run(ctx, root, lambda r: txn.commit(r, tx, check=check), write=True)
+
+
+@server.tool(
+    name="abort_transaction", structured_output=False,
+    description="Discard a transaction's staged edits.",
+)
+def abort_transaction(ctx: Context, tx: str, root: str | None = None) -> CallToolResult:
+    return _run(ctx, root, lambda r: txn.abort(r, tx), write=True)
 
 
 def _undo_recorded(repo: nav.Repo, rels: frozenset[str], undo: Callable[[], Any]) -> Any:

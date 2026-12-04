@@ -29,6 +29,7 @@ TOOLS = {
     "activate_repo", "status", "outline", "inspect", "where", "uses", "impact", "search",
     "diagnostics", "check", "reindex", "create_file", "replace_body", "insert_adjacent",
     "delete", "text_edit", "apply_batch", "rename", "undo",
+    "begin_transaction", "transaction_status", "commit_transaction", "abort_transaction",
 }
 S = mcp_server
 
@@ -143,7 +144,7 @@ def test_cli_images_refresh(monkeypatch, capsys):
 
 def test_cold_boot_status_and_tool_inventory(ctxs):
     body = ok(S.status(ctxs()))
-    assert body["surface"] == 1 and body["repo"] is None and body["roots"] == []
+    assert body["surface"] == 2 and body["repo"] is None and body["roots"] == []
     assert body["packs"] == [] and body["pack_errors"] == [] and body["files"] == 0
     assert {t.name for t in asyncio.run(S.server.list_tools())} == TOOLS
 
@@ -341,7 +342,7 @@ def test_release_closes_under_registry_lock(tmp_path, monkeypatch):
     assert str(a.resolve()) not in mcp_session._shared
 
 
-# --- all 19 tools with synthetic packs ------------------------------------------------
+# --- all tools with synthetic packs ------------------------------------------------
 
 
 def test_all_tools_with_synthetic_packs(tmp_path, ctxs, monkeypatch):

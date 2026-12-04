@@ -24,7 +24,7 @@ from tests.core.test_architecture_gates import REPO, _build_wheel
 
 pytestmark = pytest.mark.skipif(shutil.which("uv") is None, reason="uv required")
 
-TOOL_COUNT = 19
+TOOL_COUNT = 23
 
 
 @pytest.fixture(scope="module")
@@ -92,7 +92,7 @@ async def _session(venv: Path, tmp_path: Path, workspace: Path) -> None:
 
         assert len((await s.list_tools()).tools) == TOOL_COUNT
         err, body = await call("status")
-        assert not err and body["repo"] is None and body["packs"] == [] and body["surface"] == 1
+        assert not err and body["repo"] is None and body["packs"] == [] and body["surface"] == 2
         err, body = await call("activate_repo", path=str(workspace))
         assert not err and body["files"] == 0 and body["symbols"] == 0 and body["packs"] == []
 

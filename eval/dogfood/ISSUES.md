@@ -76,8 +76,11 @@ edit, no lost write and no spurious refusal.
 - **v1:** `text_edit` anchoring had to target `@dataclass\nclass GraphStore:` because the
   decorator is not part of the class symbol; the agent avoided `replace_body` on decorated
   functions for fear of duplicating the decorator. (P3-1)
+- **v1 again (P6-4a):** `replace_body include_signature=true` on a decorated function silently
+  dropped the decorator (the agent caught it in the preview diff).
 - **v2: to verify.** Spans come from each pack's extractor; needs a conformance test that a
-  decorated definition's `start_byte` includes its decorators (or documents that it doesn't).
+  decorated definition's `start_byte` includes its decorators (or documents that it doesn't), and
+  `include_signature` must never drop a decorator it did not show.
 
 ### U9. `insert_adjacent` blank-line spacing is undocumented and inconsistent
 - **v1:** inserting after the last definition of a file left 2 extra blank lines; agents could not
