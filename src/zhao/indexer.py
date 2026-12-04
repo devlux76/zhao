@@ -48,6 +48,7 @@ from zhao.store import (
     file_map,
     mark_pack_resolved,
     parse_cached,
+    publish_snapshot,
     ref_id,
     remove_file,
     replace_file,
@@ -435,9 +436,13 @@ def index_repo(
             indexed, n_sym, n_ref, unres = _bulk_index(store, root, rels, reg)
             for pack in reg.packs.values():
                 mark_pack_resolved(store, pack.language_id, pack.resolution_version)
-            return IndexReport(indexed, 0, 0, n_sym, n_ref, unres)
-        with write_tx(store):
-            return _index_per_file(root, store, walked, stored, reg)
+            report = IndexReport(indexed, 0, 0, n_sym, n_ref, unres)
+        else:
+            with write_tx(store):
+                report = _index_per_file(root, store, walked, stored, reg)
+        # The bulk path bypasses write_tx, so publish explicitly on every path.
+        publish_snapshot(store)
+        return report
 
 
 def _index_per_file(

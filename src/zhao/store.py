@@ -14,7 +14,7 @@ import os
 import threading
 import time
 import types
-from collections import OrderedDict
+from collections import Counter, OrderedDict
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -96,6 +96,66 @@ class Snapshot:
     lock: threading.Lock = field(default_factory=threading.Lock)
 
 
+class VersionStore:
+    """Thread-safe retained pre-overwrite file bytes, keyed by sha256 hex.
+
+    Each version records ``retired_at_gen``: the generation whose commit retired
+    it. Only readers whose snapshot gen is below that need the bytes.
+    """
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._items: dict[str, tuple[int, bytes]] = {}
+        self._nbytes = 0
+
+    def retain(self, data: bytes, retired_at_gen: int) -> str:
+        sha = hashlib.sha256(data).hexdigest()
+        with self._lock:
+            old = self._items.get(sha)
+            if old is None:
+                self._items[sha] = (retired_at_gen, data)
+                self._nbytes += len(data)
+            elif retired_at_gen > old[0]:
+                self._items[sha] = (retired_at_gen, old[1])
+            self._evict_locked()
+        return sha
+
+    def get(self, sha: str) -> bytes | None:
+        with self._lock:
+            item = self._items.get(sha)
+        return None if item is None else item[1]
+
+    def prune(self, min_active_gen: int | None) -> int:
+        """Drop versions with ``retired_at_gen <= min_active_gen`` (all if None)."""
+        with self._lock:
+            if min_active_gen is None:
+                doomed = list(self._items)
+            else:
+                doomed = [k for k, (g, _) in self._items.items() if g <= min_active_gen]
+            for k in doomed:
+                self._nbytes -= len(self._items.pop(k)[1])
+            return len(doomed)
+
+    def __len__(self) -> int:
+        with self._lock:
+            return len(self._items)
+
+    def _evict_locked(self) -> None:
+        cap = _version_cap_bytes()
+        if self._nbytes <= cap:
+            return
+        for k, (_, data) in sorted(self._items.items(), key=lambda kv: kv[1][0]):
+            if self._nbytes <= cap:
+                break
+            del self._items[k]
+            self._nbytes -= len(data)
+
+
+def _version_cap_bytes() -> int:
+    raw = os.environ.get("ZHAO_VERSION_BYTES")
+    return int(raw) if raw else 256 * 1024 * 1024
+
+
 @dataclass
 class GraphStore:
     """Embedded Ladybug database handle, per-repo RLock, and warm caches."""
@@ -122,6 +182,8 @@ class GraphStore:
     snapshot: "Snapshot | None" = None
     publish_lock: threading.Lock = field(default_factory=threading.Lock)
     _gen: int = 0
+    versions: VersionStore = field(default_factory=VersionStore)
+    _active_gens: Counter = field(default_factory=Counter)
 
 
 def read_pool_size() -> int:
@@ -318,6 +380,7 @@ def write_tx(store: GraphStore) -> Iterator[None]:
             conn.execute("COMMIT")
             store._gen = snap.gen
             store.snapshot = snap
+            store.versions.prune(_prune_bound(store))
     except BaseException:
         try:
             conn.execute("ROLLBACK")
@@ -342,6 +405,8 @@ def read_view(store: GraphStore) -> Iterator[None]:
         with store.publish_lock:
             snap = store.snapshot
             conn.execute("BEGIN TRANSACTION READ ONLY")
+            if snap is not None:
+                store._active_gens[snap.gen] += 1
         tls.conn, tls.mode, tls.depth, tls.snap = conn, "read", 0, snap
         try:
             yield
@@ -355,8 +420,36 @@ def read_view(store: GraphStore) -> Iterator[None]:
             raise
         finally:
             tls.conn, tls.mode, tls.depth, tls.snap = None, None, 0, None
+            if snap is not None:
+                _release_reader_gen(store, snap.gen)
     finally:
         store.readers.put(conn)
+
+
+def _min_active_gen(store: GraphStore) -> int | None:
+    """Smallest snapshot gen held by a live reader, or None. Caller holds publish_lock."""
+    return min(store._active_gens) if store._active_gens else None
+
+
+def _prune_bound(store: GraphStore) -> int:
+    """Highest retired_at_gen that no live or future reader can need. Caller holds publish_lock.
+
+    With live readers: the oldest one's gen. With none: the PUBLISHED gen, never beyond it, so a
+    version retained for a commit that has not published yet survives until that commit publishes
+    (a reader arriving meanwhile still gets the old snapshot and needs the old bytes).
+    """
+    active = _min_active_gen(store)
+    return store._gen if active is None else min(active, store._gen)
+
+
+def _release_reader_gen(store: GraphStore, gen: int) -> None:
+    with store.publish_lock:
+        left = store._active_gens[gen] - 1
+        if left > 0:
+            store._active_gens[gen] = left
+        else:
+            store._active_gens.pop(gen, None)
+        store.versions.prune(_prune_bound(store))
 
 
 def close_store(store: GraphStore) -> None:
@@ -610,7 +703,18 @@ def publish_snapshot(store: GraphStore) -> Snapshot:
         store._gen += 1
         snap = _capture(store, store._gen)
         store.snapshot = snap
+        store.versions.prune(_prune_bound(store))
         return snap
+
+
+def retain_version(store: GraphStore, data: bytes) -> str:
+    """Keep the pre-overwrite bytes of a file the commit about to publish retires."""
+    return store.versions.retain(data, store._gen + 1)
+
+
+def version_bytes(store: GraphStore, sha: str) -> bytes | None:
+    """Retained bytes for ``sha`` if a live reader may still need them."""
+    return store.versions.get(sha)
 
 
 def current_snapshot(store: GraphStore) -> Snapshot | None:

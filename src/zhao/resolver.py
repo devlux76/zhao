@@ -22,8 +22,10 @@ from zhao.sdk import (
 from zhao.store import (
     RESOLVABLE_REF_KINDS,
     GraphStore,
+    Snapshot,
     analyze_cached,
     current_conn,
+    current_snapshot,
     defs_map,
     file_map,
     file_meta_map,
@@ -76,10 +78,36 @@ def _mapped_module(
     return pack.map_module(file, module, exists)
 
 
+def _snap_mapped_module(
+    store: GraphStore, snap: Snapshot, pack: BaseLanguagePack, file: str, module: str
+) -> str | None:
+    """graph_mapped_module against a read snapshot: memos live in ``snap.memo``."""
+    files = file_map(store)  # takes snap.lock itself; must run before we hold it
+    with snap.lock:
+        memo = snap.memo.setdefault("map_memo", {}).setdefault((file, pack.language_id), {})
+        if module not in memo:
+            paths = None
+            if pack.uses_indexed_modules:
+                module_paths = snap.memo.setdefault("module_paths", {})
+                paths = module_paths.get(pack.language_id)
+                if paths is None:
+                    paths = indexed_module_paths(
+                        rows(store, _MODULE_ROWS, {"lang": pack.language_id})
+                    )
+                    module_paths[pack.language_id] = paths
+            memo[module] = _mapped_module(
+                pack, file, module, lambda cand: cand in files, paths
+            )
+        return memo[module]
+
+
 def graph_mapped_module(
     store: GraphStore, pack: BaseLanguagePack, file: str, module: str
 ) -> str | None:
     with store.lock:
+        snap = current_snapshot(store)
+        if snap is not None:
+            return _snap_mapped_module(store, snap, pack, file, module)
         if store._files_gen != store._map_memo_gen or store._map_memo is None:
             store._map_memo_gen = store._files_gen
             store._map_memo = {}
@@ -296,15 +324,21 @@ def resolve_ref(
                 f, name, plain_ids, analysis_for, lambda m: graph_mapped_module(store, pack, f, m)
             )
 
-        if store._vcache is None:
-            store._vcache = {}
+        snap = current_snapshot(store)
+        if snap is not None:
+            with snap.lock:
+                vcache = snap.memo.setdefault("vcache", {})
+        else:
+            if store._vcache is None:
+                store._vcache = {}
+            vcache = store._vcache
         return resolve_core(
             ref,
             analysis,
             syms,
             lambda m: graph_mapped_module(store, pack, file, m),
             target_ids,
-            store._vcache,
+            vcache,
         )
 
 
