@@ -10,6 +10,7 @@ import asyncio
 import time
 
 from tests.core.concurrency_harness import (
+    IntervalRecorder,
     call,
     client,
     demo_registry,
@@ -72,6 +73,39 @@ def test_slow_check_does_not_block_unrelated_write(tmp_path, monkeypatch):
     assert done_b < done_a, "unrelated write waited for the container check"
     assert "return 7" in (root / "m0.demo").read_text(encoding="utf-8")
     assert "return 8" in (root / "m1.demo").read_text(encoding="utf-8")
+
+
+def _two_check_writes(tmp_path, monkeypatch) -> IntervalRecorder:
+    """Two check=true writes to different files, each container check sleeping 0.5 s; returns the recorder."""
+    monkeypatch.setenv("ZHAO_STATE_DIR", str(tmp_path / "state"))
+    root = demo_repo(tmp_path)
+    monkeypatch.setattr(checks, "check_repo", slow_check(0.5))
+    rec = IntervalRecorder()
+    rec.wrap(monkeypatch, checks, "check_repo", label="check")
+
+    async def one(url: str, path: str):
+        async with client(url, root) as sess:
+            return await call(sess, "replace_body", path=path, name_path="f2", code="return 7", check=True, apply=True)
+
+    async def scenario(url: str):
+        return await asyncio.gather(one(url, "m0.demo"), one(url, "m1.demo"))
+
+    with serve_http(demo_registry()) as url:
+        results = asyncio.run(scenario(url))
+    assert all(not err for err, _ in results), results
+    return rec
+
+
+def test_check_limit_one_serializes_container_checks(tmp_path, monkeypatch):
+    monkeypatch.setenv("ZHAO_CHECK_CONCURRENCY", "1")
+    rec = _two_check_writes(tmp_path, monkeypatch)
+    assert rec.max_concurrency("check") == 1
+
+
+def test_default_check_limit_lets_two_checks_overlap(tmp_path, monkeypatch):
+    monkeypatch.delenv("ZHAO_CHECK_CONCURRENCY", raising=False)
+    rec = _two_check_writes(tmp_path, monkeypatch)
+    assert rec.max_concurrency("check") == 2
 
 
 def test_failing_check_refuses_and_writes_nothing(tmp_path, monkeypatch):

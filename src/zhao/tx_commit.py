@@ -16,7 +16,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from zhao import checks, committer, fsio, indexer, journal, paths, plugins, store
+from zhao import checks, committer, fsio, indexer, journal, limits, paths, plugins, store
 from zhao.nav import Repo
 from zhao.plugins import PackRegistry
 
@@ -347,12 +347,13 @@ def prepare_commit(
 
     check_dict: dict[str, Any] | None = None
     if check:
-        raw_check = checks.check_repo(
-            repo.root,
-            files=[item.rel for item in resolved],
-            overlay={item.rel: item.plan.post_image for item in resolved},
-            pack_registry=reg,
-        )
+        with limits.checks():
+            raw_check = checks.check_repo(
+                repo.root,
+                files=[item.rel for item in resolved],
+                overlay={item.rel: item.plan.post_image for item in resolved},
+                pack_registry=reg,
+            )
         check_dict = (
             raw_check.as_dict()
             if isinstance(raw_check, checks.CheckResult)

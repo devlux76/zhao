@@ -16,7 +16,7 @@ from typing import Any
 from mcp.server.mcpserver import Context, MCPServer
 from mcp.types import CallToolResult, ToolAnnotations
 
-from zhao import __version__, checks, committer, indexer, journal, nav, paths, plugins, store, tx
+from zhao import __version__, checks, committer, indexer, journal, limits, nav, paths, plugins, store, tx
 from zhao import mcp_session as ms
 from zhao import rename as rename_lib
 
@@ -62,7 +62,10 @@ def _run(
         return err  # type: ignore[return-value]
     try:
         if read:
-            with store.read_view(repo.store):
+            with limits.reads(), store.read_view(repo.store):
+                res = fn(repo)
+        elif write:
+            with limits.writes():
                 res = fn(repo)
         else:
             res = fn(repo)
@@ -110,11 +113,14 @@ def status(ctx: Context, root: str | None = None) -> CallToolResult:
             return ms.error_result("no_active_repo")
         empty = {"files": 0, "symbols": 0, "refs": 0, "unresolved": 0, "external": 0, "stale": []}
         return ms.ok_result(
-            {**empty, **plugins.registry().status(), "surface": SURFACE, "repo": None, "roots": roots}
+            {**empty, **plugins.registry().status(), "surface": SURFACE, "repo": None, "roots": roots,
+             "limits": limits.status()}
         )
     with store.read_view(repo.store):
         body = nav.status(repo)
-    return ms.ok_result({**body, "surface": SURFACE, "repo": str(repo.root), "roots": roots})
+    return ms.ok_result(
+        {**body, "surface": SURFACE, "repo": str(repo.root), "roots": roots, "limits": limits.status()}
+    )
 
 
 @server.tool(

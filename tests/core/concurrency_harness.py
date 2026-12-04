@@ -23,7 +23,7 @@ from mcp.client.session import ClientSession
 from mcp.client.streamable_http import streamable_http_client
 
 from tests.core.test_tx_and_checks import TxDemoPack
-from zhao import checks, mcp_server, mcp_session, plugins
+from zhao import checks, limits, mcp_server, mcp_session, plugins
 from zhao.plugins import PackRegistry
 
 
@@ -63,6 +63,7 @@ def _wait_for_port(port: int, thread: threading.Thread, timeout: float = 10.0) -
 def serve_http(registry: PackRegistry) -> Iterator[str]:
     """Serve the real MCP server over streamable HTTP in a daemon thread; yield its /mcp URL."""
     plugins.reset_registry(registry)
+    limits.reset()
     mcp_session.set_transport_mode(http=True)
     port = free_port()
     app = mcp_server.server.streamable_http_app(host="127.0.0.1")
@@ -78,6 +79,7 @@ def serve_http(registry: PackRegistry) -> Iterator[str]:
         for key in list(mcp_session._shared):
             mcp_session._shared[key].refs = 1
             mcp_session._release(key)
+        limits.reset()
         mcp_session._GLOBAL_STATE.clear()
         mcp_session.set_transport_mode(http=False)
         plugins.reset_registry(None)
