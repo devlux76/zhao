@@ -10,13 +10,14 @@ import errno
 import fcntl
 import hashlib
 import json
+import os
 import threading
 import time
 from collections import OrderedDict
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable, Sequence
+from typing import Any, Callable, Iterator, Sequence
 
 import ladybug
 
@@ -102,6 +103,59 @@ class GraphStore:
     _module_paths: dict[str, dict[str, set[str]]] | None = None
     _meta_cache: dict[str, tuple[str, str]] | None = None
     _defs_cache: dict[str, list[tuple[int, str]]] | None = None
+    readers: "ReaderPool | None" = None
+    _tls: threading.local = field(default_factory=threading.local)
+
+
+def read_pool_size() -> int:
+    """Reader-connection count: ``ZHAO_READ_CONCURRENCY`` if positive, else a CPU-based default."""
+    try:
+        override = int(os.environ.get("ZHAO_READ_CONCURRENCY", ""))
+    except ValueError:
+        override = 0
+    if override > 0:
+        return override
+    return min(32, 4 * (os.cpu_count() or 1))
+
+
+class ReaderPool:
+    """Bounded LIFO pool of extra Ladybug connections to one Database."""
+
+    def __init__(self, db: ladybug.Database, size: int) -> None:
+        self._db = db
+        self._size = max(1, size)
+        self._cond = threading.Condition()
+        self._idle: list[ladybug.Connection] = []
+        self._all: list[ladybug.Connection] = []
+        self._closed = False
+
+    def get(self) -> ladybug.Connection:
+        with self._cond:
+            while True:
+                if self._closed:
+                    raise RuntimeError("ReaderPool is closed")
+                if self._idle:
+                    return self._idle.pop()
+                if len(self._all) < self._size:
+                    conn = ladybug.Connection(self._db)
+                    self._all.append(conn)
+                    return conn
+                self._cond.wait()
+
+    def put(self, conn: ladybug.Connection) -> None:
+        with self._cond:
+            self._idle.append(conn)
+            self._cond.notify()
+
+    def close(self) -> None:
+        with self._cond:
+            self._closed = True
+            conns = list(self._all)
+            self._all.clear()
+            self._idle.clear()
+            self._cond.notify_all()
+        for conn in conns:
+            conn.close()
 
 
 # --- Core-owned bounded LRU parse/extract/analyze caches -------------------
@@ -210,15 +264,82 @@ def source_for_file(store: GraphStore, file: str, digest: str) -> bytes | None:
 
 def rows(store: GraphStore, query: str, params: dict[str, Any] | None = None) -> list[list[Any]]:
     with store.lock:
-        result = store.conn.execute(query, params or {})
+        result = current_conn(store).execute(query, params or {})
         out: list[list[Any]] = []
         while result.has_next():
             out.append(result.get_next())
         return out
 
 
+def current_conn(store: GraphStore) -> ladybug.Connection:
+    """The connection bound to this thread by read_view/write_tx, else ``store.conn``."""
+    bound = getattr(store._tls, "conn", None)
+    return bound if bound is not None else store.conn
+
+
+@contextmanager
+def write_tx(store: GraphStore) -> Iterator[None]:
+    """Explicit write transaction on ``store.conn``; nested blocks are counted, not sent."""
+    tls = store._tls
+    mode = getattr(tls, "mode", None)
+    if mode == "write":
+        tls.depth += 1
+        try:
+            yield
+        finally:
+            tls.depth -= 1
+        return
+    if mode == "read":
+        raise RuntimeError("write_tx inside read_view")
+    conn = store.conn
+    conn.execute("BEGIN TRANSACTION")
+    tls.conn, tls.mode, tls.depth = conn, "write", 1
+    try:
+        yield
+        conn.execute("COMMIT")
+    except BaseException:
+        try:
+            conn.execute("ROLLBACK")
+        except RuntimeError as exc:
+            if "No active transaction" not in str(exc):
+                raise
+        reset_warm_maps(store)
+        raise
+    finally:
+        tls.conn, tls.mode, tls.depth = None, None, 0
+
+
+@contextmanager
+def read_view(store: GraphStore) -> Iterator[None]:
+    """Consistent read-only snapshot on a pooled connection; reused if already bound."""
+    tls = store._tls
+    if getattr(tls, "mode", None) is not None or store.readers is None:
+        yield
+        return
+    conn = store.readers.get()
+    try:
+        conn.execute("BEGIN TRANSACTION READ ONLY")
+        tls.conn, tls.mode, tls.depth = conn, "read", 0
+        try:
+            yield
+            conn.execute("COMMIT")
+        except BaseException:
+            try:
+                conn.execute("ROLLBACK")
+            except RuntimeError as exc:
+                if "No active transaction" not in str(exc):
+                    raise
+            raise
+        finally:
+            tls.conn, tls.mode, tls.depth = None, None, 0
+    finally:
+        store.readers.put(conn)
+
+
 def close_store(store: GraphStore) -> None:
     with store.lock:
+        if store.readers is not None:
+            store.readers.close()
         try:
             store.conn.close()
         finally:
@@ -384,6 +505,7 @@ def open_store(
                 raise
     store.rebuilt = rebuilt
     sync_pack_stamps(store, pack_registry)
+    store.readers = ReaderPool(store.db, read_pool_size())
     return store, rebuilt
 
 
@@ -396,7 +518,7 @@ def _meta_get(store: GraphStore, key: str) -> str | None:
 
 
 def _meta_set(store: GraphStore, key: str, value: str) -> None:
-    store.conn.execute("MERGE (m:Meta {k: $k}) SET m.v = $v", {"k": key, "v": value})
+    current_conn(store).execute("MERGE (m:Meta {k: $k}) SET m.v = $v", {"k": key, "v": value})
 
 
 def sync_pack_stamps(

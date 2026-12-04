@@ -47,6 +47,13 @@ edit, no lost write and no spurious refusal.
 - **v2: yes** (same API).
 - **Fix:** allow `position: "end_of_file"` / `"start_of_file"` with no `name_path`.
 
+### U5. A preview doesn't say plainly that nothing was written
+- **v1:** `apply_batch` / `insert_adjacent` without `apply` return a normal-looking result (diff,
+  `validation.ok: true`) with no explicit `applied: false`; the agent only noticed later that
+  nothing changed on disk. (P2-1)
+- **v2: fixed.** `tx_commit.commit_plan` previews return `"applied": False` explicitly.
+- **Fix (v1 only):** add `applied: false` / `dry_run: true` to preview payloads.
+
 ## Swarm / concurrency
 
 ### S1. Undo retention is repo-wide and small
