@@ -80,7 +80,16 @@ edit, no lost write and no spurious refusal.
 - **v1:** inserting after the last definition of a file left 2 extra blank lines; agents could not
   tell what separator the tool adds, and fixed spacing by hand with `text_edit`. (P3-2, P3-3)
 - **v2: to verify.** v2's `insert_adjacent` spacing comes from `_plan_insert_adjacent_splices`;
-  document the rule and test end-of-file insertion.
+  document the rule and test end-of-file insertion. P4-1: leading blank lines in `code` are added on
+  top of the tool's own separator (4 blank lines result).
+
+### U10. Body boundaries around docstrings are not explained
+- **v1:** `inspect` reports `body_start` at the docstring, so `replace_body` code must restate the
+  docstring to keep it (or relies on the "kept unless your code starts with its own" rule, which
+  the agent could not confirm from `inspect` output). (P4-1)
+- **v2: yes** (same `body_start`/`body` model; tool-surface docs don't define where a body
+  starts relative to a docstring).
+- **Fix:** document it in `tool-surface.md`, and return `docstring` separately in `inspect`.
 
 ## Swarm / concurrency
 
