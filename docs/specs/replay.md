@@ -225,22 +225,19 @@ S2 runs come from a **diverse mix** of models, so the cleaned dataset does
 not inherit one model's habits or phrasing. The free models on OpenCode are
 the default pool, alongside open-weight models with known licences.
 
-Safeguards, because a stealth model's identity and terms can change after
-the fact:
+Engineering and privacy requirements:
 
 - **Per-turn provenance.** Every teacher turn records provider, model ID
-  as served, date, and the provider terms in force at that date.
-- **Purge by source.** `zhao-replay purge --model <id>` removes every trace
-  (and derived export) containing that model's turns, so a source can be
-  dropped if a stealth model is later revealed under terms that forbid
-  this use.
+  as served and date. Used for the diversity check and for debugging data
+  quality by source.
+- **Drop by source.** `zhao-replay purge --model <id>` removes every trace
+  (and derived export) containing a given model's turns, e.g. when one
+  source turns out to degrade quality.
 - **Public code only on free/stealth endpoints.** Free-tier and stealth
-  providers may keep prompts and outputs to improve their services. Only
-  manifest (public) repos are sent to them, never a user's private repo.
+  providers may retain prompts and outputs. Only manifest (public) repos are
+  sent to them, never a user's private repo.
 - **Diversity check.** Report the share of the cleaned dataset per model
   family; cap any single source (default 30%).
-- **Release gate.** Before publishing a dataset or adapter, re-check the
-  terms of every source in its provenance.
 
 ## 5. Formats and export
 
