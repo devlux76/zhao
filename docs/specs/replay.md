@@ -219,6 +219,29 @@ contain mistakes, dead ends and redundant reads. Pipeline:
    so every tool result, revision and handle is real again (§2). Keep only
    if it passes §3.5 and contains no failed call.
 
+### 4.2 Teacher sources: diversity and provenance
+
+S2 runs come from a **diverse mix** of models, so the cleaned dataset does
+not inherit one model's habits or phrasing. The free models on OpenCode are
+the default pool, alongside open-weight models with known licences.
+
+Safeguards, because a stealth model's identity and terms can change after
+the fact:
+
+- **Per-turn provenance.** Every teacher turn records provider, model ID
+  as served, date, and the provider terms in force at that date.
+- **Purge by source.** `zhao-replay purge --model <id>` removes every trace
+  (and derived export) containing that model's turns, so a source can be
+  dropped if a stealth model is later revealed under terms that forbid
+  this use.
+- **Public code only on free/stealth endpoints.** Free-tier and stealth
+  providers may keep prompts and outputs to improve their services. Only
+  manifest (public) repos are sent to them, never a user's private repo.
+- **Diversity check.** Report the share of the cleaned dataset per model
+  family; cap any single source (default 30%).
+- **Release gate.** Before publishing a dataset or adapter, re-check the
+  terms of every source in its provenance.
+
 ## 5. Formats and export
 
 **Canonical trace (JSONL, one episode per line):**
