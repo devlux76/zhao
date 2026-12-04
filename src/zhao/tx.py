@@ -13,6 +13,8 @@ from zhao.plugins import PackRegistry
 from zhao.sdk import BODY_AMBIGUOUS, BODY_EMPTY, BODY_OK, whole_word_ranges
 from zhao.tx_commit import PlannedWrite, error_envelope
 
+Overlay = Mapping[str, bytes]  # rel path -> staged bytes (a transaction's view of a file)
+
 _SYMBOL_QUERY = (
     "MATCH (s:Symbol) WHERE s.file = $file "
     "RETURN s.id, s.file, s.name_path, s.kind, s.start_byte, s.end_byte, "
@@ -176,6 +178,20 @@ def _load_symbols(repo: Repo, rel: str) -> list[dict[str, Any]]:
     return [dict(zip(_SYMBOL_KEYS, row)) for row in store.rows(repo.store, _SYMBOL_QUERY, {"file": rel})]
 
 
+def _overlay_symbols(rel: str, source: bytes, pack: Any) -> list[dict[str, Any]]:
+    extraction = store.extract_cached(pack, rel, source)
+    ordered = sorted(extraction.symbols, key=lambda sym: sym.start_byte)
+    return [
+        {
+            "id": -(i + 1), "file": rel, "name_path": sym.name_path, "kind": sym.kind,
+            "start_byte": sym.start_byte, "end_byte": sym.end_byte,
+            "body_start": sym.body_start, "body_end": sym.body_end,
+            "body_status": sym.body_status, "signature": sym.signature or "",
+        }
+        for i, sym in enumerate(ordered)
+    ]
+
+
 def _resolve_symbol(
     rel: str, syms: list[dict[str, Any]], pack: Any, name_path: str
 ) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
@@ -190,12 +206,19 @@ def _resolve_symbol(
 
 
 def _load_verified_structural(
-    repo: Repo, rel: str, disk_path: Path, reg: PackRegistry, revision: str | None
+    repo: Repo, rel: str, disk_path: Path, reg: PackRegistry, revision: str | None,
+    overlay: Overlay | None = None,
 ) -> tuple[tuple[bytes, str, list[dict[str, Any]], Any] | None, dict[str, Any] | None]:
     pack = plugins.pack_for_path(rel, reg)
     if pack is None:
         suffix = Path(rel).suffix
         return None, error_envelope("unsupported_language", f"no language pack is installed for {suffix!r}", path=rel, suffix=suffix)
+    if overlay is not None and rel in overlay:
+        source = overlay[rel]
+        live_rev = journal.sha256_bytes(source)
+        if revision is not None and revision != live_rev:
+            return None, error_envelope("stale_revision", f"{rel!r} revision does not match pinned revision", path=rel, revision=live_rev)
+        return (source, live_rev, _overlay_symbols(rel, source, pack), pack), None
     meta = store.file_map(repo.store).get(rel)
     if meta is None:
         if not disk_path.is_file():
@@ -214,8 +237,15 @@ def _load_verified_structural(
 
 
 def _load_verified_text(
-    repo: Repo, rel: str, disk_path: Path, revision: str | None
+    repo: Repo, rel: str, disk_path: Path, revision: str | None,
+    overlay: Overlay | None = None,
 ) -> tuple[tuple[bytes, str] | None, dict[str, Any] | None]:
+    if overlay is not None and rel in overlay:
+        source = overlay[rel]
+        live_rev = journal.sha256_bytes(source)
+        if revision is not None and revision != live_rev:
+            return None, error_envelope("stale_revision", f"{rel!r} revision does not match pinned revision", path=rel, revision=live_rev)
+        return (source, live_rev), None
     meta = store.file_map(repo.store).get(rel)
     try:
         source = disk_path.read_bytes()
@@ -404,7 +434,7 @@ def _plan_delete_splices(
 
 def _plan_create_file(
     repo: Repo, path: str, content: Any, overwrite: bool,
-    revision: str | None = None,
+    revision: str | None = None, overlay: Overlay | None = None,
 ) -> tuple[PlannedWrite | None, dict[str, Any] | None]:
     try:
         rel, disk_path = paths.resolve_target(repo.root, path)
@@ -414,7 +444,14 @@ def _plan_create_file(
         return None, error_envelope("unknown_target", "create_file content must be a string", path=rel)
     pre_image: bytes | None = None
     expected_revision: str | None = None
-    if disk_path.exists():
+    if overlay is not None and rel in overlay:
+        if not overwrite:
+            return None, error_envelope("already_exists", f"{rel!r} already exists", path=rel)
+        pre_image = overlay[rel]
+        expected_revision = journal.sha256_bytes(pre_image)
+        if revision is not None and revision != expected_revision:
+            return None, error_envelope("stale_revision", f"{rel!r} revision does not match pinned revision", path=rel, revision=expected_revision)
+    elif disk_path.exists():
         if disk_path.is_dir():
             return None, error_envelope("write_failed", f"{rel!r} is a directory", path=rel)
         if not overwrite:
@@ -558,28 +595,28 @@ def delete(
     )
 
 
-def apply_batch(
+def plan_batch(
     repo: Repo, edits: Sequence[Mapping[str, Any]], *,
     path: str | None = None, revision: str | None = None,
-    apply: bool = False, check: bool = False, pack_registry: PackRegistry | None = None,
-) -> dict[str, Any]:
-    """Atomically apply a heterogeneous single- or multi-file batch of edits."""
+    pack_registry: PackRegistry | None = None, overlay: Overlay | None = None,
+) -> tuple[list[PlannedWrite], list[str], dict[str, Any] | None]:
+    """Plan a heterogeneous batch against disk plus an optional staged overlay; writes nothing."""
     with store.read_view(repo.store):
         if not edits:
-            return error_envelope("empty_batch", "edit batch is empty")
+            return [], [], error_envelope("empty_batch", "edit batch is empty")
         reg = plugins.registry() if pack_registry is None else pack_registry
 
         grouped: dict[str, tuple[Path, list[Mapping[str, Any]]]] = {}
         for edit in edits:
             raw_path, perr = _require_str(edit, "path", default=path)
             if perr is not None:
-                return perr
+                return [], [], perr
             if raw_path is None:
-                return error_envelope("unknown_target", "batch edit is missing 'path'")
+                return [], [], error_envelope("unknown_target", "batch edit is missing 'path'")
             try:
                 rel, disk_path = paths.resolve_target(repo.root, raw_path)
             except paths.OutsideRepoError as exc:
-                return error_envelope("outside_active_root", str(exc), path=raw_path)
+                return [], [], error_envelope("outside_active_root", str(exc), path=raw_path)
             grouped.setdefault(rel, (disk_path, []))[1].append(edit)
 
         plans: list[PlannedWrite] = []
@@ -590,23 +627,23 @@ def apply_batch(
             for e in file_edits:
                 rv, rerr = _require_str(e, "revision", default=None, path=rel)
                 if rerr is not None:
-                    return rerr
+                    return [], [], rerr
                 if rv is not None:
                     if pin is not None and pin != rv:
-                        return error_envelope("stale_revision", f"conflicting revision pins for {rel!r}", path=rel)
+                        return [], [], error_envelope("stale_revision", f"conflicting revision pins for {rel!r}", path=rel)
                     pin = rv
             if any(e.get("op") == "create_file" for e in file_edits):
                 if len(file_edits) > 1:
-                    return error_envelope("overlap_conflict", f"create_file cannot be combined with other edits on {rel!r}", path=rel)
+                    return [], [], error_envelope("overlap_conflict", f"create_file cannot be combined with other edits on {rel!r}", path=rel)
                 overwrite, oerr = _require_bool(file_edits[0], "overwrite", path=rel)
                 if oerr is not None:
-                    return oerr
+                    return [], [], oerr
                 plan, err = _plan_create_file(
                     repo, rel, file_edits[0].get("content", ""),
-                    overwrite, revision=pin,
+                    overwrite, revision=pin, overlay=overlay,
                 )
                 if err is not None or plan is None:
-                    return err  # type: ignore[return-value]
+                    return [], [], err  # type: ignore[return-value]
                 plans.append(plan)
                 continue
 
@@ -615,14 +652,14 @@ def apply_batch(
             syms: list[dict[str, Any]] = []
             pack: Any = None
             if needs_structural:
-                loaded_s, err = _load_verified_structural(repo, rel, disk_path, reg, pin)
+                loaded_s, err = _load_verified_structural(repo, rel, disk_path, reg, pin, overlay=overlay)
                 if err is not None or loaded_s is None:
-                    return err  # type: ignore[return-value]
+                    return [], [], err  # type: ignore[return-value]
                 source, live_rev, syms, pack = loaded_s
             else:
-                loaded_t, err = _load_verified_text(repo, rel, disk_path, pin)
+                loaded_t, err = _load_verified_text(repo, rel, disk_path, pin, overlay=overlay)
                 if err is not None or loaded_t is None:
-                    return err  # type: ignore[return-value]
+                    return [], [], err  # type: ignore[return-value]
                 source, live_rev = loaded_t
 
             file_splices: list[tuple[int, int, bytes]] = []
@@ -631,35 +668,35 @@ def apply_batch(
                 if op == "text_edit":
                     find, ferr = _require_str(e, "find", path=rel)
                     if ferr is not None:
-                        return ferr
+                        return [], [], ferr
                     replace, rerr = _require_str(e, "replace", path=rel)
                     if rerr is not None:
-                        return rerr
+                        return [], [], rerr
                     replace_all, berr = _require_bool(e, "replace_all", path=rel)
                     if berr is not None:
-                        return berr
+                        return [], [], berr
                     sp, err = _plan_text_edit_splices(rel, source, find, replace, replace_all)
                 elif op == "replace_body":
                     np, nperr = _require_str(e, "name_path", path=rel)
                     if nperr is not None:
-                        return nperr
+                        return [], [], nperr
                     body_code, cerr = _require_str(e, "code", path=rel)
                     if cerr is not None:
-                        return cerr
+                        return [], [], cerr
                     include_sig, sigerr = _require_bool(e, "include_signature", path=rel)
                     if sigerr is not None:
-                        return sigerr
+                        return [], [], sigerr
                     sp, err = _plan_replace_body_splices(rel, source, syms, pack, np, body_code, include_sig, e.get("indent"))
                 elif op == "insert_adjacent":
                     np, nperr = _require_str(e, "name_path", path=rel)
                     if nperr is not None:
-                        return nperr
+                        return [], [], nperr
                     pos, poserr = _require_str(e, "position", path=rel)
                     if poserr is not None:
-                        return poserr
+                        return [], [], poserr
                     new_code, cerr = _require_str(e, "code", path=rel)
                     if cerr is not None:
-                        return cerr
+                        return [], [], cerr
                     sp, err = _plan_insert_adjacent_splices(
                         rel, source, syms, pack, np, pos, new_code,
                         extra_existing=introduced.get(rel),
@@ -671,24 +708,24 @@ def apply_batch(
                 elif op == "delete":
                     np, nperr = _require_str(e, "name_path", path=rel)
                     if nperr is not None:
-                        return nperr
+                        return [], [], nperr
                     force, ferr = _require_bool(e, "force", path=rel)
                     if ferr is not None:
-                        return ferr
+                        return [], [], ferr
                     sp, err = _plan_delete_splices(repo, rel, source, syms, pack, reg, np, force)
                     if err is None and sp is not None and not force:
                         dsym, _ = _resolve_symbol(rel, syms, pack, np)
                         if dsym is not None:
                             deleted_names.append(dsym["name_path"].rsplit("/", 1)[-1])
                 else:
-                    return error_envelope("unknown_target", f"unknown batch operation {op!r}", path=rel)
+                    return [], [], error_envelope("unknown_target", f"unknown batch operation {op!r}", path=rel)
                 if err is not None or sp is None:
-                    return err  # type: ignore[return-value]
+                    return [], [], err  # type: ignore[return-value]
                 file_splices.extend(sp)
 
             post, err = _apply_splices(rel, source, file_splices)
             if err is not None or post is None:
-                return err  # type: ignore[return-value]
+                return [], [], err  # type: ignore[return-value]
             plans.append(PlannedWrite(rel, source, post, expected_revision=live_rev))
 
         if deleted_names:
@@ -697,7 +734,7 @@ def apply_batch(
                 for target_rel, post in post_by_rel.items():
                     hits = whole_word_ranges(post, name)
                     if hits:
-                        return error_envelope(
+                        return [], [], error_envelope(
                             "has_callers",
                             f"batch delete of {name!r} is still referenced in {target_rel!r}",
                             path=target_rel,
@@ -708,7 +745,20 @@ def apply_batch(
                             ],
                         )
 
+    return plans, deleted_names, None
+
+
+def apply_batch(
+    repo: Repo, edits: Sequence[Mapping[str, Any]], *,
+    path: str | None = None, revision: str | None = None,
+    apply: bool = False, check: bool = False, pack_registry: PackRegistry | None = None,
+) -> dict[str, Any]:
+    """Atomically apply a heterogeneous single- or multi-file batch of edits."""
+    plans, _deleted, err = plan_batch(repo, edits, path=path, revision=revision, pack_registry=pack_registry)
+    if err is not None:
+        return err
+    reg = plugins.registry() if pack_registry is None else pack_registry
     return tx_commit.commit_plan(repo, plans, apply=apply, check=check, pack_registry=reg)
 
 
-__all__ = ["apply_batch", "create_file", "delete", "insert_adjacent", "replace_body", "text_edit"]
+__all__ = ["Overlay", "apply_batch", "create_file", "delete", "insert_adjacent", "plan_batch", "replace_body", "text_edit"]
