@@ -828,6 +828,6 @@ test). Swarm training traces therefore include the re-read on a concurrent
 change as part of the happy path. Generate them by replaying several commits
 concurrently against one checkout.
 
-**Dependencies.** The swarm track needs a supported multi-client transport
-(HTTP is not yet a supported release surface; auth/concurrency audit #74).
-Run it only after that ships. The solo track only needs R2.
+**Dependencies.** The swarm track needs real per-repo concurrency over HTTP.
+Today every tool call on a repo is serialized behind one lock (P0, #199).
+Run it only after #199 ships. The solo track only needs R2.
