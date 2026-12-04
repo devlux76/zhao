@@ -54,14 +54,19 @@ def _active(ctx: Context, root: str | None) -> tuple[nav.Repo | None, CallToolRe
 
 
 def _run(
-    ctx: Context, root: str | None, fn: Callable[[nav.Repo], Any], *, write: bool = False
+    ctx: Context, root: str | None, fn: Callable[[nav.Repo], Any], *, write: bool = False,
+    read: bool = False,
 ) -> CallToolResult:
     repo, err = _active(ctx, root)
     if repo is None:
         return err  # type: ignore[return-value]
     try:
         with ms.repo_lock(repo):
-            res = fn(repo)
+            if read:
+                with store.read_view(repo.store):
+                    res = fn(repo)
+            else:
+                res = fn(repo)
     except nav.NavError as exc:
         return ms.nav_error_result(exc)
     except store.StoreLockedError as exc:
@@ -79,7 +84,7 @@ def _run(
 def activate_repo(ctx: Context, path: str) -> CallToolResult:
     try:
         repo = ms.activate(ctx, path, nav.state_dir_default())
-        with ms.repo_lock(repo):
+        with ms.repo_lock(repo), store.read_view(repo.store):
             payload: dict[str, Any] = {"repo": str(repo.root), **nav.status(repo)}
     except nav.NavError as exc:
         return ms.nav_error_result(exc)
@@ -108,7 +113,7 @@ def status(ctx: Context, root: str | None = None) -> CallToolResult:
         return ms.ok_result(
             {**empty, **plugins.registry().status(), "surface": SURFACE, "repo": None, "roots": roots}
         )
-    with ms.repo_lock(repo):
+    with ms.repo_lock(repo), store.read_view(repo.store):
         body = nav.status(repo)
     return ms.ok_result({**body, "surface": SURFACE, "repo": str(repo.root), "roots": roots})
 
@@ -118,7 +123,7 @@ def status(ctx: Context, root: str | None = None) -> CallToolResult:
     description="Bounded symbol headers of one file (no bodies), e.g. path 'pkg/mod.ext'.",
 )
 def outline(ctx: Context, path: str, root: str | None = None) -> CallToolResult:
-    return _run(ctx, root, lambda r: nav.outline(r, path))
+    return _run(ctx, root, lambda r: nav.outline(r, path), read=True)
 
 
 @server.tool(
@@ -132,6 +137,7 @@ def inspect(
     return _run(
         ctx, root,
         lambda r: nav.inspect(r, path, name_path, include_source=include_source, include_body=include_body),
+        read=True,
     )
 
 
@@ -140,7 +146,7 @@ def inspect(
     description="Find declarations by exact name_path or bare name.",
 )
 def where(ctx: Context, name: str, root: str | None = None) -> CallToolResult:
-    return _run(ctx, root, lambda r: nav.where(r, name))
+    return _run(ctx, root, lambda r: nav.where(r, name), read=True)
 
 
 @server.tool(
@@ -148,7 +154,7 @@ def where(ctx: Context, name: str, root: str | None = None) -> CallToolResult:
     description="Every reference site of a symbol (callers, importers).",
 )
 def uses(ctx: Context, name_path: str, root: str | None = None) -> CallToolResult:
-    return _run(ctx, root, lambda r: nav.uses(r, name_path))
+    return _run(ctx, root, lambda r: nav.uses(r, name_path), read=True)
 
 
 @server.tool(
@@ -156,7 +162,7 @@ def uses(ctx: Context, name_path: str, root: str | None = None) -> CallToolResul
     description="Layered users-of-users blast radius of a symbol, up to depth.",
 )
 def impact(ctx: Context, name_path: str, depth: int = 3, root: str | None = None) -> CallToolResult:
-    return _run(ctx, root, lambda r: nav.impact(r, name_path, depth=depth))
+    return _run(ctx, root, lambda r: nav.impact(r, name_path, depth=depth), read=True)
 
 
 @server.tool(
@@ -164,7 +170,7 @@ def impact(ctx: Context, name_path: str, depth: int = 3, root: str | None = None
     description="Ranked identifier search across the indexed repo.",
 )
 def search(ctx: Context, query: str, root: str | None = None) -> CallToolResult:
-    return _run(ctx, root, lambda r: nav.search(r, query))
+    return _run(ctx, root, lambda r: nav.search(r, query), read=True)
 
 
 @server.tool(
@@ -172,7 +178,7 @@ def search(ctx: Context, query: str, root: str | None = None) -> CallToolResult:
     description="Parse errors plus unresolved/external references for one file.",
 )
 def diagnostics(ctx: Context, path: str, root: str | None = None) -> CallToolResult:
-    return _run(ctx, root, lambda r: nav.diagnostics(r, path))
+    return _run(ctx, root, lambda r: nav.diagnostics(r, path), read=True)
 
 
 @server.tool(
