@@ -45,6 +45,20 @@ def _file_diagnostics(output: str) -> list[Diagnostic]:
             for path, line, col, message in _LOCATION.findall(output)]
 
 
+# Go tooling prints locations as /src/x.go (gofmt on the read-only snapshot),
+# ./x.go (go build/vet inside the writable copy) or an absolute /tmp/g path.
+# Accept every shape and hand back repo-relative paths for structured diagnostics.
+_GO_LOCATION = re.compile(
+    r"^(?:vet: )?(?:/src/|/tmp/g/|\./)?([^:\n]+\.go):(\d+):(?:(\d+):)? (.+)$",
+    re.MULTILINE,
+)
+
+
+def _go_diagnostics(output: str) -> list[Diagnostic]:
+    return [Diagnostic(path, int(line), message, int(col) if col else None)
+            for path, line, col, message in _GO_LOCATION.findall(output)]
+
+
 PYTHON_CHECK = CheckSpec(
     "python:latest",
     ("python", "-I", "-c", """
@@ -96,11 +110,39 @@ for (const path of (await Bun.stdin.text()).split("\\0").filter(Boolean)) {
     parse_diagnostics=_json_diagnostics,
 )
 
+_GO_SCRIPT = """\
+set -u
+list=/tmp/files
+fmt=/tmp/fmt.out
+cat > "$list"
+if ! xargs -0 -r gofmt -l -e < "$list" > "$fmt" 2>&1; then
+    cat "$fmt"
+    exit 1
+fi
+if [ -s "$fmt" ]; then
+    cat "$fmt"
+    exit 1
+fi
+mkdir -p /tmp/g /tmp/gocache /tmp/gomodcache /tmp/gotmp
+cp -a /src/. /tmp/g/
+cd /tmp/g || exit 1
+if [ ! -f go.mod ]; then
+    go mod init zhaocheck > /dev/null 2>&1 || true
+fi
+export GOCACHE=/tmp/gocache GOMODCACHE=/tmp/gomodcache GOTMPDIR=/tmp/gotmp
+# /src is mounted read-only and the container has no network. The writable
+# copy can be built, but third-party module downloads can never succeed, so
+# a repository with external dependencies fails closed.
+go build ./... || exit $?
+go vet ./...
+"""
+
 GO_CHECK = CheckSpec(
     "golang:latest",
-    ("xargs", "-0", "-r", "gofmt", "-l", "-e"),
+    ("sh", "-c", _GO_SCRIPT),
     (".go",),
-    parse_diagnostics=_file_diagnostics,
+    whole_project=True,
+    parse_diagnostics=_go_diagnostics,
 )
 
 ELIXIR_CHECK = CheckSpec(
