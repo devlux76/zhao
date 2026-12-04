@@ -759,6 +759,7 @@ success falling relative to the base model with text tools.
 | R2 | Exporter + reference recipe; baseline Tier C on one small open model | Base-model failure-mode profile (confirms §7.1 table); one LoRA trained and measured per §7.9 |
 | R3 | Remaining packs; Tier B; S2 teacher runs with select/clean/re-execute (§7.4.1) | Per-pack Tier A/B report; mixed-source dataset |
 | R4 | S4 preference pairs if SFT plateaus on F1/F6 | Measured delta vs SFT-only |
+| R5 | Zhao Golf (§7.12), solo then swarm track | Published per-pack golf scores |
 
 ### 7.11. Open questions
 
@@ -775,3 +776,58 @@ success falling relative to the base model with text tools.
 7. Ablation, after the happy-path baseline: does a small share of
    loss-masked mistake turns improve recovery without raising the mistake
    rate? Default stays happy-path only until measured.
+
+### 7.12. Zhao Golf: the smallest competent model
+
+Goal: find the smallest model that codes competently through Zhao. Lowest
+parameter count wins. This sets the floor for what users can run locally, and
+the cost of each agent in a swarm.
+
+**Why the swarm matters.** One agent doing issue triage or PR review repair
+gets efficiency from Zhao. Many agents working on the same codebase at once
+get something they lack without it. Reads are concurrent, and writes are
+serialised per repo. Each edit is an all-or-nothing transaction pinned to a
+revision, so a stale pin is refused rather than overwriting a neighbour's
+work. `uses`/`impact` show which other code an edit touches before it lands.
+Text editing has none of this, so it degrades as agents are added. The
+competent-model floor times the swarm size is the economic case.
+
+**Course.** Held-out Tier C tasks (§7.7) per language, reset mode. Fixed
+harness, tool surface and prompts across entrants.
+
+**Competence bar (par).** Defined per pack before any entrant is scored.
+Suggested starting point:
+
+- task success at least that of a reference model using plain text tools on
+  the same tasks;
+- apply-failure rate <1%, 0 fidelity violations, 0 wrong-target edits;
+- Zhao used for ≥95% of edits; first-attempt success above a set threshold
+  (§7.9).
+
+**Entrants.** A size ladder across several model families, each in three
+conditions: base, prompt-only (verified traces in context), and base + LoRA
+from the replay corpus. Score per pack: the smallest model, and the
+condition, that makes par. Report the whole curve, not only the winner: per
+family, size against each metric.
+
+**Swarm track.** N agents (e.g. 1, 4, 16, 64) of the golf winner on one repo,
+each with its own task, run concurrently over one Zhao server. Measure:
+
+- tasks completed per hour, and per GPU-hour or per dollar;
+- lost writes (must be 0) and fidelity violations (must be 0);
+- `stale_revision` refusals per completed task, and how many resolve with a
+  single re-read;
+- lock wait time and server latency (p50/p95) as N grows;
+- merged-result correctness: full test suite after all agents finish.
+
+Same track with plain text tools as the baseline.
+
+**Training note.** In a swarm, a `stale_revision` caused by another agent's
+write is information, not a mistake. The agent could not have known (§7.3.4
+test). Swarm training traces therefore include the re-read on a concurrent
+change as part of the happy path. Generate them by replaying several commits
+concurrently against one checkout.
+
+**Dependencies.** The swarm track needs a supported multi-client transport
+(HTTP is not yet a supported release surface; auth/concurrency audit #74).
+Run it only after that ships. The solo track only needs R2.
