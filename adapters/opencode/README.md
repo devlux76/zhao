@@ -95,11 +95,11 @@ Do not install into a live configuration by hand when a supervisor owns it.
 
 ## 3. Tool names and the read-first workflow
 
-The server exposes 18 tools. Read and navigate: `activate_repo`, `status`,
+The server exposes 19 tools. Read and navigate: `activate_repo`, `status`,
 `outline`, `inspect`, `where`, `uses`, `impact`, `search`, `diagnostics`,
 `reindex`, `check`. Edit (each previews with `apply=false` by default and writes
 with `apply=true`): `replace_body`, `insert_adjacent`, `delete`, `text_edit`,
-`apply_batch`, `rename`. Reverse an applied edit with `undo`.
+`apply_batch`, `rename`, `create_file`. Reverse an applied edit with `undo`.
 
 With Code Mode enabled (the default), call them inside `execute` as
 `tools.zhao.activate_repo({path: "/abs/repo"})`, `tools.zhao.outline({path})`,

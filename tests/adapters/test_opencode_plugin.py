@@ -78,7 +78,7 @@ def test_skill_frontmatter_matches_opencode_discovery_rules():
 
 def test_documented_tools_exist_and_cover_the_server():
     tools = _server_tool_names()
-    assert len(tools) == 18, f"expected the 18-tool surface, found {sorted(tools)}"
+    assert len(tools) == 19, f"expected the 19-tool surface, found {sorted(tools)}"
     for doc in (SKILL, GUIDANCE):
         text = doc.read_text(encoding="utf-8")
         documented = _documented_tools(text)

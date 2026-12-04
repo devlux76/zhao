@@ -7,7 +7,7 @@ every name here (graph.__getattr__ reaches ``_visible_imports`` through it).
 
 from __future__ import annotations
 
-from zhao.packs import ExtractedImport, ExtractedRef
+from zhao.packs import EXTERNAL_REF_KIND, ExtractedImport, ExtractedRef
 
 
 def _bound_names(imp: ExtractedImport) -> list[str]:
@@ -16,6 +16,21 @@ def _bound_names(imp: ExtractedImport) -> list[str]:
     if imp.names:
         return imp.names
     return [imp.alias if imp.alias is not None else imp.module.split(".")[0]]
+
+
+def _external_shadowed_by_repo(ref: ExtractedRef, imports, mapper) -> bool:
+    """An ``external_call`` whose name is imported from an IN-REPO module.
+
+    ``_mark_external`` runs at extract time and only sees
+    ``sys.stdlib_module_names``; a repo module (``types.py`` / ``types/``)
+    shadows the stdlib name, so the import really binds the repo symbol. When
+    such a ref does not resolve it is a broken call, not external."""
+    if ref.kind != EXTERNAL_REF_KIND:
+        return False
+    return any(
+        ref.target_name in imp.names and mapper(imp.module) is not None
+        for imp in imports
+    )
 
 
 def _shadowed(name: str, ref: ExtractedRef, bindings, syms) -> bool:

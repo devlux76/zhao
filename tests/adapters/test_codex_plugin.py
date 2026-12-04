@@ -55,7 +55,7 @@ def test_documented_tool_names_match_live_registry():
     from zhao.mcp_server import server
 
     tools = {tool.name for tool in asyncio.run(server.list_tools())}
-    assert len(tools) == 18
+    assert len(tools) == 19
     (server_name,) = _mcp_config()
     skill = SKILL.read_text()
     readme = (ADAPTER / "README.md").read_text()

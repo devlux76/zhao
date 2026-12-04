@@ -55,6 +55,7 @@ from zhao.resolve_modules import (
 from zhao.resolve_ts import ts_target_ids
 from zhao.resolve_attr import (  # noqa: F401 — re-exported, see module doc
     _bound_names,
+    _external_shadowed_by_repo,
     _resolve_attribute,
     _shadowed,
     _visible_imports,
@@ -411,19 +412,27 @@ def refresh_resolution(
             enclosing[rid] = np
     unresolved = 0
     flips: list[tuple[int, int | None]] = []
+    relabels: list[int] = []
+    # IMPORTS diff (and the stdlib-shadow check) share the mapper output
+    # (in-memory exists) against the stored edges.
+    mapped = _imports_mapped_fn(g, path)
     for rid, tn, kind, sb, eb in ref_rows:
         ref = ExtractedRef(tn, kind, sb, eb, enclosing.get(rid))
         target = resolve(path, ref)
+        # An external_call imported from a repo module that shadows a stdlib
+        # name (``types.py`` + ``from types import make``) is really a repo
+        # call: relabel it so a deleted target surfaces as unresolved.
+        relabel = target is None and _external_shadowed_by_repo(ref, imports, mapped)
+        if relabel:
+            kind = "call"
+            relabels.append(rid)
         # bug 5f38e6d: an unresolved external (stdlib/dep remote call) is
         # marked external, not a broken call — it never counts here.
         if target is None and kind != EXTERNAL_REF_KIND:
             unresolved += 1
-        if current is not None and current.get(rid) == target:
+        if current is not None and current.get(rid) == target and not relabel:
             continue
         flips.append((rid, target))
-
-    # IMPORTS diff: mapper output (in-memory exists) vs stored edges.
-    mapped = _imports_mapped_fn(g, path)
     want = {t for t in (mapped(imp.module) for imp in imports) if t is not None}
     have = {
         r[0]
@@ -434,13 +443,17 @@ def refresh_resolution(
         )
     }
     add, drop = want - have, have - want
-    if not flips and not add and not drop:
+    if not flips and not relabels and not add and not drop:
         return unresolved
 
     conn.execute("BEGIN TRANSACTION")
     try:
         for rid, target in flips:
             set_resolved(g, rid, target)
+        for rid in relabels:
+            conn.execute(
+                "MATCH (r:Ref {id: $rid}) SET r.kind = 'call'", {"rid": rid}
+            )
         for t in sorted(drop):
             conn.execute(
                 "MATCH (a:File {path: $p})-[e:IMPORTS]->(b:File {path: $t}) DELETE e",

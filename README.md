@@ -26,7 +26,7 @@ code; Zhao speaks tree.
 Zhao is an **engine, not a harness**: one MCP server does the heavy lifting;
 thin per-harness adapters connect it to any agent. See [product.md](docs/product.md).
 
-Status: **M3 complete** — 18-tool MCP surface, cross-file rename, byte-faithful
+Status: **M3 complete** — 19-tool MCP surface, cross-file rename, byte-faithful
 writes. See [progress.md](docs/progress.md). Python 3.14+ (pinned), supply-chain-hardened.
 
 ## Design documents

@@ -135,6 +135,14 @@ DOCS = {
         "constants, imports and docstrings. revision (optional) pins the whole "
         "file. " + _APPLY + " " + _VALID
     ),
+    "create_file": (
+        "Edit: create a NEW file (path relative to the root; parent directories "
+        "are created) with the given content. Refuses collision when the path "
+        "already exists (edit existing files with the other tools), "
+        "unindexed_file for .git/ or git-ignored paths, and syntax_rejected when "
+        "a source file a language pack owns (.py .ts/.tsx .go .ex/.exs) does not "
+        "parse. undo {batch_id} deletes the file again. " + _APPLY + " " + _VALID
+    ),
     "apply_batch": (
         "Edit: ordered all-or-nothing batch of ops on ONE file; ops re-resolve "
         "against the evolving source, so you can rewrite callers and then delete "

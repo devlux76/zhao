@@ -44,7 +44,7 @@ from zhao.paths import OutsideRepoError, resolve_target
 
 _PATH_ARG = {"activate_repo": "path", "check": "repo_path"}
 _PIN_TOOLS = ("replace_body", "delete", "insert_adjacent")
-_FILE_WRITES = _PIN_TOOLS + ("text_edit", "apply_batch", "undo")
+_FILE_WRITES = _PIN_TOOLS + ("text_edit", "apply_batch", "undo", "create_file")
 _NAME_TOOLS = {"where": "name", "uses": "name_path", "impact": "name_path"}
 _PINS, _OWNED = "zhao_pins", "zhao_owned"
 _OWNED_MAX = 500

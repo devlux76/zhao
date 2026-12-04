@@ -65,6 +65,7 @@ safe to do while other agents edit the same repo.
 | Rename a definition and its resolved uses | `rename {path, name_path, new_name}` |
 | Several edits to one file, all or nothing | `apply_batch {path, ops}` |
 | Literal text change (constants, imports, README, toml, json) | `text_edit {path, find, replace}` |
+| Create a NEW file (module, test, config) | `create_file {path, content}` |
 
 - `replace_body` code is EITHER the body only (an existing docstring is kept
   unless the code starts with its own) OR the complete definition starting with
