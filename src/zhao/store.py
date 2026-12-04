@@ -11,6 +11,7 @@ import fcntl
 import hashlib
 import json
 import os
+import secrets
 import threading
 import time
 import types
@@ -184,6 +185,11 @@ class GraphStore:
     _gen: int = 0
     versions: VersionStore = field(default_factory=VersionStore)
     _active_gens: Counter = field(default_factory=Counter)
+    # Fresh per open: generations restart at each open, so a tx's base_gen is only meaningful
+    # while the epoch matches.
+    epoch: str = field(default_factory=lambda: secrets.token_hex(8))
+    # Per-repo transaction store (zhao.txstore), opened lazily by zhao.txn; duck-typed here.
+    _txstore: Any = None
 
 
 def read_pool_size() -> int:
@@ -467,6 +473,9 @@ def _release_reader_gen(store: GraphStore, gen: int) -> None:
 
 def close_store(store: GraphStore) -> None:
     with store.writer_lock:
+        if store._txstore is not None:
+            store._txstore.conn.close()
+            store._txstore = None
         if store.readers is not None:
             store.readers.close()
         try:

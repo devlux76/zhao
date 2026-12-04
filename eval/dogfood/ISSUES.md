@@ -117,6 +117,13 @@ edit, no lost write and no spurious refusal.
   `applied`, so a client checking `ok` reads a success as a failure. (P5-4, P6-1)
 - **v2: fixed.** Every `tx_commit` envelope carries `ok` (and `applied` on writes).
 
+### U14. A batch op without `op` is reported as "unknown op None"
+- **v1:** `apply_batch` with an op dict missing `op` refuses `unknown op None`; `path` inside an op
+  (it is top-level in v1) refuses with an allowed-keys list that doesn't say where `path` goes. (P6-2b)
+- **v2: yes** for the first: `tx.plan_batch` says `unknown batch operation None`. (v2 takes `path`
+  per edit, so the second does not apply.)
+- **Fix:** `invalid_arguments: edit[i] is missing 'op'` when the key is absent.
+
 ## Swarm / concurrency
 
 ### S1. Undo retention is repo-wide and small
