@@ -55,8 +55,9 @@ uv run zhao-mcp        # serve the tool surface over MCP (stdio)
 
 State lives in `ZHAO_STATE_DIR` when set; `GLYPHON_STATE_DIR` is still honoured
 for pre-rebrand installations. See the
-[OpenCode adapter](adapters/opencode/README.md) and the
-[Claude Code plugin](adapters/claude-code/README.md) for registration.
+[OpenCode adapter](adapters/opencode/README.md), the
+[Claude Code plugin](adapters/claude-code/README.md) and the
+[Command Code plugin](adapters/command-code/README.md) for registration.
 
 Prepare the Docker images for container checks with this command.
 
