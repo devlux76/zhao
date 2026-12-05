@@ -188,3 +188,31 @@ def test_reindex_reports_history_truncated(tmp_path: Path):
         assert _disk(tmp_path, "a.demo") == A_SRC
     finally:
         repo.close()
+
+
+def test_refused_multi_file_stage_writes_nothing(tmp_path: Path, monkeypatch):
+    monkeypatch.setenv("ZHAO_TX_MAX_BYTES", "40")
+    repo, reg = _open(tmp_path)
+    try:
+        tx_id = txn.begin(repo)["tx"]
+        first = txn.stage(repo, tx_id, "text_edit", [
+            {"op": "text_edit", "path": "a.demo", "find": "x = 1", "replace": "x = 5"},
+        ], pack_registry=reg)
+        assert first["ok"] is True
+        refused = txn.stage(repo, tx_id, "apply_batch", [
+            {"op": "text_edit", "path": "a.demo", "find": "x = 5", "replace": "x = 6"},
+            {"op": "text_edit", "path": "b.demo", "find": "return 0", "replace": "return 9"},
+        ], pack_registry=reg)
+        assert refused["ok"] is False
+        assert refused["error"]["code"] == "tx_too_large"
+        state = txn.status(repo, tx_id)
+        assert [op["tool"] for op in state["ops"]] == ["text_edit"]
+        assert "b.demo" not in state["diff"] and "x = 6" not in state["diff"]
+        # The refused batch's files were never pinned or staged, so committing applies
+        # only the earlier overlay and leaves b.demo untouched.
+        res = txn.commit(repo, tx_id, pack_registry=reg)
+        assert res["applied"] is True
+        assert "x = 5" in _disk(tmp_path, "a.demo")
+        assert _disk(tmp_path, "b.demo") == B_SRC
+    finally:
+        repo.close()

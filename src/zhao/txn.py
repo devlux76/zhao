@@ -133,6 +133,20 @@ def _stage_locked(
     )
     if err is not None:
         return {**err, "tx": tx_id, "staged": False}
+    # Enforce the staged-byte cap before persisting anything: pin/stage commit one file
+    # at a time, so a mid-loop refusal would leave earlier files staged with no op-log
+    # row and a later commit would silently apply a batch the caller was told was
+    # refused (Q4/M1).
+    prospective = {
+        path: (0 if staged is None else len(staged))
+        for path, (_sha, _base, staged) in files.items()
+    }
+    for plan in plans:
+        prospective[plan.path] = 0 if plan.post_image is None else len(plan.post_image)
+    cap = txstore.max_bytes()
+    total = sum(prospective.values())
+    if total > cap:
+        return _envelope(txstore.TxError("tx_too_large", f"{total} > {cap} bytes"), tx_id, ts)
     try:
         for plan in plans:
             # First touch pins the committed bytes; later touches hit the overlay.
