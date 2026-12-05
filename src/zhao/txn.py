@@ -253,13 +253,19 @@ def record_reads(
 
 
 def abort(repo: Any, tx_id: str) -> dict[str, Any]:
-    """Discard a transaction's staged work; the repo files are never touched."""
-    ts = txstore_for(repo)
-    try:
-        txstore.set_state(ts, tx_id, "aborted")
-    except txstore.TxError as exc:
-        return _envelope(exc, tx_id, ts)
-    return {"ok": True, "tx": tx_id, "tx_state": "aborted"}
+    """Discard a transaction's staged work; the repo files are never touched.
+
+    Serialize with ``stage``/``commit`` so an abort cannot land between a commit's
+    validation and its file writes (the bytes would be applied, then the state move
+    to ``committed`` would refuse, leaving an "aborted" tx on disk).
+    """
+    with tx_lock(tx_id):
+        ts = txstore_for(repo)
+        try:
+            txstore.set_state(ts, tx_id, "aborted")
+        except txstore.TxError as exc:
+            return _envelope(exc, tx_id, ts)
+        return {"ok": True, "tx": tx_id, "tx_state": "aborted"}
 
 
 def commit(

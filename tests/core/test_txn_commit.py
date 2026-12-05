@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
+import threading
 from pathlib import Path
 
 from tests.core.test_tx_and_checks import TxDemoPack, _activate, _registry
-from zhao import indexer, mcp_server, tx, txn
+from zhao import indexer, mcp_server, tx, tx_commit, txn
 
 A_SRC = (
     "def foo():\n"
@@ -214,5 +215,47 @@ def test_refused_multi_file_stage_writes_nothing(tmp_path: Path, monkeypatch):
         assert res["applied"] is True
         assert "x = 5" in _disk(tmp_path, "a.demo")
         assert _disk(tmp_path, "b.demo") == B_SRC
+    finally:
+        repo.close()
+
+
+def test_abort_waits_for_an_in_flight_commit(tmp_path: Path, monkeypatch):
+    repo, reg = _open(tmp_path)
+    try:
+        tx_id = txn.begin(repo)["tx"]
+        assert txn.stage(repo, tx_id, "text_edit", [
+            {"op": "text_edit", "path": "a.demo", "find": "x = 1", "replace": "x = 5"},
+        ], pack_registry=reg)["ok"] is True
+
+        inside = threading.Event()
+        release = threading.Event()
+        real = tx_commit.commit_plan
+
+        def paused(*args, **kwargs):
+            inside.set()
+            assert release.wait(5)
+            return real(*args, **kwargs)
+
+        monkeypatch.setattr(tx_commit, "commit_plan", paused)
+        result: dict = {}
+        commit_thread = threading.Thread(
+            target=lambda: result.update(txn.commit(repo, tx_id, pack_registry=reg))
+        )
+        commit_thread.start()
+        assert inside.wait(5)
+        abort_done = threading.Event()
+        abort_thread = threading.Thread(
+            target=lambda: (txn.abort(repo, tx_id), abort_done.set())
+        )
+        try:
+            abort_thread.start()
+            # The abort must not slip between the commit's validation and its writes.
+            assert not abort_done.wait(0.2)
+        finally:
+            release.set()
+        commit_thread.join(10)
+        abort_thread.join(10)
+        assert result["applied"] is True
+        assert "x = 5" in _disk(tmp_path, "a.demo")
     finally:
         repo.close()
