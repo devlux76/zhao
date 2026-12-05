@@ -754,11 +754,23 @@ def apply_batch(
     apply: bool = False, check: bool = False, pack_registry: PackRegistry | None = None,
 ) -> dict[str, Any]:
     """Atomically apply a heterogeneous single- or multi-file batch of edits."""
-    plans, _deleted, err = plan_batch(repo, edits, path=path, revision=revision, pack_registry=pack_registry)
-    if err is not None:
-        return err
+    with store.read_view(repo.store):
+        snap = store.current_snapshot(repo.store)
+        plans, deleted, err = plan_batch(
+            repo, edits, path=path, revision=revision, pack_registry=pack_registry
+        )
+        if err is not None:
+            return err
+        # A batch that deletes symbols depends on the callers of those names; carry the
+        # same write-skew guard (base generation + read names) as the ``delete`` tool.
+        base_gen = (
+            (snap.gen if snap is not None else repo.store._gen) if deleted else None
+        )
     reg = plugins.registry() if pack_registry is None else pack_registry
-    return tx_commit.commit_plan(repo, plans, apply=apply, check=check, pack_registry=reg)
+    return tx_commit.commit_plan(
+        repo, plans, apply=apply, check=check, pack_registry=reg,
+        base_gen=base_gen, read_names=deleted,
+    )
 
 
 __all__ = ["Overlay", "apply_batch", "create_file", "delete", "insert_adjacent", "plan_batch", "replace_body", "text_edit"]

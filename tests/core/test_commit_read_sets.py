@@ -80,6 +80,26 @@ def test_delete_without_force_refused_when_new_caller_lands_during_planning(tmp_
     assert (repo.root / "a.demo").read_bytes() == SOURCE.encode()
 
 
+def test_apply_batch_delete_refused_when_new_caller_lands_during_planning(tmp_path, monkeypatch):
+    reg = _registry(TxDemoPack())
+    repo = _activate(tmp_path, {"a.demo": SOURCE, "b.demo": B_SRC}, reg)
+    monkeypatch.setattr(
+        tx, "_plan_delete_splices",
+        _racing(tx._plan_delete_splices, repo, reg, "b.demo", B_SRC.encode(), B_CALLER.encode()),
+    )
+    res = tx.apply_batch(
+        repo,
+        [{"op": "delete", "path": "a.demo", "name_path": "foo", "force": False}],
+        apply=True,
+        pack_registry=reg,
+    )
+    assert res["ok"] is False and res["applied"] is False
+    assert res["error"]["code"] == "stale_revision"
+    assert res["error"]["reason"] == "read_set_changed"
+    assert "foo" in res["error"]["names"]
+    assert (repo.root / "a.demo").read_bytes() == SOURCE.encode()
+
+
 def test_undo_is_recorded_in_commit_history(tmp_path):
     reg = _registry(TxDemoPack())
     repo = _activate(tmp_path, {"a.demo": SOURCE}, reg)
