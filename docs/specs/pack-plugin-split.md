@@ -831,3 +831,34 @@ concurrently against one checkout.
 **Dependencies.** The swarm track needs real per-repo concurrency over HTTP.
 Today every tool call on a repo is serialized behind one lock (P0, #199).
 Run it only after #199 ships. The solo track only needs R2.
+
+### Repository-aware validation extension (#223 backport)
+
+The SDK retains `PACK_API_VERSION = 1` with two additive optional hooks:
+
+```python
+BaseLanguagePack.validate_source(root: str, path: str, source: bytes) -> Mapping[str, Any] | None
+CheckSpec.for_repo: Callable[[CheckSpec, str], tuple[CheckSpec, Mapping[str, Any]]] | None
+```
+
+`root` is the active repository's canonical absolute root. `path` is relative
+to it. A source verdict has `ok: bool`, `errors: list` of byte-range records,
+optional `metadata` (JSON-compatible pack-owned data), and optional
+`error_code`/`detail` for unavailable validation. The default `None` leaves
+the tree-sitter verdict in force. The whole post-image is validated: a pack
+must not use pre-existing errors to suppress newly introduced errors. The
+core combines tree errors with the pack's verdict and blocks mutation before
+journaling if either fails. Diagnostics expose unavailable checks as
+`validation_error`; an empty `parse_errors` alone does not prove validation
+ran.
+
+`for_repo` returns a resolved check spec and metadata. It may raise the
+public SDK `CheckTargetError(message, metadata)` when the target cannot be
+resolved. Checks expose that metadata; refresh warns, skips the unresolved
+spec, and continues with the other specs. A refresh where all specs were
+skipped fails; having no declared specs is still valid zero-pack operation.
+
+Language/runtime policy stays in standalone packs. Existing packs inherit
+the optional no-op method; target-aware packs require a core wheel that
+contains this extension. No grammar, Python version resolver, or additional
+core dependency is introduced.

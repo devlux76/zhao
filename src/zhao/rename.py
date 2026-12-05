@@ -390,9 +390,9 @@ def _plan_rename(
         new_sources: dict[str, bytes] = {}
         for f in sorted(affected):
             updated = _splice_sites(sources[f], [s for s in sites if s["file"] == f], new_b)
-            vres = tx_commit.validate_bytes(f, updated, pack_registry=reg)
+            vres = tx_commit.validate_bytes(f, updated, pack_registry=reg, root=repo.root)
             if not vres["ok"]:
-                return fail("syntax_rejected", f"renaming {canonical_np!r} to {new_name!r} produced syntax errors in {f!r}", path=f, validation=vres)
+                return fail(vres.get("error_code", "syntax_rejected"), f"renaming {canonical_np!r} to {new_name!r} produced syntax errors in {f!r}", path=f, validation=vres)
             new_sources[f] = updated
 
         if any(s["name_path"] == new_np for s in outlines[rel]):

@@ -158,3 +158,13 @@ node.
 - [embeddings.md](embeddings.md) — setup_embeddings / reembed semantics.
 - [storage.md](storage.md) — the graph these queries traverse.
 - [language-packs.md](language-packs.md) — rename/scope behavior.
+
+### Pack target validation (dev/v2)
+
+An updated pack may add repository-specific syntax validation through the
+SDK. Diagnostics expose pack-owned `metadata` and a `validation_error` when
+a target cannot be resolved or checked. Transaction preview/apply results
+carry the same metadata in `validation.files[path].metadata`. Container checks
+report selected-target information in their `metadata` field. These fields
+describe checks actually supported by the installed pack; they do not imply
+multi-version, import, type, or runtime compatibility coverage.

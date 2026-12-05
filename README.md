@@ -83,3 +83,21 @@ Public domain. No copyright is claimed on the code in this repository; it is
 dedicated to the public domain. Third-party
 dependencies retain their own licenses. See [product.md](docs/product.md) and
 [supply-chain.md](docs/supply-chain.md).
+
+## Repository-aware syntax validation
+
+The optional SDK `validate_source(root, path, source)` hook lets a language
+pack validate the complete post-edit file against the repository's declared
+target. Diagnostics, transaction previews/applies, and rename use that same
+hook; a failing verdict blocks writes before journaling. Pack-owned target
+and validator information appears under `metadata` in diagnostics and each
+`validation.files[path]` entry. Existing errors do not exempt the post-image.
+
+`CheckSpec.for_repo(spec, root)` lets a pack select its check image from that
+same target and return check metadata. Refresh warns and skips unresolved
+pack targets while continuing with other images; if every declared image
+was skipped it reports failure. Zero-pack operation remains supported.
+
+Python policy is supplied by the companion `zhao-pack-python` backport of
+#223. Install its updated wheel together with a core wheel containing these
+SDK hooks; the core wheel still ships zero language packs.

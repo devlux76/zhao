@@ -19,6 +19,7 @@ from typing import Any
 from zhao import checks, fsio, indexer, journal, paths, plugins
 from zhao.nav import Repo
 from zhao.plugins import PackRegistry
+from zhao.validation import _collect_syntax_errors, validate_bytes  # noqa: F401 (public API)
 
 # Combined changed bytes beyond which diffing falls back to a bounded summary.
 DIFF_WORK_LIMIT = 2_000_000
@@ -52,43 +53,6 @@ def error_envelope(code: str, message: str, **extra: Any) -> dict[str, Any]:
         "error": {"code": code, "message": message, **extra},
     }
 
-
-def _collect_syntax_errors(node: Any, out: list[dict[str, Any]]) -> None:
-    if node is None:
-        return
-    stack = [node]
-    while stack:
-        current = stack.pop()
-        if current is None:
-            continue
-        if current.type == "ERROR" or current.is_missing:
-            out.append(
-                {
-                    "start_byte": current.start_byte,
-                    "end_byte": current.end_byte,
-                    "type": current.type,
-                }
-            )
-        # Push right-to-left so children pop in document order.
-        for child in reversed(list(current.children)):
-            stack.append(child)
-
-
-def validate_bytes(
-    rel: str,
-    data: bytes,
-    *,
-    pack_registry: PackRegistry | None = None,
-) -> dict[str, Any]:
-    """Validate ``data`` via the active pack for ``rel``; skip if unclaimed."""
-    reg = plugins.registry() if pack_registry is None else pack_registry
-    pack = plugins.pack_for_path(rel, reg)
-    if pack is None:
-        return {"ok": True, "skipped": True, "errors": []}
-    tree = pack.parse(rel, data)
-    errors: list[dict[str, Any]] = []
-    _collect_syntax_errors(tree.root_node, errors)
-    return {"ok": len(errors) == 0, "skipped": False, "errors": errors}
 
 
 def _split_lf(data: bytes) -> list[str]:
@@ -297,19 +261,22 @@ def commit_plan(
     flat_errors: list[dict[str, Any]] = []
     per_file_val: dict[str, dict[str, Any]] = {}
     all_valid = True
+    failure_code, failure_detail = "syntax_rejected", "proposed edit produced syntax errors"
     for item in resolved:
-        vres = validate_bytes(item.rel, item.plan.post_image, pack_registry=reg)
+        vres = validate_bytes(item.rel, item.plan.post_image, pack_registry=reg, root=repo.root)
         per_file_val[item.rel] = vres
         if not vres["ok"]:
             all_valid = False
+            if vres.get("error_code"):
+                failure_code, failure_detail = vres["error_code"], vres.get("detail", "validation unavailable")
             for err in vres["errors"]:
                 flat_errors.append({"path": item.rel, **err})
     validation = {"ok": all_valid, "errors": flat_errors, "files": per_file_val}
     if not all_valid:
         return {
             **error_envelope(
-                "syntax_rejected",
-                "proposed edit produced syntax errors",
+                failure_code,
+                failure_detail,
                 validation=validation,
             ),
             "validation": validation,
