@@ -226,6 +226,32 @@ def test_status_reports_embedding_counts(tmp_path, ctxs, monkeypatch):
     assert body["embeddings"] == {"total": 1, "embedded": 0}
 
 
+def test_activation_attaches_a_worker_when_an_endpoint_is_configured(tmp_path, ctxs, monkeypatch):
+    """Fresh activation and reattach share one embedder-attachment path (Q12)."""
+    root = mkrepo(tmp_path, "repo", {"a.txt": "x\n"})
+
+    class FakeClient:
+        url = "http://embed"
+        model = "m"
+
+        def documents(self, items: list[tuple[str, str]]) -> list[list[float]]:
+            return []
+
+        def check(self) -> dict[str, object]:
+            return {
+                "url": self.url, "model": self.model, "contract": embedder.CONTRACT,
+                "dims": embedder.DIMS,
+            }
+
+    monkeypatch.setattr(embedder, "from_env", lambda: FakeClient())
+    c = ctxs()
+    ok(S.activate_repo(c, str(root)))
+
+    repo = mcp_session._shared[str(root.resolve())].repo
+    assert repo.embed is not None
+    assert ok(S.embedding_status(c))["configured"] is True
+
+
 def test_trail_tool_is_names_only_without_embedder(tmp_path, ctxs, monkeypatch):
     monkeypatch.delenv("ZHAO_EMBED_URL", raising=False)
     root = tmp_path / "repo"
