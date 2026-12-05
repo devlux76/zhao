@@ -54,8 +54,11 @@ def _active(ctx: Context, root: str | None) -> tuple[nav.Repo | None, CallToolRe
 
 
 def _run(
-    ctx: Context, root: str | None, fn: Callable[[nav.Repo], Any], *, write: bool = False
+    ctx: Context, root: str | None, fn: Callable[[nav.Repo], Any], *, write: bool = False,
+    empty_note: str | None = None,
 ) -> CallToolResult:
+    """Run ``fn`` on the active repo. ``empty_note`` rides along on an empty
+    read result so a miss can explain itself (#220)."""
     repo, err = _active(ctx, root)
     if repo is None:
         return err  # type: ignore[return-value]
@@ -66,7 +69,9 @@ def _run(
         return ms.nav_error_result(exc)
     except store.StoreLockedError as exc:
         return _locked(exc)
-    return ms.tx_result(res) if write else ms.ok_result(res)
+    if write:
+        return ms.tx_result(res)
+    return ms.ok_result(res, note=None if res else empty_note)
 
 
 # --- repo & read tools -------------------------------------------------------
@@ -161,10 +166,19 @@ def impact(ctx: Context, name_path: str, depth: int = 3, root: str | None = None
 
 @server.tool(
     name="search", annotations=_READ_ONLY, structured_output=False,
-    description="Ranked identifier search across the indexed repo.",
+    description="Ranked identifier search over the indexed repo's definitions.",
 )
 def search(ctx: Context, query: str, root: str | None = None) -> CallToolResult:
-    return _run(ctx, root, lambda r: nav.search(r, query))
+    # A bare [] reads as "try again" to a small model, so an empty search explains
+    # its own scope and names one next step, without touching the payload (#220).
+    miss = (
+        "no indexed definition matches {name}. search ranks definitions, so an empty "
+        "list is the answer, not a failure: the same call returns an empty list again. "
+        "Names that live inside a definition (locals, parameters) are not indexed. Next: "
+        "outline or inspect a definition that plausibly holds it, or fall back to a plain "
+        "text search of the files."
+    ).format(name=repr(query))
+    return _run(ctx, root, lambda r: nav.search(r, query), empty_note=miss)
 
 
 @server.tool(

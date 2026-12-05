@@ -56,8 +56,13 @@ def set_transport_mode(*, http: bool) -> None:
 # --- wire envelopes ---------------------------------------------------------
 
 
-def ok_result(payload: Any) -> CallToolResult:
-    return CallToolResult(content=[TextContent(type="text", text=json.dumps(payload))])
+def ok_result(payload: Any, *, note: str | None = None) -> CallToolResult:
+    """Wrap a read result. ``note`` adds a second text block beside the JSON
+    payload; the first block stays the payload, so parsers are unaffected (#220)."""
+    content = [TextContent(type="text", text=json.dumps(payload))]
+    if note:
+        content.append(TextContent(type="text", text=note))
+    return CallToolResult(content=content)
 
 
 def error_result(
