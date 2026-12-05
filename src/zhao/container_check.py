@@ -12,12 +12,13 @@ import stat
 import subprocess
 import tempfile
 import uuid
+import warnings
 from dataclasses import dataclass, field
 from http.client import HTTPException, HTTPResponse
 from pathlib import Path, PurePosixPath
 from threading import Thread
 from time import monotonic
-from typing import BinaryIO, Iterable, Mapping
+from typing import BinaryIO, Callable, Iterable, Mapping
 
 from zhao.packs import check_specs
 from zhao.packs.checks import CheckSpec, Diagnostic
@@ -127,13 +128,22 @@ def _inspect(docker: Docker, spec: CheckSpec) -> _Image | None:
     return _Image(image_id, digest, bool((image.get("Config") or {}).get("Volumes")))
 
 
-def refresh_images(*, docker: Docker | None = None) -> Iterable[tuple[str, str | None, str]]:
+def refresh_images(*, docker: Docker | None = None,
+                   warn: Callable[[str], None] | None = None) -> Iterable[tuple[str, str | None, str]]:
     """Fetch check images explicitly and yield (tag, old digest, new digest)."""
     docker = Docker() if docker is None else docker
     seen = set()
     for spec in check_specs():
         if spec.for_repo:
-            spec, _info = spec.for_repo(spec, Path.cwd())
+            try:
+                spec, _info = spec.for_repo(spec, Path.cwd())
+            except TargetError as exc:
+                message = f"Skipping check image {spec.image}: {exc}"
+                if warn is not None:
+                    warn(message)
+                else:
+                    warnings.warn(message, RuntimeWarning, stacklevel=2)
+                continue
         if spec.image in seen:
             continue
         seen.add(spec.image)

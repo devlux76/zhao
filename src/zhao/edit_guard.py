@@ -61,10 +61,9 @@ def compile_errors(path: str, source: bytes, *, validator: PythonValidator) -> l
 
 def new_compile_errors(path: str, pre: bytes | None, new: bytes, *,
                        validator: PythonValidator) -> list[tuple[int, int]]:
-    # Preserve the existing policy for already-broken source, using the SAME
-    # target grammar for both snapshots.
-    if pre is not None and compile_errors(path, pre, validator=validator):
-        return []
+    # A parser reports only the first error. Comparing pre/post failures
+    # cannot prove that an unrelated edit introduced no new incompatibility.
+    # Fail closed until the entire post-image passes the declared target.
     return compile_errors(path, new, validator=validator)
 
 

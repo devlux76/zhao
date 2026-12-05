@@ -178,3 +178,9 @@ AST emulation is best-effort and does not check import/runtime compatibility.
 CI/tox matrices, subproject discovery and versioned builtin/stdlib inventories
 are outside this first implementation. Container image digests are reported
 by the existing check machinery; selecting an immutable digest is a follow-up.
+
+The whole Python post-image must pass target syntax validation. Existing
+parse errors do not exempt new edits; a repair that makes the file valid may
+proceed. `zhao images refresh` warns and skips a pack whose target cannot be
+resolved, allowing other language images to refresh. It returns nonzero if
+nothing was refreshed.

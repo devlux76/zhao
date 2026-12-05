@@ -107,3 +107,9 @@ Tree-sitter parsing remains an additional gate.
 Python container checks use `python:<target>`. Run `zhao images refresh` from
 the target repository root, with the same override if used, to prepare that
 image. Other language images are unchanged.
+
+Python writes fail closed when the post-edit file still fails the target
+grammar, even if the pre-edit file already failed. Repairing all existing
+errors is allowed; an unrelated existing error cannot disable the guard.
+Image refresh skips unresolved target-dependent images with a warning and
+continues refreshing the other packs. The CLI fails if no image was refreshed.

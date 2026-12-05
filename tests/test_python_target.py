@@ -248,3 +248,57 @@ def test_refresh_prepares_target_image_and_cli_reports_missing_metadata(tmp_path
     (tmp_path / 'pyproject.toml').unlink()
     assert cli.main(['images', 'refresh']) == 1
     assert 'requires-python' in capsys.readouterr().err
+
+
+def test_existing_incompatibility_cannot_disable_target_guard(tmp_path):
+    from zhao.indexer import index_repo
+    root = project(tmp_path / 'repo', '>=3.9')
+    source = (b'def existing(x):\n    match x:\n        case 1: return 1\n\n'
+              b'def edited(x):\n    return x\n')
+    target = root / 'a.py'
+    target.write_bytes(source)
+    repo = read.activate_repo(root, state_dir=tmp_path / 'state')
+    try:
+        index_repo(root, repo.graph)
+        code = 'match x:\n    case 2: return 2'
+        preview = write.preview_replace_body(repo, 'a.py', 'edited', code)
+        applied = write.apply_replace_body(repo, 'a.py', 'edited', code)
+        assert not preview.ok and not applied.applied
+        assert preview.error_code == applied.error_code == 'syntax_rejected'
+        assert preview.validation.python['target'] == '3.9'
+        assert target.read_bytes() == source
+        assert not list((tmp_path / 'state').rglob('journal.db'))
+        # Failing closed still permits repairing the file's only incompatibility.
+        repaired = write.apply_replace_body(repo, 'a.py', 'existing', 'return x')
+        assert repaired.applied
+        assert not read.diagnostics(repo, 'a.py')['parse_errors']
+    finally:
+        repo.graph.conn.close()
+        repo.graph.db.close()
+
+
+def test_unrelated_existing_error_does_not_allow_new_unsupported_syntax(tmp_path):
+    root = project(tmp_path, '>=3.12')
+    before = b'class Empty:\n\ndef edited():\n    return 1\n'
+    after = before.replace(b'return 1', b'return t"new incompatibility"')
+    result = write.validate(after, 'a.py', before, root=root)
+    assert not result.ok
+    # Even a syntax-preserving edit refuses while the unrelated error remains.
+    assert not write.validate(before.replace(b'return 1', b'return 2'),
+                              'a.py', before, root=root).ok
+
+
+def test_go_only_refresh_continues_after_unresolved_python(tmp_path, monkeypatch, capsys):
+    from zhao import cli
+    from zhao.packs.checks import GO_CHECK, PYTHON_CHECK
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / 'main.go').write_text('package main\nfunc main() {}\n')
+    monkeypatch.setattr(container_check, 'check_specs', lambda: [PYTHON_CHECK, GO_CHECK])
+    docker = FakeDocker()
+    monkeypatch.setattr(container_check, 'Docker', lambda: docker)
+    assert cli.main(['images', 'refresh']) == 0
+    captured = capsys.readouterr()
+    assert 'golang:latest' in captured.out
+    assert 'requires-python' in captured.err and 'skip' in captured.err.lower()
+    assert ('pull', 'golang:latest') in docker.calls
+    assert not any('python' in str(call) for call in docker.calls)

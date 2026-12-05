@@ -25,8 +25,8 @@ class Validation:
     reason: str | None = None
 
 def validate(source: bytes, path: str, pre: bytes | None = None, *, root: Path | None = None) -> Validation:
-    """Tolerant reparse (ERROR/MISSING scan), then for Python the CPython
-    compile gate for errors the edit introduces relative to ``pre``."""
+    """Tolerant reparse, then require the whole Python post-image to pass
+    the declared minimum; existing failures never disable the target gate."""
     pack = pack_for_path(path)
     if pack is None:
         return Validation(ok=True, errors=[])  # plain text (README, toml ...): no grammar (#170)
