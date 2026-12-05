@@ -99,6 +99,9 @@ DOCS = {
         "errors for Python), unresolved refs, dynamic refs and external refs, "
         "with the file revision. Use after an edit to confirm the file compiles "
         "and calls resolve. Read-only."
+        " Python syntax uses project.requires-python's minimum or "
+        "ZHAO_PYTHON_TARGET, not .python-version. python_validation names the "
+        "target and validator; validation_error means the check is incomplete."
     ),
     "reindex": (
         "Rebuild the index incrementally from disk. Rarely needed: every call "

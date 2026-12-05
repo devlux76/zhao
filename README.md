@@ -85,3 +85,25 @@ Public domain. No copyright is claimed on the code in this repository; it is
 dedicated to the public domain. Third-party
 dependencies retain their own licenses. See [product.md](docs/product.md) and
 [supply-chain.md](docs/supply-chain.md).
+
+## Python validation targets
+
+Zhao's own Python requirement is separate from the code it inspects. Python
+edits and diagnostics use the minimum minor version allowed by the active
+root's `pyproject.toml` → `project.requires-python`. A `.python-version`
+development pin does not raise that minimum. To explicitly override the
+syntax target (including for a repository without packaging metadata), set
+`ZHAO_PYTHON_TARGET=3.12` in the MCP server's environment.
+
+Missing, invalid, or lower-bound-free metadata produces an actionable
+validation error; Zhao does not assume its host version. Supported older
+grammars use CPython's best-effort AST `feature_version`; other targets need
+a matching interpreter discoverable with `uv python find` (no automatic
+installation). Results expose `python_validation` with the target, source,
+validator, and `minimum-only` coverage. This checks syntax, not imports,
+stdlib API availability, types, or every version in a compatibility matrix.
+Tree-sitter parsing remains an additional gate.
+
+Python container checks use `python:<target>`. Run `zhao images refresh` from
+the target repository root, with the same override if used, to prepare that
+image. Other language images are unchanged.

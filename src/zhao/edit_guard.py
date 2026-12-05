@@ -25,6 +25,8 @@ import hashlib
 import re
 import textwrap
 
+from zhao.python_target import PythonValidator
+
 _PY_SUFFIXES = (".py", ".pyi")
 _EXPORT_HEAD = re.compile(r"^export\b(?:\s+default)?\s+")
 _BRACE_KINDS = frozenset({"function", "method"})
@@ -41,44 +43,29 @@ def symbol_revision(source: bytes, sym: dict) -> str:
     return hashlib.sha256(source[sym["start_byte"] : sym["end_byte"]]).hexdigest()[:16]
 
 
-def compile_errors(path: str, source: bytes) -> list[tuple[int, int]]:
-    """CPython compile errors as byte ranges (Python files only, else [])."""
+def compile_errors(path: str, source: bytes, *, validator: PythonValidator) -> list[tuple[int, int]]:
+    """Target Python parse errors as byte ranges (Python files only)."""
     if not is_python(path):
         return []
-    try:
-        compile(source, path, "exec", flags=ast.PyCF_ONLY_AST, dont_inherit=True)
-    except SyntaxError as exc:  # includes IndentationError / TabError
-        lines = source.split(b"\n")
-        lineno = max(1, min(exc.lineno or 1, len(lines)))
-        start = sum(len(line) + 1 for line in lines[: lineno - 1])
-        text = lines[lineno - 1].decode("utf-8", "replace")
-        col = max(0, (exc.offset or 1) - 1)
-        start += len(text[:col].encode("utf-8"))
-        start = min(start, len(source))
-        return [(start, min(start + 1, len(source)))]
-    except ValueError:  # e.g. NUL bytes
-        return [(0, min(1, len(source)))]
-    return []
-
-
-def compile_reason(source: bytes, path: str = "x.py") -> str | None:
-    """CPython's message for the first compile error (e.g. "expected an
-    indented block after function definition on line 3"), or None."""
-    try:
-        compile(source, path, "exec", flags=ast.PyCF_ONLY_AST, dont_inherit=True)
-    except SyntaxError as exc:
-        return exc.msg
-    except ValueError as exc:
-        return str(exc)
-    return None
-
-
-def new_compile_errors(path: str, pre: bytes | None, new: bytes) -> list[tuple[int, int]]:
-    """Compile errors the edit INTRODUCES: a file that did not compile before
-    (fixture, work in progress) is not held hostage by its existing errors."""
-    if pre is not None and compile_errors(path, pre):
+    exc = validator.error(source, path)
+    if exc is None:
         return []
-    return compile_errors(path, new)
+    lines = source.split(b"\n")
+    lineno = max(1, min(exc.lineno or 1, len(lines)))
+    start = sum(len(line) + 1 for line in lines[:lineno - 1])
+    text = lines[lineno - 1].decode("utf-8", "replace")
+    col = max(0, (exc.offset or 1) - 1)
+    start = min(start + len(text[:col].encode("utf-8")), len(source))
+    return [(start, min(start + 1, len(source)))]
+
+
+def new_compile_errors(path: str, pre: bytes | None, new: bytes, *,
+                       validator: PythonValidator) -> list[tuple[int, int]]:
+    # Preserve the existing policy for already-broken source, using the SAME
+    # target grammar for both snapshots.
+    if pre is not None and compile_errors(path, pre, validator=validator):
+        return []
+    return compile_errors(path, new, validator=validator)
 
 
 def full_definition_name(path: str, code: str) -> str | None:

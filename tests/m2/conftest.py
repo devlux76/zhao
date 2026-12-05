@@ -165,7 +165,7 @@ def mcp_env(tmp_path):
     params = StdioServerParameters(
         command=sys.executable,
         args=["-m", "zhao.mcp_server"],
-        env={"ZHAO_STATE_DIR": str(state)},
+        env={"ZHAO_STATE_DIR": str(state), "ZHAO_PYTHON_TARGET": "3.14"},
         cwd=str(tmp_path),
     )
     return SimpleNamespace(root=root, root2=root2, state=state, params=params)

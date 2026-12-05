@@ -21,6 +21,7 @@ from typing import BinaryIO, Iterable, Mapping
 
 from zhao.packs import check_specs
 from zhao.packs.checks import CheckSpec, Diagnostic
+from zhao.python_target import TargetError
 
 CPU_IDLE_SECONDS = 120
 CPU_POLL_SECONDS = 2
@@ -47,6 +48,7 @@ class CheckResult:
     ok: bool
     checks: list[ImageCheck] = field(default_factory=list)
     error: str | None = None
+    python_validation: dict | None = None
 
     @property
     def digests(self) -> dict[str, str]:
@@ -130,6 +132,8 @@ def refresh_images(*, docker: Docker | None = None) -> Iterable[tuple[str, str |
     docker = Docker() if docker is None else docker
     seen = set()
     for spec in check_specs():
+        if spec.for_repo:
+            spec, _info = spec.for_repo(spec, Path.cwd())
         if spec.image in seen:
             continue
         seen.add(spec.image)
@@ -279,6 +283,7 @@ def check_repo(
     """Check explicitly selected files, or the tracked working tree, with an overlay."""
     docker = Docker() if docker is None else docker
     checks = []
+    python_info = None
     try:
         root = Path(repo).resolve(strict=True)
         if not root.is_dir():
@@ -295,6 +300,8 @@ def check_repo(
         for spec, paths in groups:
             if not paths:
                 continue
+            if spec.for_repo:
+                spec, python_info = spec.for_repo(spec, root)
             with tempfile.TemporaryDirectory(prefix="zhao-check-") as temp:
                 source = Path(temp) / "src"
                 source.mkdir()
@@ -308,11 +315,13 @@ def check_repo(
                         manifest.write(os.fsencode(f"/src/{path}") + b"\0")
                     manifest.seek(0)
                     checks.append(_check_image(docker, spec, source, manifest))
+    except TargetError as exc:
+        return CheckResult(False, checks, str(exc), exc.info)
     except (OSError, ValueError) as exc:
-        return CheckResult(False, checks, str(exc))
+        return CheckResult(False, checks, str(exc), python_info)
     if not checks:
         return CheckResult(False, error="no files matched a container check")
-    return CheckResult(all(check.ok for check in checks), checks)
+    return CheckResult(all(check.ok for check in checks), checks, python_validation=python_info)
 
 
 def _check_image(docker: Docker, spec: CheckSpec, source: Path, manifest: BinaryIO) -> ImageCheck:

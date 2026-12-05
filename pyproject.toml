@@ -8,6 +8,7 @@ version = "0.0.0"
 description = "Structural code-editing engine — M0 thesis spike"
 requires-python = ">=3.14"
 dependencies = [
+    "packaging>=24",
     "tree-sitter>=0.25",
     "tree-sitter-python>=0.23",
     "tree-sitter-typescript>=0.23",

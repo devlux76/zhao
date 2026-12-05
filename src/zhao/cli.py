@@ -16,7 +16,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         for image, old, new in refresh_images():
             print(f"{image}  {old or '(absent)'} → {new}")
-    except (DockerError, OSError) as exc:
+    except (DockerError, OSError, ValueError) as exc:
         print(f"image refresh failed: {exc}", file=sys.stderr)
         return 1
     return 0

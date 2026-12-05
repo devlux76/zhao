@@ -38,27 +38,14 @@ from zhao.graph import _rows
 from zhao.indexer import index_repo
 from zhao.journal import Journal, atomic_write, mark_committed, open_repo_journal, record
 from zhao.journal import _read_image as _read_pre_image
-from zhao.packs import BODY_AMBIGUOUS, BODY_EMPTY, BODY_OK, pack_for_path, parse_source
+from zhao.packs import BODY_AMBIGUOUS, BODY_EMPTY, BODY_OK, pack_for_path
 from zhao.diffs import _bytes_changed, _unified_diff  # noqa: F401 (re-exported)
 from zhao.edit_guard import (
-    braced_splice_indent, compile_reason, is_python, new_compile_errors,
+    braced_splice_indent,
     prepare_replace, symbol_revision,
 )
 from zhao.read import Repo, indexed_outline
-
-
-@dataclass(frozen=True)
-class Range:
-    """Byte range of a validation error (spike Validation shape)."""
-
-    start_byte: int
-    end_byte: int
-
-
-@dataclass(frozen=True)
-class Validation:
-    ok: bool
-    errors: list[Range]
+from zhao.validation import Range, Validation, syntax_detail, validate  # noqa: F401 (public API)
 
 
 @dataclass(frozen=True)
@@ -192,25 +179,6 @@ def _splice(source: bytes, start: int, end: int, new_body: str, indent: str) -> 
     return source[:start] + spliced + source[end:]
 
 
-def validate(source: bytes, path: str, pre: bytes | None = None) -> Validation:
-    """Tolerant reparse (ERROR/MISSING scan), then for Python the CPython
-    compile gate for errors the edit introduces relative to ``pre``."""
-    pack = pack_for_path(path)
-    if pack is None:
-        return Validation(ok=True, errors=[])  # plain text (README, toml ...): no grammar (#170)
-    tree = parse_source(pack, path, source)
-    errors: list[Range] = []
-    stack = [tree.root_node]
-    while stack:
-        node = stack.pop()
-        if node.type == "ERROR" or node.is_missing:
-            errors.append(Range(node.start_byte, node.end_byte))
-        stack.extend(node.children)
-    if not errors:
-        errors = [Range(a, b) for a, b in new_compile_errors(path, pre, source)]
-    errors.sort(key=lambda r: (r.start_byte, r.end_byte))
-    return Validation(ok=not errors, errors=errors)
-
 
 def _refusal(
     source: bytes,
@@ -307,7 +275,7 @@ def preview_replace_body(
     new_source, refusal = replace_splice(path, source, sym, code, indent)
     if refusal is not None:
         return refusal
-    validation = validate(new_source, path, source)
+    validation = validate(new_source, path, source, root=repo.root)
     diff = _unified_diff(path, source, new_source)
     changed = _bytes_changed(source, new_source)
     if not validation.ok:
@@ -315,7 +283,7 @@ def preview_replace_body(
             ok=False,
             new_source=new_source,
             validation=validation,
-            error_code="syntax_rejected",
+            error_code=validation.error_code or "syntax_rejected",
             candidates=[],
             diff=diff,
             bytes_changed=changed,
@@ -333,19 +301,6 @@ def preview_replace_body(
         source_revision=indexed_revision,
     )
 
-
-def syntax_detail(path: str, source: bytes, validation: Validation) -> str | None:
-    """'line L, col C: <source line>' for the first error (bytes are opaque to agents)."""
-    if validation.ok or not validation.errors:
-        return None
-    off = validation.errors[0].start_byte
-    line = source.count(b"\n", 0, off) + 1
-    ls = source.rfind(b"\n", 0, off) + 1
-    le = source.find(b"\n", off)
-    text = source[ls : le if le != -1 else len(source)].decode("utf-8", "replace")
-    detail = f"line {line}, col {off - ls + 1}: {text.strip()[:120]}"
-    reason = compile_reason(source, path) if is_python(path) else None
-    return f"{detail} ({reason})" if reason else detail
 
 
 def replace_splice(

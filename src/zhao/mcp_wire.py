@@ -16,6 +16,9 @@ def _ok(payload) -> CallToolResult:
 
 
 _MESSAGES = {
+    "python_target_missing": "Declare project.requires-python or set ZHAO_PYTHON_TARGET=3.<minor>. See validation.python_validation and error.detail.",
+    "python_target_invalid": "The declared Python minimum or override is invalid. See error.detail.",
+    "python_validator_unavailable": "The requested Python syntax validator is unavailable. See error.detail for the target and installation command.",
     "missing_file": "The file does not exist under the active root (read never consults the index).",
     "not_a_file": "The path is a directory, not a regular file.",
     "binary_file": "The file contains NUL bytes, so it is treated as binary and not read as text.",
@@ -73,7 +76,7 @@ def _disk_revision(repo, path: str) -> str | None:
 
 
 def _write_refusal(res) -> CallToolResult:
-    validation = res.validation if res.error_code == "syntax_rejected" else None
+    validation = res.validation if res.error_code == "syntax_rejected" or res.validation.python else None
     return _err(
         res.error_code, candidates=res.candidates or None, validation=validation,
         callers=res.callers or None, occurrences=res.occurrences or None,
@@ -127,6 +130,7 @@ def _val(v: write.Validation) -> dict:
     return {
         "ok": v.ok,
         "errors": [{"start_byte": r.start_byte, "end_byte": r.end_byte} for r in v.errors],
+        **({'python_validation': v.python} if v.python is not None else {}),
     }
 
 

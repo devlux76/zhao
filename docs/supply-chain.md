@@ -59,6 +59,7 @@ transitive deps. The policy:
 | mcp SDK | protocol implementation; protocol churn makes hand-roll a trap | MIT |
 | fastapi + uvicorn + pydantic | loopback API + schema validation; hand-rolled HTTP is a vulnerability source | MIT/BSD |
 | platformdirs | XDG paths across OSes | BSD |
+| packaging | PEP 440 requires-python minimum resolution; pinned in uv.lock | Apache-2.0 / BSD |
 | stdlib sqlite3 | undo journal; zero extra dep | PSF |
 
 ## 4. CI audit gate

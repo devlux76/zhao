@@ -30,6 +30,7 @@ import re
 import subprocess
 import textwrap
 import uuid
+from pathlib import Path
 
 from zhao import container_check
 from zhao.indexer import index_repo
@@ -90,14 +91,14 @@ def _live_symbols(path: str, source: bytes) -> list[dict]:
     ]
 
 
-def _finish(path: str, source: bytes, new_source: bytes) -> SpliceResult:
+def _finish(path: str, source: bytes, new_source: bytes, root: Path) -> SpliceResult:
     """Validate the whole file + diff/byte accounting (replace_body's tail)."""
-    validation = validate(new_source, path, source)
+    validation = validate(new_source, path, source, root=root)
     return SpliceResult(
         ok=validation.ok,
         new_source=new_source,
         validation=validation,
-        error_code=None if validation.ok else "syntax_rejected",
+        error_code=None if validation.ok else validation.error_code or "syntax_rejected",
         candidates=[],
         diff=_unified_diff(path, source, new_source),
         bytes_changed=_bytes_changed(source, new_source),
@@ -151,6 +152,7 @@ def _replace_body_on(
     code: str,
     revision: str | None,
     indent: str,
+    *, root: Path
 ) -> SpliceResult:
     """Batch-side replace_body: identical gates/splice to the frozen M2 op."""
     sym, refusal = _structural_gate(path, source, symbols, name_path, revision)
@@ -162,7 +164,7 @@ def _replace_body_on(
     new_source, refusal = replace_splice(path, source, sym, code, indent)
     if refusal is not None:
         return refusal
-    return _finish(path, source, new_source)
+    return _finish(path, source, new_source, root)
 
 
 def _insert_adjacent_on(
@@ -174,6 +176,7 @@ def _insert_adjacent_on(
     code: str,
     revision: str | None,
     indexed_revision: str | None = None,
+    *, root: Path
 ) -> SpliceResult:
     """Insert a FULL definition before/after the target at the same scope.
 
@@ -240,7 +243,7 @@ def _insert_adjacent_on(
         nl = source.find(b"\n", sym["end_byte"])
         point = nl + 1 if nl != -1 else len(source)
         insert = gap + body  # blank line(s) between the target and the new def
-    return _finish(path, source, source[:point] + insert + source[point:])
+    return _finish(path, source, source[:point] + insert + source[point:], root)
 
 
 def _live_callers(
@@ -315,7 +318,7 @@ def _delete_on(
     if is_python(path):  # PEP 8: never leave 3+ blank lines or a blank tail
         top_level = source[line_start : sym["start_byte"]] == b""
         new_source = tidy_blank_lines(new_source, start, eol, top_level=top_level)
-    return _finish(path, source, new_source)
+    return _finish(path, source, new_source, repo.root)
 
 
 def _text_edit_on(
@@ -324,6 +327,7 @@ def _text_edit_on(
     find: str,
     replace: str,
     revision: str | None,
+    *, root: Path
 ) -> SpliceResult:
     """Exact literal byte replacement (the edit-engine escape hatch).
 
@@ -350,7 +354,7 @@ def _text_edit_on(
     off = offsets[0]
     if _ending(source) == "\r\n":  # CRLF file: a bare-LF replacement would mix endings
         rb = rb.replace(b"\r\n", b"\n").replace(b"\n", b"\r\n")
-    return _finish(path, source, source[:off] + rb + source[off + len(fb) :])
+    return _finish(path, source, source[:off] + rb + source[off + len(fb) :], root)
 
 
 # --- public preview/apply pairs (import surface: zhao.write) --------------
@@ -370,7 +374,7 @@ def preview_insert_adjacent(
         return _refusal(b"", "unindexed_file")
     source = _read_pre_image(repo.root / path)
     return _insert_adjacent_on(
-        path, source, symbols, name_path, position, code, revision, indexed_revision
+        path, source, symbols, name_path, position, code, revision, indexed_revision, root=repo.root
     )
 
 
@@ -448,7 +452,7 @@ def preview_text_edit(
     source = _read_pre_image(repo.root / path)
     if source is None or (not plain and revision is None and indexed_outline(repo, path)[0] != _sha(source)):
         return _refusal(source or b"", "stale_revision")  # deleted after indexing
-    return _text_edit_on(path, source, find, replace, revision)
+    return _text_edit_on(path, source, find, replace, revision, root=repo.root)
 
 
 def apply_text_edit(

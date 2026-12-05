@@ -276,10 +276,12 @@ def register_surface(
                 return err(
                     res.error_code, candidates=res.candidates or None,
                     uncertainty=res.uncertainty or None, check=res.check,
+                    validation=res.validation if res.validation.python else None, detail=res.validation.reason,
                 )
             return ok({
                 "applied": True, "batch_id": res.batch_id,
                 "new_revisions": res.new_revisions, "sites": res.sites,
+                "validation": val(res.validation),
                 "warnings": res.warnings, "uncertainty": res.uncertainty,
                 "diff": res.diff, "bytes_changed": res.bytes_changed,
                 "candidates": res.candidates,
@@ -294,9 +296,11 @@ def register_surface(
             return err(
                 res.error_code, candidates=res.candidates or None,
                 uncertainty=res.uncertainty or None,
+                validation=res.validation if res.validation.python else None, detail=res.validation.reason,
             )
         return ok({
             "ok": True, "sites": res.sites, "uncertainty": res.uncertainty,
+            "validation": val(res.validation),
             "diff": res.diff, "bytes_changed": res.bytes_changed,
             "candidates": res.candidates,
         })
