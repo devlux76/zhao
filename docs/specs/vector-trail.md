@@ -121,9 +121,11 @@ Ladybug implementation (default):
 `trail {task, budget=4000, files?, names?}` → a packed, ranked reading list
 (Trailblazer §6.5):
 
-1. **Seeds:** symbols in named files and names; identifiers found in the task
-   text (error output, stack traces, test names) resolved through FTS; then the
-   `k` nearest definitions to the task by vector search.
+1. **Seeds:** symbols in named files and names; identifier-shaped tokens found
+   in the task text (`snake_case`, `camelCase`, `Mod.fun`, and the `in NAME`
+   frame of a stack trace) resolved through FTS; then the `k` nearest
+   definitions to the task by vector search. Bare prose words are not seeds,
+   because fuzzy name matching would let them outrank the vector hits.
 2. **Walk:** personalized PageRank from the seeds over resolved symbol→symbol
    `USES` edges (a `Ref` inside a caller's body pointing at the callee) within
    3 hops. File-level `IMPORTS` are not walked as separate edges, so a file

@@ -135,6 +135,26 @@ def test_identifiers_in_task_text_seed_the_walk(repo, reg) -> None:
     assert "parse" in names(result)
 
 
+def test_prose_words_are_not_identifier_seeds(repo, reg) -> None:
+    """Common words must not seed fuzzy name matches that outrank vector hits (Q9)."""
+    task = "investigate why the parse output is wrong"
+    assert trail._identifiers(task) == []
+
+    result = trail.trail(repo, task, pack_registry=reg)
+
+    assert result["seeds"]["identifiers"] == []
+    assert result["items"] == []
+
+
+def test_identifier_shapes_and_stack_frames_are_seeds() -> None:
+    assert trail._identifiers("fix parse_header and PageRank in Mod.fun") == [
+        "parse_header", "PageRank", "Mod.fun",
+    ]
+    assert trail._identifiers('Traceback...\n  File "a.py", line 2, in parse') == ["parse"]
+    # Prose "in" does not turn the next word into a frame name.
+    assert trail._identifiers("the bug is in the middle") == []
+
+
 def test_vector_seeding_ranks_the_targeted_symbol_first(repo, reg) -> None:
     vectors.upsert(repo.store, embedder.CONTRACT, [
         (symbol_id(repo, "parse"), "h-parse", unit(0)),

@@ -8,7 +8,18 @@ from typing import Any
 
 from zhao import embedder, nav, plugins, store, vectors
 
-_IDENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]{2,}")
+_WORD = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*")
+# A stack-trace frame ends with ``..., in NAME``; prose like "in the middle"
+# does not, so requiring end-of-line keeps sentence words out.
+_STACK_FRAME = re.compile(r"\bin\s+([A-Za-z_][A-Za-z0-9_]*)\s*$", re.MULTILINE)
+_SNAKE = re.compile(r"[A-Za-z][A-Za-z0-9]*(?:_[A-Za-z0-9]+)+")
+_CAMEL = re.compile(r"[A-Za-z][a-z0-9]*(?:[A-Z][a-z0-9]*)+")
+_DOTTED = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)+")
+# ``a.py`` and ``Mod.fun`` are both dotted; only the latter is a name.
+_FILE_SUFFIXES = frozenset(
+    "py js ts tsx jsx go rs rb java c h cc cpp cs md json toml yml yaml txt "
+    "html css sh ex exs erl hs kt swift php scala clj".split()
+)
 _MAX_IDENTIFIERS = 20
 _DAMPING = 0.85
 _ITERATIONS = 20
@@ -73,7 +84,24 @@ def _query_vector(client: embedder.Embedder | None, task: str) -> list[float] | 
 
 
 def _identifiers(task: str) -> list[str]:
-    return list(dict.fromkeys(_IDENT.findall(task)))[:_MAX_IDENTIFIERS]
+    """Identifier-shaped names in ``task`` (snake_case, camelCase, ``Mod.fun``).
+
+    Bare prose words are not seeds: ``nav._matching_rows`` is fuzzy, so a common
+    word would sweep in unrelated definitions and outrank the vector hits. The
+    exception is a stack-trace frame (``..., in parse``), where the bare name is
+    the point.
+    """
+    shaped = [token for token in _WORD.findall(task) if _identifier_shaped(token)]
+    frames = _STACK_FRAME.findall(task)
+    return list(dict.fromkeys([*shaped, *frames]))[:_MAX_IDENTIFIERS]
+
+
+def _identifier_shaped(token: str) -> bool:
+    if "." in token and token.rsplit(".", 1)[1].lower() in _FILE_SUFFIXES:
+        return False
+    return any(
+        pattern.fullmatch(token) for pattern in (_SNAKE, _CAMEL, _DOTTED)
+    )
 
 
 def _file_seeds(repo: nav.Repo, files: list[str]) -> list[int]:
