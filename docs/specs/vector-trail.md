@@ -101,8 +101,11 @@ Ladybug implementation (default):
   `INSTALL`+`LOAD` once). The extension is fetched from Ladybug's official
   extension repository on first use; offline installs need it pre-installed
   ([supply-chain.md](../supply-chain.md)).
-- Store schema version bumps to `3`; older stores are rebuilt (graph is a
-  disposable index), vectors are re-embedded incrementally.
+- No schema version bump: the table and index are created if missing, so an
+  existing v2 store gains them in place and fills them incrementally.
+- Symbol ids include the definition's start byte, so an edit above a
+  definition changes its id. `adopt` copies a stored vector with the same text
+  hash before anything is sent to the embedder.
 
 ## 4. Indexing
 
