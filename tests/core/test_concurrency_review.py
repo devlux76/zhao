@@ -215,6 +215,61 @@ def test_write_tool_refuses_busy_when_no_slot(tmp_path: Path, ctxs, monkeypatch)
     assert ok(S.status(c))["limits"]["writes"]["waiting"] == 0
 
 
+class _Slot:
+    """Stand-in limiter that records every attempted acquisition."""
+
+    def __init__(self, calls: list[int]) -> None:
+        self.calls = calls
+
+    def __enter__(self):
+        self.calls.append(1)
+        return self
+
+    def __exit__(self, *exc: object) -> bool:
+        return False
+
+
+def test_reindex_takes_a_write_slot(tmp_path: Path, ctxs, monkeypatch):
+    plugins.reset_registry(PackRegistry(packs={"txdemo": TxDemoPack()}))
+    root = mkrepo(tmp_path, "r", {"a.demo": A_SRC})
+    c = ctxs()
+    ok(S.activate_repo(c, str(root)))
+    reads: list[int] = []
+    writes: list[int] = []
+    monkeypatch.setattr(limits, "reads", lambda: _Slot(reads))
+    monkeypatch.setattr(limits, "writes", lambda: _Slot(writes))
+    ok(S.reindex(c))
+    assert writes and not reads
+
+
+def test_undo_preview_reads_and_apply_writes(tmp_path: Path, ctxs, monkeypatch):
+    plugins.reset_registry(PackRegistry(packs={"txdemo": TxDemoPack()}))
+    root = mkrepo(tmp_path, "r", {"a.demo": A_SRC})
+    c = ctxs()
+    ok(S.activate_repo(c, str(root)))
+    ok(S.text_edit(c, path="a.demo", find="return 1", replace="return 2", apply=True))
+    reads: list[int] = []
+    writes: list[int] = []
+    monkeypatch.setattr(limits, "reads", lambda: _Slot(reads))
+    monkeypatch.setattr(limits, "writes", lambda: _Slot(writes))
+    ok(S.undo(c, path="a.demo", apply=False))
+    assert reads and not writes
+    reads.clear()
+    ok(S.undo(c, path="a.demo", apply=True))
+    assert writes and not reads
+
+
+def test_check_tool_takes_a_check_slot(tmp_path: Path, monkeypatch):
+    from zhao import checks
+
+    root = mkrepo(tmp_path, "r", {"a.demo": A_SRC})
+    monkeypatch.setattr(checks, "check_repo", lambda *a, **k: checks.CheckResult(ok=True))
+    slots: list[int] = []
+    monkeypatch.setattr(limits, "checks", lambda: _Slot(slots))
+    ok(S.check(str(root)))
+    assert slots
+
+
 # --- 5. retained bytes only for a snapshot that predates the retiring commit --------------
 
 

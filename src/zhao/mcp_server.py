@@ -274,7 +274,11 @@ def diagnostics(ctx: Context, path: str, root: str | None = None, tx: str | None
     description="Run active packs' isolated container checks over a repo path (no active repo needed).",
 )
 def check(repo_path: str, files: list[str] | None = None) -> CallToolResult:
-    return ms.ok_result(checks.check_repo(repo_path, files).as_dict())
+    try:
+        with limits.checks():
+            return ms.ok_result(checks.check_repo(repo_path, files).as_dict())
+    except (limits.LimitBusy, store.PoolBusyError) as exc:
+        return _busy(exc)
 
 
 @server.tool(
@@ -286,7 +290,7 @@ def reindex(ctx: Context, root: str | None = None) -> CallToolResult:
         indexer.index_repo(r.root, r.store)
         return nav.status(r)
 
-    return _run(ctx, root, go)
+    return _run(ctx, root, go, write=True)
 
 
 # --- write & undo tools ------------------------------------------------------
@@ -564,7 +568,10 @@ def undo(
     ctx: Context, path: str | None = None, batch_id: str | None = None,
     apply: bool = False, root: str | None = None,
 ) -> CallToolResult:
-    return _run(ctx, root, lambda r: _undo(r, path, batch_id, apply))
+    return _run(
+        ctx, root, lambda r: _undo(r, path, batch_id, apply),
+        write=apply, read=not apply,
+    )
 
 
 def main(argv: list[str] | None = None) -> None:
