@@ -64,6 +64,14 @@ def test_single_identifier_makes_no_embedder_call(tmp_path, endpoint) -> None:
         worker.close()
 
 
+@pytest.mark.parametrize(
+    ("query", "semantic"),
+    [("foo*", False), ("parse_config*", False), ("parse the header", True), ("foo bar*", True)],
+)
+def test_prefix_query_stays_name_only(query: str, semantic: bool) -> None:
+    assert nav._semantic_query(query) is semantic
+
+
 def test_embedding_failure_returns_name_hits(tmp_path, endpoint) -> None:
     repo, worker = make_repo(tmp_path, endpoint, embed=True)
     try:

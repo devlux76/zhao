@@ -30,8 +30,8 @@ def trail(
     """Rank the definitions relevant to ``task`` and pack them into ``budget`` tokens."""
     reg = plugins.registry() if pack_registry is None else pack_registry
     client = client if client is not None else (repo.embed.client if repo.embed else None)
+    vector = _query_vector(client, task)
     with store.read_view(repo.store):
-        vector = _query_vector(client, task)
         seeds = {
             "files": _file_seeds(repo, files or []),
             "names": _name_seeds(repo, names or [], reg),

@@ -30,7 +30,7 @@ TOOLS = {
     "diagnostics", "check", "reindex", "create_file", "replace_body", "insert_adjacent",
     "delete", "text_edit", "apply_batch", "rename", "undo",
     "begin_transaction", "transaction_status", "commit_transaction", "abort_transaction",
-    "embedding_status",
+    "embedding_status", "trail",
 }
 S = mcp_server
 
@@ -163,6 +163,20 @@ def test_embedding_status_is_unconfigured_without_embed_url(tmp_path, ctxs, monk
     assert body["configured"] is False
     assert set(body["counts"]) == {"total", "embedded"}
     assert "worker" not in body
+
+
+def test_trail_tool_is_names_only_without_embedder(tmp_path, ctxs, monkeypatch):
+    monkeypatch.delenv("ZHAO_EMBED_URL", raising=False)
+    root = tmp_path / "repo"
+    root.mkdir()
+    (root / "a.py").write_text("def parse_header(data):\n    return data\n")
+    c = ctxs()
+    ok(S.activate_repo(c, str(root)))
+
+    body = ok(S.trail(c, "parse_header"))
+
+    assert {"trail", "items", "seeds", "embedded", "mode"} <= set(body)
+    assert body["mode"] == "names-only"
 
 
 def test_activate_zero_packs_git_and_non_git(tmp_path, ctxs):

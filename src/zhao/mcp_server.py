@@ -22,6 +22,7 @@ from zhao import (
 )
 from zhao import mcp_session as ms
 from zhao import rename as rename_lib
+from zhao import trail as trail_lib
 from zhao import tx as tx_engine
 
 SURFACE = 2
@@ -241,6 +242,22 @@ def search(ctx: Context, query: str, root: str | None = None, tx: str | None = N
     def go(r: nav.Repo) -> Any:
         _tx_reads(r, tx, names=(query,))
         return _committed_view(tx, nav.search(r, query))
+    return _run(ctx, root, go, read=True)
+
+
+@server.tool(
+    name="trail", annotations=_READ_ONLY, structured_output=False,
+    description=(
+        "Ranked reading list for a task: the definitions where it lands and what they call, "
+        "packed under a token budget. Call this first for any task."
+    ),
+)
+def trail(
+    ctx: Context, task: str, budget: int = 4000, files: list[str] | None = None,
+    names: list[str] | None = None, root: str | None = None,
+) -> CallToolResult:
+    def go(r: nav.Repo) -> Any:
+        return trail_lib.trail(r, task, budget=budget, files=files, names=names)
     return _run(ctx, root, go, read=True)
 
 

@@ -496,8 +496,9 @@ def search(
 
 
 def _semantic_query(query: str) -> bool:
-    """Plain-language queries get vector hits; a single identifier stays name-only."""
-    return len(query.split()) >= 2 or not query.strip().isidentifier()
+    """Plain-language queries get vector hits; a single identifier (or its prefix ``foo*``) stays name-only."""
+    stem = query.strip().removesuffix("*")
+    return len(stem.split()) >= 2 or not stem.isidentifier()
 
 
 def _fuse_hits(
