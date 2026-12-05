@@ -42,6 +42,9 @@ from zhao.packs.rename import (
 _TS_PARSER = Parser(Language(tree_sitter_typescript.language_typescript()))
 _TSX_PARSER = Parser(Language(tree_sitter_typescript.language_tsx()))
 
+import re
+import textwrap
+
 _DECL_TYPES = (
     "function_declaration",
     "generator_function_declaration",  # fb814aa: standard TS/JS recall gap
@@ -54,6 +57,11 @@ _DECL_TYPES = (
 )
 _LEX_DECLS = ("lexical_declaration", "variable_declaration")
 _FUNC_VALUES = ("arrow_function", "function_expression")
+_BRACE_KINDS = frozenset({"function", "method"})
+_DEF_HEAD_TS = re.compile(
+    r"(?:export\s+)?(?:default\s+)?(?:async\s+)?"
+    r"(?:function|class|interface|enum|namespace|type|const|let|var)\s+([A-Za-z_$][\w$]*)"
+)
 _PATTERN_TYPES = (
     "object_pattern",
     "array_pattern",
@@ -98,6 +106,48 @@ class TypeScriptPack:
         remember_source(source)
         parser = _TSX_PARSER if str(path).lower().endswith(".tsx") else _TS_PARSER
         return parser.parse(source)
+
+    def full_definition_name(self, path: str, code: str) -> str | None:
+        """The defined name when ``code`` is ONE whole TS definition, else None.
+
+        Optional pack capability (issue #213): only TypeScript implements it,
+        so the Python splice path is untouched. A bare statement list such as
+        ``return a + b`` stays a body; a broken definition still resolves to
+        definition mode so it refuses syntax_rejected instead of nesting.
+        """
+        text = textwrap.dedent(code.replace("\r\n", "\n").replace("\r", "\n"))
+        if not text.strip():
+            return None
+        tree = self.parse_path(path, text.encode("utf-8"))
+        stmts = [n for n in tree.root_node.children if n.type != "comment"]
+        if len(stmts) != 1:
+            if tree.root_node.has_error:
+                for line in text.split("\n"):
+                    stripped = line.strip()
+                    if not stripped or stripped.startswith("//"):
+                        continue
+                    m = _DEF_HEAD_TS.match(stripped)
+                    return m.group(1) if m else None
+            return None
+        node = stmts[0]
+        if node.type == "export_statement":
+            node = node.child_by_field_name("declaration")
+        if node is None:
+            return None
+        if node.type in _DECL_TYPES:
+            name_node, _body, _kind = _symbol_parts(node)
+            return _text(name_node) if name_node is not None else None
+        if node.type in _LEX_DECLS:
+            decls = [c for c in node.children if c.type == "variable_declarator"]
+            if len(decls) != 1:
+                return None
+            decl = decls[0]
+            value = decl.child_by_field_name("value")
+            if value is None or value.type not in _FUNC_VALUES:
+                return None
+            name_node = decl.child_by_field_name("name")
+            return _text(name_node) if name_node is not None else None
+        return None
 
     def extract(self, tree: Tree, source: bytes) -> Extraction:
         symbols: list[ExtractedSymbol] = []

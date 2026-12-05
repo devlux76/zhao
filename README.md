@@ -26,7 +26,7 @@ code; Zhao speaks tree.
 Zhao is an **engine, not a harness**: one MCP server does the heavy lifting;
 thin per-harness adapters connect it to any agent. See [product.md](docs/product.md).
 
-Status: **M3 complete** — 19-tool MCP surface, cross-file rename, byte-faithful
+Status: **M3 complete** — 20-tool MCP surface, cross-file rename, byte-faithful
 writes. See [progress.md](docs/progress.md). Python 3.14+ (pinned), supply-chain-hardened.
 
 ## Design documents
@@ -66,7 +66,8 @@ uv run zhao images refresh
 ```
 
 Refresh pulls the packs' `:latest` images or rebuilds derived images and
-prints the old and new digests. Use the read-only MCP `check` tool on tracked
+prints the old and new digests. Use the read-only MCP `read` tool (`path`, `offset`, `limit`) to page any repo
+text file in plain, un-numbered content. Use the read-only MCP `check` tool on tracked
 files or an explicit file list. Over stdio — the supported release surface —
 `check` is trusted-local: an explicit `repo_path` may name any local
 repository, exactly like the CLI, and is not bounded by `activate_repo`. The

@@ -18,6 +18,10 @@ from zhao.state import repo_store_dir
 from zhao.store_recovery import StoreLockedError, open_store  # noqa: F401 (re-exported)
 
 
+DEFAULT_READ_LIMIT = 200
+MAX_READ_LIMIT = 2000
+
+
 @dataclass
 class Repo:
     graph: Graph
@@ -116,6 +120,46 @@ def indexed_outline(repo: Repo, file: str) -> tuple[str | None, list[dict]]:
     if not rows:
         return None, []
     return rows[0][0], [_symbol_dict(r[1:]) for r in rows if r[1] is not None]
+
+
+def _sha(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def read_file(repo: Repo, path: str, offset: int = 1, limit: int = 200) -> dict | str:
+    """Read a window of ANY repo text file, without consulting the index.
+
+    Returns plain, un-numbered content (byte-faithful chunks page by
+    ``offset``/``next_offset``) plus the live on-disk ``revision`` so a
+    following ``text_edit`` can pin exactly the bytes read. Refusals are
+    error-code strings: missing_file, not_a_file, binary_file.
+    """
+    target = repo.root / path
+    if not target.exists():
+        return "missing_file"
+    if not target.is_file():
+        return "not_a_file"
+    data = target.read_bytes()
+    if b"\x00" in data:
+        return "binary_file"
+    text = data.decode("utf-8", "replace")
+    lines = text.split("\n")
+    start = max(1, offset)
+    n = min(max(1, limit), MAX_READ_LIMIT)
+    chunk = lines[start - 1 : start - 1 + n]
+    truncated = start - 1 + len(chunk) < len(lines)
+    return {
+        "path": path,
+        "revision": _sha(data),
+        "offset": start,
+        "limit": n,
+        "content": "\n".join(chunk),
+        "total_lines": len(lines),
+        "returned_lines": len(chunk),
+        "truncated": truncated,
+        "next_offset": start + len(chunk) if truncated else None,
+        "size": len(data),
+    }
 
 
 def inspect_symbol(repo: Repo, name_path: str, file: str | None = None) -> dict | None:

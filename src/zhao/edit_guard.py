@@ -26,6 +26,8 @@ import re
 import textwrap
 
 _PY_SUFFIXES = (".py", ".pyi")
+_EXPORT_HEAD = re.compile(r"^export\b(?:\s+default)?\s+")
+_BRACE_KINDS = frozenset({"function", "method"})
 _DEF_HEAD = re.compile(r"(?:async\s+def|def|class)\s+([A-Za-z_]\w*)")
 _STRING_START = re.compile(r"""[rRbBuUfF]{0,2}(\"\"\"|'''|"|')""")
 
@@ -110,6 +112,116 @@ def full_definition_name(path: str, code: str) -> str | None:
     return None
 
 
+def _line_indent(source: bytes, byte: int) -> str:
+    """Whitespace from the line start up to ``byte``, or "" if not pure ws."""
+    start = source.rfind(b"\n", 0, byte) + 1
+    prefix = source[start:byte]
+    if not prefix:
+        return ""
+    if prefix.strip(b" \t"):
+        return ""
+    return prefix.decode("utf-8")
+
+
+def _body_is_braced(source: bytes, sym: dict) -> bool:
+    """True when the body slot is a block ``{...}``, not an expression body.
+
+    The preceding-byte test separates a block-bodied arrow (``=> {``) from an
+    object-literal expression body (``=> ({ ... })``, whose body node starts
+    at the ``{`` inside the parentheses).
+    """
+    bs, be = sym["body_start"], sym["body_end"]
+    if not source[bs:be].lstrip().startswith(b"{"):
+        return False
+    return not source[:bs].rstrip(b" \t\r\n").endswith(b"(")
+
+
+def _brace_unit(source: bytes, sym: dict, base: str) -> str:
+    """The original body's relative one-step indent (fallback two spaces)."""
+    bs, be = sym["body_start"], sym["body_end"]
+    raw = source[bs:be].decode("utf-8", "replace")
+    lines = raw.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    if len(lines) < 2:
+        return "  "
+    second = lines[1]
+    indent = second[: len(second) - len(second.lstrip(" \t"))]
+    if not indent.startswith(base):
+        return "  "
+    return indent[len(base):] or "  "
+
+
+def braced_replace(
+    path: str, source: bytes, sym: dict, code: str, pack
+) -> tuple[int, int, str, str] | str | None:
+    """TS brace-aware ``replace_body`` prep; None keeps the legacy splice."""
+    if pack is None or getattr(pack, "full_definition_name", None) is None:
+        return None
+    kind = sym.get("kind")
+    bs, be = sym["body_start"], sym["body_end"]
+    if kind not in _BRACE_KINDS:
+        return None
+    leaf = sym["name_path"].rsplit("/", 1)[-1]
+    raw = code.replace("\r\n", "\n").replace("\r", "\n")
+
+    # Exact round trips stay the identity (checked before anything else).
+    if code.encode("utf-8") == source[sym["start_byte"] : sym["end_byte"]]:
+        return sym["start_byte"], sym["end_byte"], code, "definition"
+    if code.encode("utf-8") == source[bs:be]:
+        return bs, be, code, "body"
+
+    # (a) whole definition / whole statement.
+    name = pack.full_definition_name(path, code)
+    if name is not None:
+        if name != leaf:
+            return "name_mismatch"
+        start, end = sym["start_byte"], sym["end_byte"]
+        orig = source[start:end].decode("utf-8", "replace")
+        head = _EXPORT_HEAD.match(orig)
+        if head and not _EXPORT_HEAD.match(raw.lstrip("\n")):
+            start += head.end()  # keep the original `export [default] `
+        return start, end, raw.strip("\n"), "definition"
+
+    # (b) braces / (c) bare statement list - only for braced bodies.
+    if _body_is_braced(source, sym):
+        base = _line_indent(source, sym["start_byte"])
+        unit = _brace_unit(source, sym, base)
+        lines = raw.strip("\n").split("\n")
+        first = next((ln for ln in lines if ln.strip()), "")
+        last = next((ln for ln in reversed(lines) if ln.strip()), "")
+        if first.startswith("{") and len(lines) == 1:  # `{ return x }` one-liner
+            return bs, be, raw.strip("\n"), "body"  # verbatim, as today
+        inner = lines
+        if first.startswith("{") and last.rstrip().endswith("}"):  # braces form
+            i = lines.index(first)
+            j = len(lines) - 1 - lines[::-1].index(last)
+            inner = lines[i + 1 : j]
+        while inner and not inner[0].strip():
+            inner.pop(0)
+        while inner and not inner[-1].strip():
+            inner.pop()
+        ded = textwrap.dedent("\n".join(inner)).split("\n")
+        out = ["{"] + [(unit + ln if ln.strip() else "") for ln in ded] + ["}"]
+        return bs, be, "\n".join(out), "body"
+
+    # Expression body (arrow const): a whole statement was handled above;
+    # otherwise the code IS the new expression - splice verbatim. Send
+    # `({ id: x })`, not `{ id: x }`, for an object-literal expression body.
+    return bs, be, raw.strip("\n"), "body"
+
+
+def braced_splice_indent(
+    path: str, source: bytes, sym: dict, start: int, mode: str
+) -> str | None:
+    """Derived continuation indent for a brace-aware body/definition splice."""
+    from zhao.packs import pack_for_path
+
+    if getattr(pack_for_path(path), "full_definition_name", None) is None:
+        return None
+    if sym.get("kind") not in _BRACE_KINDS:
+        return None
+    return _line_indent(source, sym["start_byte"])
+
+
 def _first_line(code: str) -> str:
     for line in code.replace("\r\n", "\n").split("\n"):
         if line.strip():
@@ -155,6 +267,13 @@ def prepare_replace(
         if name != leaf:
             return "name_mismatch"
         return sym["start_byte"], sym["end_byte"], code.strip("\r\n"), "definition"
+    from zhao.packs import pack_for_path
+
+    pack = pack_for_path(path)
+    if pack is not None and getattr(pack, "full_definition_name", None) is not None:
+        out = braced_replace(path, source, sym, code, pack)
+        if out is not None:
+            return out
     start, end = sym["body_start"], sym["body_end"]
     if code.encode("utf-8") == source[start:end]:
         return start, end, code, "body"  # exact round trip stays the identity

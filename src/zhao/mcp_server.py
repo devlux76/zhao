@@ -314,6 +314,26 @@ def diagnostics(ctx: Context, path: str, root: str | None = None) -> CallToolRes
 
 
 @server.tool(
+    name="read",
+    annotations=ToolAnnotations(read_only_hint=True),
+    description=DOCS["read"],
+    structured_output=False,
+)
+def read_file(ctx: Context, path: str, offset: int = 1, limit: int = 200,
+              root: str | None = None) -> CallToolResult:
+    repo, refusal = _active_or_refusal(ctx, root)
+    if refusal is not None:
+        return refusal
+    rel, refusal = _rel_or_refusal(repo, path)
+    if refusal is not None:
+        return refusal
+    out = read.read_file(repo, rel, offset, limit)
+    if isinstance(out, str):
+        return _err(out)
+    return _ok(out)
+
+
+@server.tool(
     name="replace_body",
     description=DOCS["replace_body"],
     structured_output=False,

@@ -111,7 +111,14 @@ DOCS = {
         "kept unless your code starts with its own) OR the complete definition "
         "starting with its def/class line (and decorators) — use that to change "
         "a signature; the name must stay the same (renames: use rename). "
+        "TypeScript/JavaScript: the body may be the whole definition/statement, a braced "
+        "block, or a bare statement list; indentation is taken from the original. "
         + _APPLY + " " + _PIN + " " + _VALID
+    ),
+    "read": (
+        "read(path, offset?, limit?): content of ANY repo text file (code, JSON, MD, TXT), "
+        "un-numbered and byte-faithful, lines offset..offset+limit-1 (1-based, default 200, "
+        "max 2000), plus the file revision to pin a following text_edit. Works on unindexed files."
     ),
     "insert_adjacent": (
         "Edit: insert one or more NEW complete definitions (def/class line "

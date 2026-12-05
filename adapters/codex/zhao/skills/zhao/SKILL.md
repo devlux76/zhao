@@ -46,6 +46,9 @@ safe to do while other agents edit the same repo.
 
 - `inspect {path, name_path}` returns the symbol, its SOURCE, the file revision
   and its symbol revision. Read the code here instead of opening the file.
+- `read {path, offset, limit}` returns a plain, un-numbered window of any repo
+  text file plus its on-disk revision; page by offset and the returned next
+  offset. Use it for files `outline`/`inspect` cannot address.
 - name_path is EXACT: `func`, `Class`, `Class/method`, `outer/inner`
   (Python also accepts `Class.method`). `run` is the module-level run, never
   `Box/run`.

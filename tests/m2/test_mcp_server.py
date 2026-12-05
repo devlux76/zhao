@@ -102,7 +102,7 @@ def test_tools_list_exact_set_and_descriptions(mcp_env):
 
 READ_TOOLS = {
     "check", "status", "outline", "inspect", "where", "uses",
-    "impact", "search", "diagnostics",
+    "impact", "search", "diagnostics", "read",
 }
 
 
@@ -298,5 +298,34 @@ def test_search_keeps_list_shape(mcp_env):
             assert isinstance(p, list) and len(p) > 0
             assert "helper" in {h["name_path"] for h in p}
             assert all("score" in h for h in p)
+
+    run(body())
+
+
+def test_read_tool_returns_content_and_revision(mcp_env):
+    async def body():
+        async with connected(mcp_env.params) as (session, _):
+            await activate(session, mcp_env.root)
+            p = await ok(session, "read", {"path": "arith.py"})
+            data = (mcp_env.root / "arith.py").read_bytes()
+            assert p["path"] == "arith.py"
+            assert p["content"] == data.decode()
+            assert p["revision"] == _sha(data)
+
+            preview = await ok(session, "text_edit", {
+                "path": "arith.py",
+                "find": "return a + b",
+                "replace": "return a - b",
+                "revision": p["revision"],
+            })
+            assert preview["ok"] is True
+
+            e = await err(session, "text_edit", {
+                "path": "arith.py",
+                "find": "return a + b",
+                "replace": "return a - b",
+                "revision": "0" * 64,
+            })
+            assert e["code"] == "stale_revision"
 
     run(body())

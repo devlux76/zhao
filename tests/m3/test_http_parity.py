@@ -111,6 +111,7 @@ def test_parity_read_tools(tmp_path):
         ("impact", {"name_path": "add", "depth": 3}),
         ("search", {"query": "help"}),
         ("diagnostics", {"path": "arith.py"}),
+        ("read", {"path": "pkg/core.py"}),
         ("status", {}),
     ], label="read")
 
