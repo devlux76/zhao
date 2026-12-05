@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from zhao import checks, nav, rename, tx
+from zhao import checks, nav, rename, tx, txn
 from zhao.sdk import CheckSpec, CheckTargetError
 from tests.core.test_tx_and_checks import TxDemoPack, _activate, _registry, _FakeDocker
 
@@ -51,6 +51,28 @@ def test_target_hook_shared_by_diagnostics_preview_apply_and_rename(tmp_path):
             result = tx.text_edit(repo, 'a.demo', '1', '2', apply=apply, pack_registry=reg)
             assert result['validation']['ok']
             assert result['validation']['files']['a.demo']['metadata'] == diagnostics['metadata']
+    finally:
+        repo.close()
+
+
+def test_stage_and_status_validate_against_repo_root_not_cwd(tmp_path, monkeypatch):
+    reg = _registry(TargetDemo())
+    repo = _activate(tmp_path, {'a.demo': 'def f():\n    return 1\n'}, reg)
+    try:
+        (repo.root / 'runtime-target').write_text('repo-target')
+        elsewhere = tmp_path / 'elsewhere'
+        elsewhere.mkdir()
+        (elsewhere / 'runtime-target').write_text('cwd-target')
+        monkeypatch.chdir(elsewhere)
+        tx_id = txn.begin(repo)['tx']
+        staged = txn.stage(repo, tx_id, 'text_edit', [
+            {'op': 'text_edit', 'path': 'a.demo', 'find': '1', 'replace': '2'},
+        ], pack_registry=reg)
+        assert staged['ok'] is True
+        assert staged['validation']['a.demo']['metadata']['target'] == 'repo-target'
+        status = txn.status(repo, tx_id, pack_registry=reg)
+        assert status['validation']['a.demo']['ok'] is True
+        assert status['validation']['a.demo']['metadata']['target'] == 'repo-target'
     finally:
         repo.close()
 

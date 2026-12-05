@@ -169,7 +169,7 @@ def _stage_locked(
         "op_index": op_index,
         "diff": diff,
         "validation": {
-            p.path: tx_commit.validate_bytes(p.path, p.post_image, pack_registry=pack_registry)
+            p.path: tx_commit.validate_bytes(p.path, p.post_image, pack_registry=pack_registry, root=repo.root)
             for p in plans
         },
         "revisions": {p.path: journal.sha256_bytes(p.post_image) for p in plans},
@@ -197,7 +197,7 @@ def status(repo: Any, tx_id: str, *, pack_registry: PackRegistry | None = None) 
     conflicts: list[dict[str, Any]] = []
     for path, (base_sha, base_bytes, staged) in sorted(files.items()):
         if staged is not None:
-            validation[path] = tx_commit.validate_bytes(path, staged, pack_registry=pack_registry)
+            validation[path] = tx_commit.validate_bytes(path, staged, pack_registry=pack_registry, root=repo.root)
         before = base_bytes or b""
         after = staged or b""
         if before != after:
