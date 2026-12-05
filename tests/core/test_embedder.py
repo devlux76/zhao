@@ -150,6 +150,25 @@ def test_non_numeric_vector_component_is_a_contract_error() -> None:
     assert "non-numeric" in str(raised.value)
 
 
+def test_query_uses_the_short_interactive_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv(embedder.QUERY_TIMEOUT_ENV, raising=False)
+    client = embedder.Embedder("http://127.0.0.1:1", "embeddinggemma-2")
+    assert client.query_timeout == embedder.QUERY_TIMEOUT_DEFAULT
+
+    seen: list[float | None] = []
+
+    def fake_batch(inputs, timeout=None):
+        seen.append(timeout)
+        return [unit("q")]
+
+    monkeypatch.setattr(client, "_batch", fake_batch)
+    assert client.query("q") == unit("q")
+    assert seen == [embedder.QUERY_TIMEOUT_DEFAULT]
+
+    monkeypatch.setenv(embedder.QUERY_TIMEOUT_ENV, "1.25")
+    assert embedder.Embedder("http://x", "m").query_timeout == 1.25
+
+
 def test_from_env_is_none_without_an_endpoint(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv(embedder.URL_ENV, raising=False)
     assert embedder.from_env() is None

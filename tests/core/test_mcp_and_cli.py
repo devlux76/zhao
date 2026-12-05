@@ -181,6 +181,33 @@ def test_trail_tool_is_names_only_without_embedder(tmp_path, ctxs, monkeypatch):
     assert body["mode"] == "names-only"
 
 
+def test_trail_resolves_the_query_before_the_read_view(tmp_path, ctxs):
+    """The embedder round-trip must not hold a reader connection or read slot (Q7)."""
+    repo_root = mkrepo(tmp_path, "r", {"a.txt": "x\n"})
+    c = ctxs()
+    ok(S.activate_repo(c, str(repo_root)))
+    repo = mcp_session._shared[str(repo_root.resolve())].repo
+    seen: list[object] = []
+
+    class FakeClient:
+        def query(self, text: str) -> list[float]:
+            seen.append(store.current_snapshot(repo.store))
+            return [1.0] + [0.0] * (embedder.DIMS - 1)
+
+    class FakeEmbed:
+        client = FakeClient()
+
+        def close(self) -> None:
+            pass
+
+    repo.embed = FakeEmbed()  # type: ignore[assignment]
+    try:
+        assert ok(S.trail(c, "x"))["mode"] == "hybrid"
+    finally:
+        repo.embed = None
+    assert seen == [None]
+
+
 def test_activate_zero_packs_git_and_non_git(tmp_path, ctxs):
     plain = mkrepo(tmp_path, "plain", {"a.py": "x = 1\n", "n.md": "hi\n", "c.toml": "k = 1\n"})
     body = ok(S.activate_repo(ctxs(), str(plain / ".." / "plain")))

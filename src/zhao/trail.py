@@ -21,6 +21,9 @@ _EDGE_QUERY = (
     "WHERE caller.id IN $ids OR callee.id IN $ids "
     "RETURN caller.id, callee.id, coalesce(r.resolved, true)"
 )
+# Distinguishes "no query vector" from "not computed yet" (an interactive caller
+# may resolve it before opening a read view).
+_UNSET = object()
 
 
 def trail(
@@ -28,11 +31,17 @@ def trail(
     names: list[str] | None = None, client: embedder.Embedder | None = None, k: int = 12,
     pack_registry: plugins.PackRegistry | None = None,
     overlay: Mapping[str, bytes] | None = None,
+    vector: list[float] | None | object = _UNSET,
 ) -> dict[str, Any]:
-    """Rank the definitions relevant to ``task`` and pack them into ``budget`` tokens."""
+    """Rank the definitions relevant to ``task`` and pack them into ``budget`` tokens.
+
+    ``vector`` lets an interactive caller resolve the query before it opens a
+    read view (the embedder round-trip must not pin a reader connection).
+    """
     reg = plugins.registry() if pack_registry is None else pack_registry
     client = client if client is not None else (repo.embed.client if repo.embed else None)
-    vector = _query_vector(client, task)
+    if vector is _UNSET:
+        vector = _query_vector(client, task)
     with store.read_view(repo.store):
         seeds = {
             "files": _file_seeds(repo, files or []),

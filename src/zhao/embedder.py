@@ -22,12 +22,23 @@ DIMS = 768
 MODEL_FAMILY = "embeddinggemma-2"
 URL_ENV = "ZHAO_EMBED_URL"
 MODEL_ENV = "ZHAO_EMBED_MODEL"
+QUERY_TIMEOUT_ENV = "ZHAO_EMBED_QUERY_TIMEOUT"
+QUERY_TIMEOUT_DEFAULT = 5.0
 # The contract's 8K-token input, approximated at 4 chars per token until a
 # tokenizer is wired; servers may accept far more and must not be relied on.
 MAX_INPUT_CHARS = 8192 * 4
 BATCH = 32
 _NORM_TOLERANCE = 1e-3
 _RETRY_DELAYS = (0.5, 1.0, 2.0)
+
+
+def _query_timeout_default() -> float:
+    """Interactive queries wait briefly; the background worker keeps ``timeout``."""
+    raw = os.environ.get(QUERY_TIMEOUT_ENV, "").strip()
+    try:
+        return float(raw) if raw else QUERY_TIMEOUT_DEFAULT
+    except ValueError:
+        return QUERY_TIMEOUT_DEFAULT
 
 
 class EmbeddingError(Exception):
@@ -41,10 +52,16 @@ class EmbeddingError(Exception):
 class Embedder:
     """One configured endpoint. Thread-safe: it holds no mutable state."""
 
-    def __init__(self, url: str, model: str, *, timeout: float = 120.0) -> None:
+    def __init__(
+        self, url: str, model: str, *, timeout: float = 120.0,
+        query_timeout: float | None = None,
+    ) -> None:
         self.url = url.rstrip("/")
         self.model = model
         self.timeout = timeout
+        self.query_timeout = (
+            query_timeout if query_timeout is not None else _query_timeout_default()
+        )
 
     def documents(self, items: list[tuple[str, str]]) -> list[list[float]]:
         """Vectors for ``(title, text)`` definitions, in input order."""
@@ -52,26 +69,31 @@ class Embedder:
         return self._embed(inputs)
 
     def query(self, text: str) -> list[float]:
-        """The vector for a retrieval query."""
-        return self._embed([f"task: code retrieval | query: {text}"[:MAX_INPUT_CHARS]])[0]
+        """The vector for a retrieval query (short interactive timeout)."""
+        return self._embed(
+            [f"task: code retrieval | query: {text}"[:MAX_INPUT_CHARS]],
+            timeout=self.query_timeout,
+        )[0]
 
     def check(self) -> dict[str, object]:
         """Embed one probe and report the contract; raises on any mismatch."""
         self.query("contract probe")
         return {"url": self.url, "model": self.model, "contract": CONTRACT, "dims": DIMS}
 
-    def _embed(self, inputs: list[str]) -> list[list[float]]:
+    def _embed(self, inputs: list[str], *, timeout: float | None = None) -> list[list[float]]:
         return [
             vector
             for start in range(0, len(inputs), BATCH)
-            for vector in self._batch(inputs[start : start + BATCH])
+            for vector in self._batch(inputs[start : start + BATCH], timeout)
         ]
 
-    def _batch(self, inputs: list[str]) -> list[list[float]]:
-        body = self._post({"model": self.model, "input": inputs})
+    def _batch(
+        self, inputs: list[str], timeout: float | None = None
+    ) -> list[list[float]]:
+        body = self._post({"model": self.model, "input": inputs}, timeout)
         return _validate(body, len(inputs))
 
-    def _post(self, payload: dict[str, object]) -> object:
+    def _post(self, payload: dict[str, object], timeout: float | None = None) -> object:
         request = urllib.request.Request(
             f"{self.url}/v1/embeddings",
             data=json.dumps(payload).encode(),
@@ -80,7 +102,9 @@ class Embedder:
         # Retry only connection failures: an HTTP error is the server's answer.
         for delay in (*_RETRY_DELAYS, None):
             try:
-                with urllib.request.urlopen(request, timeout=self.timeout) as response:
+                with urllib.request.urlopen(
+                    request, timeout=self.timeout if timeout is None else timeout
+                ) as response:
                     return json.loads(response.read())
             except urllib.error.HTTPError as exc:
                 detail = exc.read()[:300].decode(errors="replace")

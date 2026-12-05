@@ -61,15 +61,16 @@ def _active(ctx: Context, root: str | None) -> tuple[nav.Repo | None, CallToolRe
 
 def _run(
     ctx: Context, root: str | None, fn: Callable[[nav.Repo], Any], *, write: bool = False,
-    read: bool = False,
+    read: bool = False, prepare: Callable[[nav.Repo], Any] | None = None,
 ) -> CallToolResult:
     repo, err = _active(ctx, root)
     if repo is None:
         return err  # type: ignore[return-value]
     try:
         if read:
+            prepared = prepare(repo) if prepare is not None else None
             with limits.reads(), store.read_view(repo.store):
-                res = fn(repo)
+                res = fn(repo) if prepare is None else fn(repo, prepared)
         elif write:
             with limits.writes():
                 res = fn(repo)
@@ -257,15 +258,21 @@ def trail(
     ctx: Context, task: str, budget: int = 4000, files: list[str] | None = None,
     names: list[str] | None = None, root: str | None = None, tx: str | None = None,
 ) -> CallToolResult:
-    def go(r: nav.Repo) -> Any:
+    def prepare(r: nav.Repo) -> list[float] | None:
+        # The embedder round-trip happens before limits.reads()/read_view.
+        client = r.embed.client if r.embed is not None else None
+        return trail_lib._query_vector(client, task)
+
+    def go(r: nav.Repo, vector: list[float] | None) -> Any:
         res = trail_lib.trail(
-            r, task, budget=budget, files=files, names=names, overlay=_tx_overlay(r, tx)
+            r, task, budget=budget, files=files, names=names,
+            overlay=_tx_overlay(r, tx), vector=vector,
         )
         packed = tuple(dict.fromkeys(item["file"] for item in res["items"]))
         queried = tuple(dict.fromkeys([*(names or []), *trail_lib._identifiers(task)]))
         _tx_reads(r, tx, paths=packed, names=queried)
         return _committed_view(tx, res)
-    return _run(ctx, root, go, read=True)
+    return _run(ctx, root, go, read=True, prepare=prepare)
 
 
 @server.tool(
