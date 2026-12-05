@@ -129,28 +129,31 @@ def sync(
 
 def wanted(s, root) -> tuple[dict[int, tuple[str, str]], dict[int, str], int]:
     """(id -> (title, text), id -> text_hash, symbol count) from the indexed revision's bytes."""
-    rows = store.rows(
-        s,
-        "MATCH (sym:Symbol) RETURN sym.id, sym.file, sym.name_path, sym.signature, "
-        "sym.start_byte, sym.end_byte ORDER BY sym.file, sym.start_byte",
-    )
-    files = store.file_map(s)
-    sources: dict[str, bytes | None] = {}
     texts: dict[int, tuple[str, str]] = {}
     hashes: dict[int, str] = {}
-    for sid, file, name_path, signature, start, end in rows:
-        if file not in sources:
-            meta = files.get(file)
-            sources[file] = (
-                _indexed_source(s, root, file, meta[0]) if meta is not None else None
-            )
-        source = sources[file]
-        if source is None:
-            continue
-        title = f"{file}:{name_path}"
-        text = embed_text(file, name_path, signature, _body(source, start, end))
-        texts[sid] = (title, text)
-        hashes[sid] = hashlib.sha256(text.encode()).hexdigest()
+    sources: dict[str, bytes | None] = {}
+    # Symbols and the file map must come from one snapshot: a commit between the two
+    # reads would pair the new file digest with the old byte offsets.
+    with store.read_view(s):
+        rows = store.rows(
+            s,
+            "MATCH (sym:Symbol) RETURN sym.id, sym.file, sym.name_path, sym.signature, "
+            "sym.start_byte, sym.end_byte ORDER BY sym.file, sym.start_byte",
+        )
+        files = store.file_map(s)
+        for sid, file, name_path, signature, start, end in rows:
+            if file not in sources:
+                meta = files.get(file)
+                sources[file] = (
+                    _indexed_source(s, root, file, meta[0]) if meta is not None else None
+                )
+            source = sources[file]
+            if source is None:
+                continue
+            title = f"{file}:{name_path}"
+            text = embed_text(file, name_path, signature, _body(source, start, end))
+            texts[sid] = (title, text)
+            hashes[sid] = hashlib.sha256(text.encode()).hexdigest()
     return texts, hashes, len(rows)
 
 

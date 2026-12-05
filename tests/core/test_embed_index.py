@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import threading
 from collections.abc import Iterator
 
 import pytest
@@ -112,3 +113,28 @@ def test_sync_slices_the_indexed_revision_not_a_changed_live_file(tmp_path, endp
     assert len(sent) == 1
     assert "comment above" not in sent[0]
     assert "return 1" in sent[0]
+
+
+def test_wanted_reads_symbols_and_file_map_from_one_revision(tmp_path, monkeypatch) -> None:
+    """A commit between the Symbol read and the file-map read must not shift the slices (M1)."""
+    s, _ = store.open_store(tmp_path / "g")
+    root = tmp_path / "repo"
+    root.mkdir()
+    old = b"function a() { return 1 }\nfunction b() { return 2 }\n"
+    new = b"function a() { return 1000000000000000 }\nfunction b() { return 2 }\n"
+    index(s, root, old, ["a", "b"])
+    real_file_map = store.file_map
+
+    def commit_before_file_map(graph):
+        writer = threading.Thread(target=index, args=(s, root, new, ["a", "b"]))
+        writer.start()
+        writer.join(10)
+        return real_file_map(graph)
+
+    monkeypatch.setattr(store, "file_map", commit_before_file_map)
+    texts, _, _ = embed_index.wanted(s, root)
+
+    bodies = {"a": "function a() { return 1 }", "b": "function b() { return 2 }"}
+    assert len(texts) == 2
+    for title, text in texts.values():
+        assert text.endswith(bodies[title.split(":", 1)[1]])
