@@ -5,7 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from tests.core.test_tx_and_checks import TxDemoPack, _activate, _registry
-from zhao import mcp_server, tx, txn
+from zhao import indexer, mcp_server, tx, txn
 
 A_SRC = (
     "def foo():\n"
@@ -158,6 +158,31 @@ def test_epoch_change_reports_history_truncated(tmp_path: Path):
 
         res = txn.commit(repo, tx_id, pack_registry=reg)
         assert res["ok"] is False and res["error"]["code"] == "tx_conflict"
+        assert res["conflicts"] == [{"kind": "history_truncated", "ops": [0]}]
+        assert res["tx_state"] == "open"
+        assert _disk(tmp_path, "a.demo") == A_SRC
+    finally:
+        repo.close()
+
+
+def test_reindex_reports_history_truncated(tmp_path: Path):
+    repo, reg = _open(tmp_path)
+    try:
+        tx_id = txn.begin(repo)["tx"]
+        assert txn.stage(repo, tx_id, "delete", [
+            {"op": "delete", "path": "a.demo", "name_path": "foo", "force": False},
+        ], pack_registry=reg)["ok"] is True
+        # A caller appears outside the transaction, then a reindex publishes it. The
+        # reindex advances no CommitRecord (and cannot: it is not a journaled write),
+        # so it must retire the epoch instead of leaving the tx blind.
+        (tmp_path / "repo" / "b.demo").write_text(
+            "def bar():\n    call(foo)\n    return 0\n", encoding="utf-8"
+        )
+        indexer.index_repo(tmp_path / "repo", repo.store, pack_registry=reg)
+
+        res = txn.commit(repo, tx_id, pack_registry=reg)
+        assert res["ok"] is False and res["applied"] is False
+        assert res["error"]["code"] == "tx_conflict"
         assert res["conflicts"] == [{"kind": "history_truncated", "ops": [0]}]
         assert res["tx_state"] == "open"
         assert _disk(tmp_path, "a.demo") == A_SRC

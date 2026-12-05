@@ -10,6 +10,7 @@ import csv
 import hashlib
 import json
 import os
+import secrets
 import stat as stat_mod
 import subprocess
 import tempfile
@@ -442,6 +443,10 @@ def index_repo(
                 report = _index_per_file(root, store, walked, stored, reg)
         # The bulk path bypasses write_tx, so publish explicitly on every path.
         publish_snapshot(store)
+        # A reindex can surface new callers that no CommitRecord describes. Retire the
+        # store epoch so open transactions planned before it refuse (history_truncated)
+        # instead of committing against a graph that changed under them.
+        store.epoch = secrets.token_hex(8)
         return report
 
 
