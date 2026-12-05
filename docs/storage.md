@@ -49,8 +49,9 @@ FTS works on extra connections.
   `publish_lock`. `replace_file`, `remove_file`, `set_resolved` and the
   pack-stamp writes all run inside it, so a multi-file commit becomes visible
   at once, never file by file.
-- `store.readers` is a LIFO `ReaderPool` (`ZHAO_READ_CONCURRENCY`
-  connections). `read_view(store)` checks one out, opens
+- `store.readers` is a LIFO `ReaderPool` (`ZHAO_READ_CONCURRENCY` +
+  `ZHAO_WRITE_CONCURRENCY` connections, so write-path planning never starves
+  behind in-flight reads). `read_view(store)` checks one out, opens
   `BEGIN TRANSACTION READ ONLY`, and binds it and the current `Snapshot` to the
   thread; `rows()` called outside any view opens a short one itself, except in
   the committer section, which reads on the writer connection. A checkout waits

@@ -36,6 +36,14 @@ def test_read_and_write_defaults_match_spec(monkeypatch):
     assert limits.writes().size == min(16, 2 * (os.cpu_count() or 1))
 
 
+def test_reader_pool_has_write_headroom(monkeypatch):
+    monkeypatch.setenv("ZHAO_READ_CONCURRENCY", "2")
+    monkeypatch.setenv("ZHAO_WRITE_CONCURRENCY", "3")
+    assert store.read_pool_size() == 2
+    assert store.write_pool_size() == 3
+    assert store.reader_pool_size() == 5
+
+
 def test_in_use_counts_while_held():
     lim = limits.Limit("t", 2)
     assert lim.snapshot() == {"limit": 2, "in_use": 0, "waiting": 0}

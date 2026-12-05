@@ -156,6 +156,37 @@ def test_reader_pool_get_times_out_busy(tmp_path: Path):
         repo.close()
 
 
+def test_write_planning_gets_a_reader_when_reads_are_saturated(tmp_path, monkeypatch):
+    monkeypatch.setenv("ZHAO_READ_CONCURRENCY", "1")
+    monkeypatch.setenv("ZHAO_WRITE_CONCURRENCY", "1")
+    monkeypatch.setenv("ZHAO_READ_WAIT_S", "0.2")
+    reg = _registry(TxDemoPack())
+    repo = _activate(tmp_path, {"a.demo": A_SRC}, reg)
+    entered = threading.Event()
+    release = threading.Event()
+    errors: list[BaseException] = []
+
+    def reader():
+        try:
+            with store.read_view(repo.store):
+                entered.set()
+                release.wait(5)
+        except BaseException as exc:  # surfaced on the main thread below
+            errors.append(exc)
+
+    t = threading.Thread(target=reader)
+    t.start()
+    assert entered.wait(5)
+    try:
+        res = tx.text_edit(repo, "a.demo", "return 1", "return 7", apply=True, pack_registry=reg)
+        assert res["ok"] is True and res["applied"] is True
+    finally:
+        release.set()
+        t.join(5)
+    assert not errors
+    repo.close()
+
+
 # --- 4. limits: bounded queue and bounded wait, reported in status ------------------------
 
 

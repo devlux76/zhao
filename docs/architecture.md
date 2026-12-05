@@ -134,7 +134,8 @@ wait for readers, and writes are optimistic.** Design and rationale:
   `commit_transaction` lands the final state as one journal batch through the
   same committer. A failed commit leaves the transaction open with typed
   conflicts. See [tool-surface.md](tool-surface.md) §3.1.
-- **Limits.** `ZHAO_READ_CONCURRENCY` (reads, and the reader-pool size),
+- **Limits.** `ZHAO_READ_CONCURRENCY` (read tools; the reader pool is sized to
+  this plus the write limit, since write-path planning also borrows a reader),
   `ZHAO_WRITE_CONCURRENCY`, `ZHAO_CHECK_CONCURRENCY` cap concurrent work.
   Waits are bounded (`ZHAO_MAX_QUEUED_COMMITS` queued writers, `ZHAO_LIMIT_WAIT_S`,
   `ZHAO_READ_WAIT_S`); beyond them a tool refuses `busy` instead of hanging. `status`

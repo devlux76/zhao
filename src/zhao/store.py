@@ -203,7 +203,7 @@ class GraphStore:
 
 
 def read_pool_size() -> int:
-    """Reader-connection count: ``ZHAO_READ_CONCURRENCY`` if positive, else a CPU-based default."""
+    """Read-tool concurrency: ``ZHAO_READ_CONCURRENCY`` if positive, else a CPU-based default."""
     try:
         override = int(os.environ.get("ZHAO_READ_CONCURRENCY", ""))
     except ValueError:
@@ -211,6 +211,24 @@ def read_pool_size() -> int:
     if override > 0:
         return override
     return min(32, 4 * (os.cpu_count() or 1))
+
+
+def write_pool_size() -> int:
+    """Write-tool concurrency, mirrored from ``limits.writes`` for pool headroom."""
+    try:
+        override = int(os.environ.get("ZHAO_WRITE_CONCURRENCY", ""))
+    except ValueError:
+        override = 0
+    return override if override > 0 else min(16, 2 * (os.cpu_count() or 1))
+
+
+def reader_pool_size() -> int:
+    """Reader connections: read concurrency plus headroom for writer-side planning.
+
+    Write tools also check a reader out of this pool while planning, so sizing the
+    pool to the read limit alone lets in-flight reads starve every write.
+    """
+    return read_pool_size() + write_pool_size()
 
 
 class PoolBusyError(RuntimeError):
@@ -725,7 +743,7 @@ def open_store(
                 raise
     store.rebuilt = rebuilt
     sync_pack_stamps(store, pack_registry)
-    store.readers = ReaderPool(store.db, read_pool_size())
+    store.readers = ReaderPool(store.db, reader_pool_size())
     publish_snapshot(store)
     return store, rebuilt
 

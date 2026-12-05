@@ -224,7 +224,7 @@ Tools become `async def`, which bypasses the SDK's implicit 40-token
 
 | Limiter | Env | Default | Guards |
 |---|---|---|---|
-| reads | `ZHAO_READ_CONCURRENCY` | `min(32, 4 × cpu)` | read tools; also the reader-pool size |
+| reads | `ZHAO_READ_CONCURRENCY` | `min(32, 4 × cpu)` | read tools; pool = reads + writes |
 | staging | `ZHAO_WRITE_CONCURRENCY` | `min(16, 2 × cpu)` | planning and validating edits |
 | checks | `ZHAO_CHECK_CONCURRENCY` | `2` | container checks (Docker) |
 | commit queue | `ZHAO_MAX_QUEUED_COMMITS` | `256` | committer backlog → `busy` |
