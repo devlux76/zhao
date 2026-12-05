@@ -102,7 +102,10 @@ def test_write_tx_inside_read_view_raises(tmp_path):
 
 
 def test_reader_pool_bounds_concurrent_views(tmp_path, monkeypatch):
-    monkeypatch.setenv("ZHAO_READ_CONCURRENCY", "2")
+    # The pool is reads + writes (write-path planning borrows a reader); pin both
+    # to keep this test's two-connection budget explicit.
+    monkeypatch.setenv("ZHAO_READ_CONCURRENCY", "1")
+    monkeypatch.setenv("ZHAO_WRITE_CONCURRENCY", "1")
     s = _open(tmp_path)
     releases = [threading.Event() for _ in range(3)]
     entered = [threading.Event() for _ in range(3)]
