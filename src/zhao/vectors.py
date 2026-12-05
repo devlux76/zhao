@@ -88,8 +88,14 @@ def nearest(s: GraphStore, contract: str, vector: list[float], k: int) -> list[t
     return [(int(sid), float(distance)) for sid, distance in hits]
 
 
-def counts(s: GraphStore, contract: str) -> dict[str, int]:
-    """Definitions in the graph and how many of them have a vector under ``contract``."""
+def counts(
+    s: GraphStore, contract: str, *, expected: dict[int, str] | None = None
+) -> dict[str, int]:
+    """Definitions in the graph and how many have a vector under ``contract``.
+
+    With ``expected`` (``symbol_id -> current text hash``), ``current`` counts the
+    vectors whose stored hash still matches, so a lagging worker is visible.
+    """
     total = store.rows(s, "MATCH (sym:Symbol) RETURN count(sym)")[0][0]
     embedded = store.rows(
         s,
@@ -97,7 +103,21 @@ def counts(s: GraphStore, contract: str) -> dict[str, int]:
         "RETURN count(e)",
         {"c": contract},
     )[0][0]
-    return {"total": int(total), "embedded": int(embedded)}
+    result = {"total": int(total), "embedded": int(embedded)}
+    if expected is not None:
+        stored = {
+            int(sid): text_hash
+            for sid, text_hash in store.rows(
+                s,
+                "MATCH (e:Embedding) WHERE e.contract = $c AND e.symbol_id IN $ids "
+                "RETURN e.symbol_id, e.text_hash",
+                {"ids": list(expected), "c": contract},
+            )
+        }
+        result["current"] = sum(
+            1 for sid, text_hash in expected.items() if stored.get(sid) == text_hash
+        )
+    return result
 
 
 def prune(s: GraphStore) -> int:

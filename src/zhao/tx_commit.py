@@ -587,6 +587,9 @@ def _execute_commit_locked(
             repo.store._gen, batch_id, frozenset(written_rels), before | after
         )
     )
+    # The graph caught up; let the background worker refresh changed vectors.
+    if repo.embed is not None:
+        repo.embed.poke()
     payload = {
         "ok": True,
         "applied": True,

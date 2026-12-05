@@ -161,7 +161,7 @@ def test_embedding_status_is_unconfigured_without_embed_url(tmp_path, ctxs, monk
     body = ok(S.embedding_status(c))
 
     assert body["configured"] is False
-    assert set(body["counts"]) == {"total", "embedded"}
+    assert set(body["counts"]) == {"total", "embedded", "current"}
     assert "worker" not in body
 
 

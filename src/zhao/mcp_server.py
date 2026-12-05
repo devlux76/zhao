@@ -17,7 +17,8 @@ from mcp.server.mcpserver import Context, MCPServer
 from mcp.types import CallToolResult, ToolAnnotations
 
 from zhao import (
-    __version__, checks, committer, embedder, indexer, journal, limits, nav, paths, plugins,
+    __version__, checks, committer, embed_index, embedder, indexer, journal, limits, nav,
+    paths, plugins,
     store, tx, tx_commit, txn, txstore, vectors,
 )
 from zhao import mcp_session as ms
@@ -301,7 +302,8 @@ def reindex(ctx: Context, root: str | None = None) -> CallToolResult:
 )
 def embedding_status(ctx: Context, root: str | None = None) -> CallToolResult:
     def go(r: nav.Repo) -> dict[str, Any]:
-        counts = vectors.counts(r.store, embedder.CONTRACT)
+        _, expected, _ = embed_index.wanted(r.store, r.root)
+        counts = vectors.counts(r.store, embedder.CONTRACT, expected=expected)
         if r.embed is None:
             return {"configured": False, "counts": counts}
         return {
@@ -533,6 +535,8 @@ def _undo_recorded(repo: nav.Repo, rels: frozenset[str], undo: Callable[[], Any]
         if res.ok:
             after = committer.names_for(repo.store, rels)
             cm.record(committer.CommitRecord(repo.store._gen, res.batch_id, rels, before | after))
+            if repo.embed is not None:
+                repo.embed.poke()
         return res
 
 

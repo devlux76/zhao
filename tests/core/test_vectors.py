@@ -75,6 +75,10 @@ def test_counts_and_prune(tmp_path) -> None:
     ids = put(s, "a.ts", ["a", "b", "c"])
     vectors.upsert(s, C, [(ids["a"], "a", unit("a")), (ids["b"], "b", unit("b"))])
     assert vectors.counts(s, C) == {"total": 3, "embedded": 2}
+    # `current` compares the stored text hash, so a stale vector is visible.
+    assert vectors.counts(
+        s, C, expected={ids["a"]: "a", ids["b"]: "stale", ids["c"]: "c"}
+    ) == {"total": 3, "embedded": 2, "current": 1}
 
     put(s, "a.ts", ["c"])
     assert vectors.prune(s) == 2

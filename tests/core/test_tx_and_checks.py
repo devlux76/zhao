@@ -1507,3 +1507,23 @@ def test_bytes_changed_large_repeated_input_bounded(monkeypatch):
     assert "differ (" in summary
     assert calls["n"] == 0
 
+
+def test_commit_pokes_a_configured_embed_worker(tmp_path: Path):
+    """An applied edit must wake the background worker instead of waiting for reindex (Q2/C1)."""
+    repo = _activate(tmp_path, {"README.md": "hello\n"}, _empty_registry())
+
+    class _Worker:
+        pokes = 0
+
+        def poke(self) -> None:
+            self.pokes += 1
+
+    worker = _Worker()
+    repo.embed = worker  # type: ignore[assignment]
+    try:
+        tx.create_file(repo, "sub/new.txt", "line\n", apply=True, pack_registry=_empty_registry())
+        assert worker.pokes == 1
+    finally:
+        repo.embed = None
+        repo.close()
+
