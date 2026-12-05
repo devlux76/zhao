@@ -8,14 +8,16 @@ We do not hand-roll a graph or vector store. The **graph** engine is
 **LadybugDB** — the active, MIT-licensed community successor to Kuzu (Kuzu was
 archived in October 2025 when its team was acqui-hired; Ladybug continues the
 embedded/columnar/typed-Cypher design with native full-text search). **Vectors
-live in Qdrant**, not Ladybug's embedded NaviX index (§4).
+live in Ladybug too**, in its `vector` extension's HNSW index, so graph, FTS and
+vector search are one engine and one query (§4, [specs/vector-trail.md](specs/vector-trail.md)).
 
 Properties that matter here:
 - **Embedded, in-process** (like SQLite) — no server, no service container.
 - **Cypher** property-graph queries — `where`/`uses`/`impact` are native
   traversals, not recursive SQL CTEs.
-- **Native FTS** — identifier search. Ladybug also ships an embedded vector index
-  (NaviX); **vectors live in Qdrant** instead, for resource isolation (§4).
+- **Native FTS** — identifier search.
+- **Native vector index** (`vector` extension, HNSW, cosine) — semantic search,
+  joinable with graph traversals in one Cypher query (§4).
 - **MIT**, single-file/dir storage, serializable ACID, multi-core reads.
 
 Cautions (accepted with eyes open):
@@ -93,8 +95,9 @@ class Repository(Protocol):
     def import_(self, bundle) -> None: ...
 ```
 
-Ladybug backs the graph + FTS; **Qdrant backs `vector_*` by default**;
-export/import is the migration escape hatch.
+Ladybug backs the graph, FTS **and `vector_*`** by default (`VectorStore`,
+[specs/vector-trail.md](specs/vector-trail.md) §3); Qdrant may back `vector_*`
+as opt-in scale-out. export/import is the migration escape hatch.
 
 ## 3. Property graph schema (Cypher sketch)
 
@@ -145,12 +148,13 @@ with `resolved: false` (never silently dropped).
   model contract is versioned ([embeddings.md](embeddings.md)). Within a major
   version, one collection; during a model migration's one-year runway, two
   coexist (the managed exception).
-- **Qdrant is the default vector store** (a standard compose block); vector
-  collections live there. Rationale: an embedded Ladybug vector index runs on
-  the same core as the graph engine, competing for CPU and cache. A separate
-  Qdrant container can be pinned to its own core — or a GPU — isolating and
-  independently scaling the vector workload. Qdrant is also mature and proven;
-  Ladybug's NaviX index is newer and shares the graph's resources.
+- **Ladybug is the default vector store** (D20 superseded by
+  [specs/vector-trail.md](specs/vector-trail.md) V2): one `Embedding` row per
+  definition, keyed by the symbol id, in the same database as the graph, so a
+  vector hit is a graph node and seeds a traversal without a lookup. Vector
+  search is a core capability, never optional; only the embedder endpoint is
+  configurable. Qdrant may back the same `VectorStore` interface as opt-in
+  scale-out when one repo outgrows the embedded index.
 - FTS index on `Symbol.name_path` for identifier search.
 
 ## 5. Indexer

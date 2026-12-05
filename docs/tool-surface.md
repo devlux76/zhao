@@ -65,8 +65,11 @@ absolute paths, and symlinks that escape the root refuse with
   layered, deduplicated, capped.
 - **`search`** `{pattern|query, lang, paths?}` → structural matches (metavariable
   mode or tree-sitter query mode), ranges, captures.
-- **`trail`** *(M4)* `{task, budget}` → ranked reading list (definitions + design
-  sections), graph proximity + identifier overlap; optional embedding rerank.
+- **`trail`** `{task, budget=4000, files?, names?}` → the packed reading list a
+  model should start from: seeds from named files, identifiers in the task text
+  and the nearest definitions by **vector search**; a personalized-PageRank walk
+  over the graph; full definitions, then signatures, within the budget
+  ([specs/vector-trail.md](specs/vector-trail.md) §5).
 - **`diagnostics`** `{path}` → parse status, error nodes, last check. It refuses
   `unindexed_file` when the path has no index entry and `stale_revision` when
   the indexed file was removed from disk. For an indexed file that changed on

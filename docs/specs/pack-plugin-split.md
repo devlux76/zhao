@@ -24,7 +24,9 @@ standalone language-pack plugin boundary:
      `STORE_SCHEMA_VERSION = "2"` in `Meta`; any mismatched or unreadable store
      is quarantined and rebuilt cleanly on `activate_repo` (the graph is a
      disposable index; journal recovery stays intact).
-   - Frozen M0 `src/zhao/spike/`, `qdrant-client` in core dependencies,
+   - Frozen M0 `src/zhao/spike/`, `qdrant-client` in core dependencies
+     (the *client* only: vector search itself stays core, stored in Ladybug —
+     see [vector-trail.md](vector-trail.md)),
      `GLYPHON_*` environment fallbacks, `_REGISTRY` monkeypatch shims, and
      v1 500-line horizontal module splits.
 4. **Dogfooding Coexistence & `v2` Integration Branch:** Keep `main` and the
