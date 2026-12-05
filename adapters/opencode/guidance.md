@@ -43,6 +43,8 @@ Never guess a tool name: the 19 names below come from the server itself.
 ## 2. Address
 
 - `inspect {path, name_path}`: `body_start`, `body_end`, `sig_hash`, `revision`.
+- `read {path, offset, limit}`: plain, un-numbered content plus the on-disk
+  revision; page by offset and the returned next offset.
 - `revision` is the SHA-256 of the source used to compute the listed ranges.
   Pass it back to the write tool. Address reads and structural previews return
   `stale_revision` if the indexed hash differs from disk.

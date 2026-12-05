@@ -95,10 +95,11 @@ exposes the tools as `mcp__zhao__<tool>`; the plugin's server is exposed as
 | MCP server | [`mcp.json`](mcp.json) | Starts `zhao-mcp` over stdio as the plugin's `zhao` server |
 | Skill | [`skills/zhao/SKILL.md`](skills/zhao/SKILL.md) | Workflow: when to use Zhao and how to edit with it |
 
-The server exposes 19 tools.
+The server exposes 20 tools.
 
 Read and navigate: `activate_repo`, `status`, `outline`, `inspect`, `where`,
-`uses`, `impact`, `search`, `diagnostics`, `reindex`, `check`.
+`uses`, `impact`, `search`, `diagnostics`, `read`, `reindex`, `check`. `read`
+takes `path`, `offset` and `limit` and returns plain, un-numbered content.
 
 Edit (each previews with `apply=false` by default, and `apply=true` writes and
 journals): `replace_body`, `insert_adjacent`, `delete`, `text_edit`,

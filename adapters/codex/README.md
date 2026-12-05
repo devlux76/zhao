@@ -42,6 +42,9 @@ Tools appear under the `zhao` server as `mcp__zhao__<tool>`. Activation
 writes Zhao's index state and reconciles its undo journal, even when the
 request only uses navigation tools.
 
+The read-only `read` tool takes `path`, `offset` and `limit` and returns plain,
+un-numbered content.
+
 ## Uninstall
 
 - **Plugin.** Run `codex plugin remove zhao@zhao-local` and
