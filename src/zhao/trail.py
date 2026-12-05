@@ -220,9 +220,12 @@ def _pack(
         start, end = _line(source, rec["start_byte"]), _line(source, rec["end_byte"])
         if _overlaps(full_ranges.get(rec["file"], []), start, end):
             continue
-        forms = [("full", _body(source, rec))] if used < full_cut else []
-        entries = [(form, f"{rec['file']}:{start}-{end}\n{body}\n")
-                   for form, body in [*forms, ("signature", rec["signature"])] if body]
+        body = _body(source, rec)
+        # A body that would cross the full-body share is offered as a signature
+        # instead, so one large definition cannot consume the whole budget.
+        forms = [("full", body)] if used + len(body) <= full_cut else []
+        entries = [(form, f"{rec['file']}:{start}-{end}\n{text}\n")
+                   for form, text in [*forms, ("signature", rec["signature"])] if text]
         fitting = [(form, entry) for form, entry in entries if used + len(entry) <= limit]
         if not fitting:
             continue

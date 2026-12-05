@@ -201,6 +201,15 @@ def test_packed_text_respects_budget_and_uses_both_forms(repo, reg) -> None:
     assert len(listed) == len(set(listed))
 
 
+def test_a_large_body_is_downgraded_to_its_signature(repo, reg) -> None:
+    """One body over the full-body share must not crowd out the signatures (C3)."""
+    result = trail.trail(repo, "anything", names=["big"], budget=100, pack_registry=reg)
+
+    assert [item["form"] for item in result["items"]] == ["signature"]
+    assert "x29 = 29" not in result["trail"]
+    assert len(result["trail"]) <= 100 * 4
+
+
 def test_full_bodies_never_emit_the_same_lines_twice(repo, reg) -> None:
     result = trail.trail(repo, "anything", names=["parse", "lex", "run"], budget=4000, pack_registry=reg)
 
