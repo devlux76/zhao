@@ -387,6 +387,27 @@ def test_all_tools_with_synthetic_packs(tmp_path, ctxs, monkeypatch):
     assert "def add" in (repo / "arith.rpack").read_text()
 
 
+def test_search_miss_explains_empty_result(tmp_path, ctxs):
+    """#220: an empty identifier search explains its scope instead of a bare []."""
+    plugins.reset_registry(PackRegistry(packs={"txdemo": TxDemoPack()}))
+    repo = mkrepo(tmp_path, "r", {"a.demo": "def foo():\n    return 1\n"})
+    c = ctxs()
+    assert ok(S.activate_repo(c, str(repo)))["symbols"] > 0
+
+    hit = S.search(c, "foo")
+    err, body = wire(hit)
+    assert not err and isinstance(body, list) and body
+    assert len(hit.content) == 1  # a nonempty search keeps the exact old wire shape
+
+    miss = S.search(c, "wordHadEm")
+    err, body = wire(miss)
+    assert not err and isinstance(body, list) and body == []  # still a list, not an object
+    assert len(miss.content) == 2
+    note = miss.content[1].text
+    assert "wordHadEm" in note and "definition" in note and "not indexed" in note
+    assert "outline" in note  # one valid next step, so the call is not retried blindly
+
+
 # --- live transports ------------------------------------------------------------------
 
 
