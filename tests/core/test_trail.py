@@ -135,6 +135,20 @@ def test_identifiers_in_task_text_seed_the_walk(repo, reg) -> None:
     assert "parse" in names(result)
 
 
+def test_file_seeds_restrict_the_walk(repo, reg) -> None:
+    result = trail.trail(repo, "anything", files=["b.py"], pack_registry=reg)
+
+    assert result["seeds"]["files"] == [symbol_id(repo, "render")]
+    assert names(result) == ["render"]
+
+
+def test_file_seed_outside_the_root_is_refused(repo, reg) -> None:
+    with pytest.raises(nav.NavError) as raised:
+        trail.trail(repo, "anything", files=["../outside.py"], pack_registry=reg)
+
+    assert raised.value.code == "outside_active_root"
+
+
 def test_prose_words_are_not_identifier_seeds(repo, reg) -> None:
     """Common words must not seed fuzzy name matches that outrank vector hits (Q9)."""
     task = "investigate why the parse output is wrong"
