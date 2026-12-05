@@ -21,6 +21,7 @@ from zhao import fsio, indexer, journal, paths, plugins, store
 from zhao.indexer import IndexReport
 from zhao.plugins import PackRegistry
 from zhao.sdk import BODY_OK, CALL_REF_KIND, EXTERNAL_REF_KIND
+from zhao.validation import validate_bytes
 
 STATE_DIR_ENV = "ZHAO_STATE_DIR"
 SIGNATURE_LIMIT = 240
@@ -462,16 +463,11 @@ def diagnostics(
             raise NavError("missing_file", f"{rel!r} is not readable", path=rel) from exc
     revision = hashlib.sha256(source).hexdigest()
     tree = store.parse_cached(pack, rel, source)
-    parse_errors: list[dict[str, Any]] = []
-    root_node = getattr(tree, "root_node", None)
-    if root_node is not None:
-        stack = [root_node]
-        while stack:
-            node = stack.pop()
-            if node.type == "ERROR" or node.is_missing:
-                parse_errors.append({"start_byte": node.start_byte,
-                                     "end_byte": node.end_byte, "type": node.type})
-            stack.extend(node.children)
+    verdict = validate_bytes(rel, source, root=repo.root, tree=tree, pack_registry=reg)
+    parse_errors = verdict['errors']
+    details = {k: v for k, v in verdict.items() if k not in ('ok', 'errors', 'skipped')}
+    if verdict.get('error_code'):
+        details['validation_error'] = {'code': verdict['error_code'], 'detail': verdict.get('detail')}
     rows = store.rows(
         repo.store,
         "MATCH (r:Ref) WHERE r.file = $f AND r.resolved = false "
@@ -492,7 +488,7 @@ def diagnostics(
     return {
         "path": rel, "revision": revision, "indexed_revision": meta[0],
         "graph_stale": revision != meta[0], "parse_errors": parse_errors,
-        "unresolved": unresolved, "external": external,
+        "unresolved": unresolved, "external": external, **details,
     }
 
 __all__ = [

@@ -272,6 +272,13 @@ class BaseLanguagePack(ABC):
     ) -> Iterable[UncertaintySite]:
         return ()
 
+    def validate_source(self, root: str, path: str, source: bytes) -> Mapping[str, Any] | None:
+        """Optional whole-post-image syntax verdict: ok, errors (byte ranges),
+        metadata, error_code and detail. Never execute the supplied source.
+        Target policy belongs to the pack; None preserves tree-only checks.
+        """
+        return None
+
     # --- Optional Container Check -----------------------------------------
 
     def check_spec(self) -> CheckSpec | None:
@@ -449,6 +456,14 @@ class Diagnostic:
     column: int | None = None
 
 
+class CheckTargetError(ValueError):
+    """A pack could not resolve its repository-specific check target."""
+
+    def __init__(self, message: str, metadata: Mapping[str, Any] | None = None):
+        super().__init__(message)
+        self.metadata = dict(metadata or {})
+
+
 @dataclass(frozen=True)
 class CheckSpec:
     image: str
@@ -457,6 +472,7 @@ class CheckSpec:
     build: str | None = None  # Dockerfile text when image is built locally
     whole_project: bool = False
     parse_diagnostics: Callable[[str], list[Diagnostic]] | None = None
+    for_repo: Callable[[CheckSpec, str], tuple[CheckSpec, Mapping[str, Any]]] | None = None
 
 
 def json_diagnostics(output: str) -> list[Diagnostic]:
@@ -493,6 +509,6 @@ __all__ = [
     "BaseLanguagePack", "ThreadLocalParser",
     "canonical_target", "select_unique_present", "select_first_present",
     "definition_at", "name_range", "reference_name", "whole_word_ranges",
-    "enclosing_symbol", "CheckSpec", "Diagnostic", "json_diagnostics",
+    "enclosing_symbol", "CheckSpec", "CheckTargetError", "Diagnostic", "json_diagnostics",
     "file_diagnostics",
 ]
