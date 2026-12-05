@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Mapping
 from typing import Any
 
 from zhao import embedder, nav, plugins, store, vectors
@@ -26,6 +27,7 @@ def trail(
     repo: nav.Repo, task: str, *, budget: int = 4000, files: list[str] | None = None,
     names: list[str] | None = None, client: embedder.Embedder | None = None, k: int = 12,
     pack_registry: plugins.PackRegistry | None = None,
+    overlay: Mapping[str, bytes] | None = None,
 ) -> dict[str, Any]:
     """Rank the definitions relevant to ``task`` and pack them into ``budget`` tokens."""
     reg = plugins.registry() if pack_registry is None else pack_registry
@@ -41,7 +43,7 @@ def trail(
         seed_ids = {sid for group in seeds.values() for sid in group}
         scores = _walk(repo, seed_ids, vector) if seed_ids else {}
         ranked = sorted(scores.items(), key=lambda pair: -pair[1])
-        text, items = _pack(repo, ranked, budget)
+        text, items = _pack(repo, ranked, budget, overlay=overlay, reg=reg)
         counts = vectors.counts(repo.store, embedder.CONTRACT)
     return {
         "trail": text,
@@ -162,12 +164,14 @@ def _similarities(repo: nav.Repo, ids: list[int], vector: list[float]) -> dict[i
 
 
 def _pack(
-    repo: nav.Repo, ranked: list[tuple[int, float]], budget: int
+    repo: nav.Repo, ranked: list[tuple[int, float]], budget: int, *,
+    overlay: Mapping[str, bytes] | None = None,
+    reg: plugins.PackRegistry,
 ) -> tuple[str, list[dict[str, Any]]]:
     """Full bodies up to 60% of the char budget, then signatures; no line emitted twice."""
     limit = budget * 4
     full_cut = limit * _FULL_SHARE
-    records = _records(repo, [sid for sid, _ in ranked])
+    records = _records(repo, [sid for sid, _ in ranked], overlay=overlay, reg=reg)
     parts: list[str] = []
     items: list[dict[str, Any]] = []
     full_ranges: dict[str, list[tuple[int, int]]] = {}
@@ -190,24 +194,53 @@ def _pack(
             full_ranges.setdefault(rec["file"], []).append((start, end))
         parts.append(entry)
         used += len(entry)
-        items.append({
+        item = {
             "name_path": rec["name_path"], "file": rec["file"], "start": start,
             "end": end, "form": form, "rank": rank,
-        })
+        }
+        if rec.get("overlay"):
+            item["overlay"] = True
+        items.append(item)
     return "".join(parts), items
 
 
-def _records(repo: nav.Repo, ids: list[int]) -> dict[int, tuple[dict[str, Any], bytes | None]]:
+def _records(
+    repo: nav.Repo, ids: list[int], *,
+    overlay: Mapping[str, bytes] | None = None,
+    reg: plugins.PackRegistry,
+) -> dict[int, tuple[dict[str, Any], bytes | None]]:
     rows = store.rows(
         repo.store, f"MATCH (s:Symbol) WHERE s.id IN $ids RETURN {nav._SYMBOL_COLS}", {"ids": ids}
     )
-    sources: dict[str, bytes | None] = {}
+    sources: dict[str, tuple[bytes | None, bool]] = {}
+    staged_rows: dict[str, dict[str, tuple[Any, ...]]] = {}
     found: dict[int, tuple[dict[str, Any], bytes | None]] = {}
     for row in rows:
-        if row[1] not in sources:
-            sources[row[1]] = nav._read_source_or_none(repo, row[1])
-        rec = nav._record(row, sources[row[1]])
-        found[rec["id"]] = (rec, sources[row[1]])
+        sid, file = int(row[0]), row[1]
+        if file not in sources:
+            staged = None if overlay is None else overlay.get(file)
+            if staged is not None:
+                pack = nav._pack_for(file, reg)
+                if pack is not None:
+                    staged_rows[file] = {
+                        alt[2]: alt for alt in nav._overlay_rows(pack, file, staged)
+                    }
+                    sources[file] = (staged, True)
+                else:
+                    sources[file] = (nav._read_source_or_none(repo, file), False)
+            else:
+                sources[file] = (nav._read_source_or_none(repo, file), False)
+        source, is_staged = sources[file]
+        rec = nav._record(row, source)
+        if is_staged:
+            # Committed ids carry committed offsets; re-anchor to the staged symbol
+            # with the same name so the packed body is the staged text, not a slice
+            # of stale byte ranges.
+            alt = staged_rows.get(file, {}).get(rec["name_path"])
+            if alt is not None:
+                rec = nav._record(alt, source)
+                rec["overlay"] = True
+        found[sid] = (rec, source)
     return found
 
 

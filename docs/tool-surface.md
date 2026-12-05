@@ -148,7 +148,11 @@ lands it as **one journal batch** (`undo(batch_id)` reverts all of it).
   the staged bytes (`overlay: true`, revision = staged sha); `where`, `uses`,
   `impact`, `search` answer from the committed graph, wrapped as
   `{tx_view: "committed", results}` so staged edits are not mistaken as
-  reflected. Under `serializable`, these reads join the read set.
+  reflected. `trail` also takes `tx`: it ranks and seeds from the committed
+  graph, but packs a staged file's bodies from the transaction's staged bytes
+  (`overlay: true` on those items), records the packed files and seed names in
+  the read set, and is wrapped as `{tx_view: "committed", results}` too.
+  Under `serializable`, these reads join the read set.
 - **`transaction_status`** `{tx}` → ops, combined diff, validation,
   `would_commit`, current write conflicts, contention.
 - **`commit_transaction`** `{tx, check=false, rebase=false}` → the usual apply

@@ -53,6 +53,21 @@ def test_commit_conflict_keeps_tx_open_then_abort(tmp_path, ctxs):
     assert (repo / "b.txt").read_text() == "zed\n"
 
 
+def test_trail_takes_tx_and_packs_staged_bodies(tmp_path, ctxs):
+    """Trail joins the tx read surface: staged bodies, committed tag (Q6)."""
+    repo, c = _setup(tmp_path, ctxs)
+    tx = ok(S.begin_transaction(c))["tx"]
+    ok(S.replace_body(c, "a.demo", "foo", "return 111", tx=tx))
+
+    body = ok(S.trail(c, "foo", names=["foo"], tx=tx))
+
+    assert body["tx_view"] == "committed"
+    res = body["results"]
+    assert "return 111" in res["trail"]
+    assert any(item.get("overlay") for item in res["items"])
+    assert (repo / "a.demo").read_text() == DEMO
+
+
 def test_rename_with_tx_is_refused_and_unknown_tx(tmp_path, ctxs):
     repo, c = _setup(tmp_path, ctxs)
     tx = ok(S.begin_transaction(c))["tx"]

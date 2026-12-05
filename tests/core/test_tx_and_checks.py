@@ -15,7 +15,7 @@ from typing import Any, BinaryIO
 
 import pytest
 
-from zhao import checks, indexer as zindexer, journal, nav, tx, tx_commit
+from zhao import checks, indexer as zindexer, journal, nav, trail, tx, tx_commit
 from zhao.plugins import PackRegistry
 from zhao.sdk import (
     BODY_AMBIGUOUS,
@@ -1525,5 +1525,23 @@ def test_commit_pokes_a_configured_embed_worker(tmp_path: Path):
         assert worker.pokes == 1
     finally:
         repo.embed = None
+        repo.close()
+
+
+def test_trail_packs_staged_bytes_from_an_overlay(tmp_path: Path):
+    """Trail with a tx overlay slices the staged symbol, not the committed offsets (Q6)."""
+    reg = _registry(TxDemoPack())
+    repo = _activate(tmp_path, {"a.demo": "def foo():\n    return 1\n"}, reg)
+    try:
+        staged = b"def foo():\n    x = 1\n    return 42  # staged body\n"
+        res = trail.trail(
+            repo, "foo", budget=1000, names=["foo"], overlay={"a.demo": staged},
+            pack_registry=reg,
+        )
+        assert "staged body" in res["trail"]
+        assert "return 1" not in res["trail"]
+        assert [item["name_path"] for item in res["items"]] == ["foo"]
+        assert res["items"][0]["overlay"] is True
+    finally:
         repo.close()
 

@@ -255,10 +255,16 @@ def search(ctx: Context, query: str, root: str | None = None, tx: str | None = N
 )
 def trail(
     ctx: Context, task: str, budget: int = 4000, files: list[str] | None = None,
-    names: list[str] | None = None, root: str | None = None,
+    names: list[str] | None = None, root: str | None = None, tx: str | None = None,
 ) -> CallToolResult:
     def go(r: nav.Repo) -> Any:
-        return trail_lib.trail(r, task, budget=budget, files=files, names=names)
+        res = trail_lib.trail(
+            r, task, budget=budget, files=files, names=names, overlay=_tx_overlay(r, tx)
+        )
+        packed = tuple(dict.fromkeys(item["file"] for item in res["items"]))
+        queried = tuple(dict.fromkeys([*(names or []), *trail_lib._identifiers(task)]))
+        _tx_reads(r, tx, paths=packed, names=queried)
+        return _committed_view(tx, res)
     return _run(ctx, root, go, read=True)
 
 
