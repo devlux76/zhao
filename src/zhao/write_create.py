@@ -64,12 +64,12 @@ def preview_create_file(repo: Repo, path: str, content: str) -> SpliceResult:
                              capture_output=True).returncode == 0
     if ignored:
         return _refusal(b"", "unindexed_file", detail=f"{path} is git-ignored; Zhao never writes ignored files")
-    validation = validate(data, path) if pack_for_path(path) is not None else Validation(True, [])
+    validation = validate(data, path, root=repo.root) if pack_for_path(path) is not None else Validation(True, [])
     return SpliceResult(
         ok=validation.ok,
         new_source=data,
         validation=validation,
-        error_code=None if validation.ok else "syntax_rejected",
+        error_code=None if validation.ok else validation.error_code or "syntax_rejected",
         candidates=[],
         diff=_unified_diff(path, b"", data),
         bytes_changed=_bytes_changed(b"", data),

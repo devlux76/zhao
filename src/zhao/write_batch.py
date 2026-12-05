@@ -87,17 +87,17 @@ def _run_op(
     if kind == "replace_body":
         return _replace_body_on(
             path, source, symbols, op.get("name_path", ""), op.get("code", ""),
-            None, op.get("indent", "    "),
+            None, op.get("indent", "    "), root=repo.root,
         )
     if kind == "insert_adjacent":
         return _insert_adjacent_on(
             path, source, symbols, op.get("name_path", ""), op.get("position", ""),
-            op.get("code", ""), None,
+            op.get("code", ""), None, root=repo.root,
         )
     if kind == "delete":
         return _delete_on(repo, path, source, symbols, op.get("name_path", ""), None)
     if kind == "text_edit":
-        return _text_edit_on(path, source, op.get("find", ""), op.get("replace", ""), None)
+        return _text_edit_on(path, source, op.get("find", ""), op.get("replace", ""), None, root=repo.root)
     return _refusal(source, "unknown_target")  # unknown op name
 
 

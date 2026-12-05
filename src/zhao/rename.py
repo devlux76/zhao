@@ -40,6 +40,7 @@ from zhao.rename_sites import (
 )
 from zhao.resolve import resolve_ref
 from zhao.write import (
+    Validation,
     _bytes_changed,
     _candidates,
     _read_pre_image,
@@ -68,6 +69,7 @@ class RenamePreview:
     bytes_changed: int = 0
     candidates: list[dict] = field(default_factory=list)
     source_revisions: dict[str, str] = field(default_factory=dict, repr=False)
+    validation: Validation = field(default_factory=lambda: Validation(True, []))
 
 
 @dataclass(frozen=True)
@@ -85,6 +87,7 @@ class RenameApply:
     bytes_changed: int = 0
     candidates: list[dict] = field(default_factory=list)
     check: container_check.CheckResult | None = None
+    validation: Validation = field(default_factory=lambda: Validation(True, []))
 
 
 def _preview_refusal(
@@ -93,9 +96,11 @@ def _preview_refusal(
     sites: list[dict] | None = None,
     uncertainty: list[dict] | None = None,
     candidates: list[dict] | None = None,
+    validation: Validation | None = None,
 ) -> RenamePreview:
     return RenamePreview(
         ok=False, error_code=code, sites=sites or [], uncertainty=uncertainty or [],
+        validation=validation or Validation(True, []),
         candidates=candidates or [],
     )
 
@@ -104,7 +109,7 @@ def _apply_refusal(
     p: RenamePreview, code: str | None = None, check: container_check.CheckResult | None = None
 ) -> RenameApply:
     return RenameApply(
-        applied=False, error_code=code or p.error_code, sites=p.sites,
+        applied=False, error_code=code or p.error_code, sites=p.sites, validation=p.validation,
         uncertainty=p.uncertainty, warnings=p.uncertainty, diff=p.diff,
         bytes_changed=p.bytes_changed, candidates=p.candidates, check=check,
     )
@@ -357,11 +362,16 @@ def preview_rename(
 
     # I5: whole-file validation of EVERY new source (keywords ⇒ syntax_rejected).
     new_sources: dict[str, bytes] = {}
+    validation = Validation(True, [])
     for f in sorted(affected):
         fsites = [s for s in sites if s["file"] == f]
         new_sources[f] = _splice_sites(sources[f], fsites, new_name)
-        if not validate(new_sources[f], f).ok:
-            return _preview_refusal("syntax_rejected", sites=sites, candidates=candidates)
+        checked_validation = validate(new_sources[f], f, root=repo.root)
+        if checked_validation.python is not None:
+            validation = checked_validation
+        if not checked_validation.ok:
+            return _preview_refusal(checked_validation.error_code or "syntax_rejected",
+                                    sites=sites, candidates=candidates, validation=checked_validation)
 
     if _collision(repo, path, name_path, new_name, sources, affected, imports):
         return _preview_refusal("collision", sites=sites, candidates=candidates)
@@ -406,7 +416,7 @@ def preview_rename(
         )
 
     return RenamePreview(
-        ok=True, error_code=None, sites=sites, uncertainty=uncertainty,
+        ok=True, error_code=None, sites=sites, uncertainty=uncertainty, validation=validation,
         new_sources=new_sources, diff=_diff_all(sources, new_sources),
         bytes_changed=sum(_bytes_changed(sources[f], b) for f, b in new_sources.items()),
         candidates=[],
@@ -466,14 +476,14 @@ def apply_rename(
         j.conn.commit()
         j.conn.close()
         index_repo(repo.root, repo.graph)
-        return RenameApply(applied=False, error_code="write_failed", sites=p.sites,
+        return RenameApply(applied=False, error_code="write_failed", sites=p.sites, validation=p.validation,
                            uncertainty=p.uncertainty, diff=p.diff,
                            bytes_changed=p.bytes_changed, candidates=p.candidates, check=checked)
 
     index_repo(repo.root, repo.graph)  # ONE reindex for the whole batch
     j.conn.close()
     return RenameApply(
-        applied=True, batch_id=batch_id,
+        applied=True, batch_id=batch_id, validation=p.validation,
         new_revisions={f: _sha(b) for f, b in p.new_sources.items()},
         error_code=None, sites=p.sites, warnings=p.uncertainty,
         uncertainty=p.uncertainty, diff=p.diff, bytes_changed=p.bytes_changed,

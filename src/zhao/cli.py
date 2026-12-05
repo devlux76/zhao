@@ -13,10 +13,15 @@ def main(argv: list[str] | None = None) -> int:
     image_commands = images.add_subparsers(required=True)
     image_commands.add_parser("refresh", help="pull or rebuild all pack check images")
     parser.parse_args(argv)
+    refreshed = False
     try:
-        for image, old, new in refresh_images():
+        for image, old, new in refresh_images(warn=lambda message: print(message, file=sys.stderr)):
+            refreshed = True
             print(f"{image}  {old or '(absent)'} → {new}")
-    except (DockerError, OSError) as exc:
+    except (DockerError, OSError, ValueError) as exc:
         print(f"image refresh failed: {exc}", file=sys.stderr)
+        return 1
+    if not refreshed:
+        print("No check images were refreshed; resolve the warnings and retry.", file=sys.stderr)
         return 1
     return 0

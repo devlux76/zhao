@@ -1,5 +1,5 @@
 version = 1
-revision = 3
+revision = 5
 requires-python = ">=3.14"
 
 [[package]]
@@ -1033,6 +1033,7 @@ source = { editable = "." }
 dependencies = [
     { name = "ladybug" },
     { name = "mcp" },
+    { name = "packaging" },
     { name = "platformdirs" },
     { name = "qdrant-client" },
     { name = "tree-sitter" },
@@ -1053,6 +1054,7 @@ requires-dist = [
     { name = "hypothesis", marker = "extra == 'dev'", specifier = ">=6" },
     { name = "ladybug", specifier = ">=0.22,<0.23" },
     { name = "mcp", specifier = ">=2.3,<3" },
+    { name = "packaging", specifier = ">=24" },
     { name = "platformdirs", specifier = ">=4" },
     { name = "pytest", marker = "extra == 'dev'", specifier = ">=8" },
     { name = "qdrant-client", specifier = ">=1.12" },

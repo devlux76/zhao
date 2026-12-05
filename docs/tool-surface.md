@@ -31,6 +31,9 @@ over MCP stdio and streamable-HTTP. Mechanics: [edit-engine.md](edit-engine.md).
 | `ambiguous_target` | >1 candidates, list attached | pick one, retry |
 | `stale_revision` | pinned revision superseded, or an indexed file's disk bytes changed or disappeared | re-read, reindex, retry |
 | `overlap_conflict` | batch splices overlap | split/re-plan |
+| `python_target_missing` | no declared Python minimum | declare `project.requires-python` or set `ZHAO_PYTHON_TARGET` |
+| `python_target_invalid` | malformed/unsupported Python target | correct the metadata or override |
+| `python_validator_unavailable` | the target needs an unavailable interpreter | install the requested interpreter; see error detail |
 | `syntax_rejected` | result fails parse; ERROR nodes located | fix snippet |
 | `scope_uncertain` | rename resolution incomplete | review sites |
 | `check_failed` | container check refused the proposed edit | inspect the `check` result and retry |
@@ -157,3 +160,27 @@ node.
 - [embeddings.md](embeddings.md) — setup_embeddings / reembed semantics.
 - [storage.md](storage.md) — the graph these queries traverse.
 - [language-packs.md](language-packs.md) — rename/scope behavior.
+
+### Python syntax target visibility
+
+Python diagnostics include `python_validation` and, when target resolution or
+validation cannot run, `validation_error: {code, detail}`. Such a result is
+not a clean Python validation even if `parse_errors` is empty. Python write
+preview/apply responses carry the same metadata under
+`validation.python_validation`; unresolved targets refuse before journaling.
+Container `check` responses expose `python_validation` at the top level and
+identify their validator as `container:python:<target> (py_compile)`.
+
+The target is `ZHAO_PYTHON_TARGET` (explicit `3.<minor>`) when set, otherwise
+the minimum minor satisfying the active root's `project.requires-python`.
+`.python-version` is not a compatibility promise. Coverage is `minimum-only`;
+AST emulation is best-effort and does not check import/runtime compatibility.
+CI/tox matrices, subproject discovery and versioned builtin/stdlib inventories
+are outside this first implementation. Container image digests are reported
+by the existing check machinery; selecting an immutable digest is a follow-up.
+
+The whole Python post-image must pass target syntax validation. Existing
+parse errors do not exempt new edits; a repair that makes the file valid may
+proceed. `zhao images refresh` warns and skips a pack whose target cannot be
+resolved, allowing other language images to refresh. It returns nonzero if
+nothing was refreshed.

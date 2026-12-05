@@ -77,7 +77,7 @@ def mk_repo(root: Path, sources: dict) -> Path:
 def stdio_params(root: Path, state: Path, cwd: Path) -> StdioServerParameters:
     return StdioServerParameters(
         command=sys.executable, args=["-m", "zhao.mcp_server"],
-        env={"ZHAO_STATE_DIR": str(state)}, cwd=str(cwd),
+        env={"ZHAO_STATE_DIR": str(state), "ZHAO_PYTHON_TARGET": "3.14"}, cwd=str(cwd),
     )
 
 

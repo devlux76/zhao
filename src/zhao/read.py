@@ -12,7 +12,7 @@ from pathlib import Path
 
 from zhao.graph import Graph, _rows, name_path_map
 from zhao.indexer import stale_files
-from zhao.edit_guard import compile_errors
+from zhao.validation import source_diagnostics
 from zhao.packs import ATTRIBUTE_REF_KIND, EXTERNAL_REF_KIND, pack_for_path, parse_source
 from zhao.state import repo_store_dir
 from zhao.store_recovery import StoreLockedError, open_store  # noqa: F401 (re-exported)
@@ -470,30 +470,11 @@ def diagnostics(repo: Repo, file: str, source: bytes | None = None) -> dict:
     remote calls) are reported in the separate ``external`` list, and the
     stored dot-free ``target_name`` is printed in name_path format (dots)
     through the language pack's optional ``display_target_name``."""
-    parse_errors: list[dict] = []
     pack = pack_for_path(file)
     p = repo.root / file
     if source is None and pack is not None and p.is_file():
         source = p.read_bytes()
-    if pack is not None and source is not None:
-        tree = pack.parse(source)
-
-        def scan(node) -> None:
-            if node.type == "ERROR" or node.is_missing:
-                parse_errors.append(
-                    {
-                        "start_byte": node.start_byte,
-                        "end_byte": node.end_byte,
-                        "type": node.type,
-                    }
-                )
-            for ch in node.children:
-                scan(ch)
-
-        scan(tree.root_node)
-        if not parse_errors:  # tree-sitter tolerates what CPython rejects
-            parse_errors.extend({"start_byte": a, "end_byte": b, "type": "COMPILE"}
-                                for a, b in compile_errors(file, source))
+    parsed = source_diagnostics(source, file, repo.root)
     rows = _rows(
         repo.graph,
         "MATCH (r:Ref) WHERE r.file = $f AND r.resolved = false "
@@ -516,5 +497,4 @@ def diagnostics(repo: Repo, file: str, source: bytes | None = None) -> dict:
         }
         bucket = {EXTERNAL_REF_KIND: external, ATTRIBUTE_REF_KIND: dynamic}
         bucket.get(kind, unresolved).append(rec)
-    return {"parse_errors": parse_errors, "unresolved": unresolved,
-            "dynamic": dynamic, "external": external}
+    return {**parsed, "unresolved": unresolved, "dynamic": dynamic, "external": external}

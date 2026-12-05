@@ -2,8 +2,11 @@
 
 import json
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from pathlib import Path
 from typing import Callable
+
+from zhao.python_target import resolve_target
 
 
 @dataclass(frozen=True)
@@ -22,6 +25,7 @@ class CheckSpec:
     build: str | None = None  # Dockerfile text when image is built locally
     whole_project: bool = False
     parse_diagnostics: Callable[[str], list[Diagnostic]] | None = None
+    for_repo: Callable[["CheckSpec", Path], tuple["CheckSpec", dict]] | None = None
 
 
 def _json_diagnostics(output: str) -> list[Diagnostic]:
@@ -59,8 +63,16 @@ def _go_diagnostics(output: str) -> list[Diagnostic]:
             for path, line, col, message in _GO_LOCATION.findall(output)]
 
 
+def _python_for_repo(spec: CheckSpec, root: Path) -> tuple[CheckSpec, dict]:
+    info = resolve_target(root)
+    image = f"python:{info['target']}"
+    info['validator'] = f"container:{image} (py_compile)"
+    return replace(spec, image=image, for_repo=None), info
+
+
+# Template: container_check resolves this image against the inspected root.
 PYTHON_CHECK = CheckSpec(
-    "python:latest",
+    "python",
     ("python", "-I", "-c", """
 import json
 import os
@@ -83,6 +95,7 @@ sys.exit(int(failed))
 """),
     (".py",),
     parse_diagnostics=_json_diagnostics,
+    for_repo=_python_for_repo,
 )
 
 TYPESCRIPT_CHECK = CheckSpec(

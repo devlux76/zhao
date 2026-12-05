@@ -50,7 +50,7 @@ def _params(root: Path, state: Path) -> StdioServerParameters:
     return StdioServerParameters(
         command=sys.executable,
         args=["-m", "zhao.mcp_server"],
-        env={"ZHAO_STATE_DIR": str(state)},
+        env={"ZHAO_STATE_DIR": str(state), "ZHAO_PYTHON_TARGET": "3.14"},
         cwd=str(root.parent),
     )
 

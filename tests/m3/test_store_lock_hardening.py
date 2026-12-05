@@ -67,7 +67,7 @@ def lock_env(tmp_path):
     params = StdioServerParameters(
         command=sys.executable,
         args=["-m", "zhao.mcp_server"],
-        env={"ZHAO_STATE_DIR": str(state)},
+        env={"ZHAO_STATE_DIR": str(state), "ZHAO_PYTHON_TARGET": "3.14"},
         cwd=str(tmp_path),
     )
     # Pure computation — never opens a Ladybug handle in this process.

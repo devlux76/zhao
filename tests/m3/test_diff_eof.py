@@ -91,11 +91,13 @@ CASES = [
         id="unicode-separator-content",
     ),
     pytest.param(
-        b"def f():\n    # a\rb\n    return 1",
+        b"def f():\n    # a\r    # b\n    return 1",
         "return 1",
         "return 2",
-        b"def f():\n    # a\rb\n    return 2",
+        b"def f():\n    # a\r    # b\n    return 2",
         2,
+        # Both CR-separated logical lines remain comments, so the fixture
+        # passes Python validation while still exercising raw CR in a diff.
         id="lone-cr-content",
     ),
 ]

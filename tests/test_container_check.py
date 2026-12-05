@@ -75,7 +75,7 @@ def test_check_isolated_snapshot_and_pinned_image(tmp_path):
     }.items():
         assert run[run.index(flag) + 1] == value
     assert "--read-only" in run and "--rm" in run
-    assert "sha256:local" in run and "python:latest" not in run
+    assert "sha256:local" in run and "python:3.14" not in run
     assert run[run.index("--mount") + 1].endswith(",target=/src,readonly")
     assert docker.snapshots == [{"nested/a.py": b"proposed = 2"}]
     assert docker.inputs == b"/src/nested/a.py\0"
@@ -89,7 +89,7 @@ def test_missing_image_is_a_refusal_without_pull(tmp_path):
     docker = FakeDocker(installed=False)
     result = check_repo(tmp_path, ["a.py"], docker=docker)
     assert not result.ok
-    assert result.checks[0].error == "check image python:latest not present; run `zhao images refresh`"
+    assert result.checks[0].error == "check image python:3.14 not present; run `zhao images refresh`"
     assert result.checks[0].digest is None
     assert [call[:2] for call in docker.calls] == [("image", "inspect")]
 
@@ -199,7 +199,7 @@ def require_image(image):
 
 @pytest.mark.container
 @pytest.mark.parametrize(("image", "name", "good", "bad", "line"), [
-    ("python:latest", "script.py", b"x = 1\n", b"x =\n", 3),
+    ("python:3.14", "script.py", b"x = 1\n", b"x =\n", 3),
     ("golang:latest", "source.go", b"package main\n\nfunc main() {}\n",
      b"package main\nfunc (\n", 4),
     ("oven/bun:latest", "component.tsx", b"const view = <div />;\n", b"const view = <div\n", 3),
@@ -232,7 +232,7 @@ def test_real_watchdog_samples_engine_cpu_counter(tmp_path, monkeypatch):
     from zhao import container_check
     from zhao.packs.checks import PYTHON_CHECK
 
-    require_image("python:latest")
+    require_image("python:3.14")
     (tmp_path / "idle.py").touch()
     spec = replace(PYTHON_CHECK, command=("python", "-I", "-c", "import time; time.sleep(8)"))
     monkeypatch.setattr(container_check, "check_specs", lambda: [spec])
