@@ -1,0 +1,99 @@
+{
+  "config": {
+    "clients": [
+      1,
+      4,
+      16,
+      64
+    ],
+    "ops": 400,
+    "files": 64,
+    "write_ratio": 0.0,
+    "check_delay": 0.0
+  },
+  "environment": {
+    "cpu_count": 4,
+    "platform": "Linux-6.18.44-fc-v1252-x86_64-with-glibc2.39",
+    "python": "3.14.6",
+    "git_commit": "52bdd24",
+    "timestamp": "2026-12-04T10:58:52+0000"
+  },
+  "results": [
+    {
+      "clients": 1,
+      "ops": 400,
+      "wall_s": 2.797,
+      "ops_per_s": 143.0,
+      "p50_ms": 6.54,
+      "p95_ms": 9.4,
+      "p99_ms": 10.98,
+      "mean_ms": 6.99,
+      "ok": 400,
+      "errors": 0,
+      "stale_revision": 0,
+      "by_tool": {
+        "inspect": 102,
+        "uses": 91,
+        "where": 88,
+        "outline": 119
+      }
+    },
+    {
+      "clients": 4,
+      "ops": 400,
+      "wall_s": 2.241,
+      "ops_per_s": 178.5,
+      "p50_ms": 21.83,
+      "p95_ms": 29.04,
+      "p99_ms": 32.33,
+      "mean_ms": 22.14,
+      "ok": 400,
+      "errors": 0,
+      "stale_revision": 0,
+      "by_tool": {
+        "where": 102,
+        "inspect": 96,
+        "outline": 105,
+        "uses": 97
+      }
+    },
+    {
+      "clients": 16,
+      "ops": 400,
+      "wall_s": 2.086,
+      "ops_per_s": 191.8,
+      "p50_ms": 81.02,
+      "p95_ms": 111.72,
+      "p99_ms": 129.69,
+      "mean_ms": 82.53,
+      "ok": 400,
+      "errors": 0,
+      "stale_revision": 0,
+      "by_tool": {
+        "inspect": 98,
+        "where": 105,
+        "outline": 101,
+        "uses": 96
+      }
+    },
+    {
+      "clients": 64,
+      "ops": 400,
+      "wall_s": 2.271,
+      "ops_per_s": 176.1,
+      "p50_ms": 359.65,
+      "p95_ms": 442.99,
+      "p99_ms": 453.94,
+      "mean_ms": 348.91,
+      "ok": 400,
+      "errors": 0,
+      "stale_revision": 0,
+      "by_tool": {
+        "inspect": 102,
+        "outline": 112,
+        "where": 92,
+        "uses": 94
+      }
+    }
+  ]
+}

@@ -1128,7 +1128,8 @@ def test_preview_refuses_stale_preimage(tmp_path: Path, monkeypatch: pytest.Monk
         repo.close()
 
 
-def test_planning_holds_repo_lock(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+def test_planning_does_not_hold_writer_lock(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    # Since #199 phase 5, planning runs in a read view; only the commit takes the writer lock.
     reg = _registry(TxDemoPack())
     repo = _activate(tmp_path, {"a.demo": "def foo():\n    return 1\n"}, reg)
     entered = threading.Event()
@@ -1145,10 +1146,10 @@ def test_planning_holds_repo_lock(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
     result: dict[str, Any] = {}
 
     def contender() -> None:
-        got = repo.store.lock.acquire(timeout=0.25)
+        got = repo.store.writer_lock.acquire(timeout=0.25)
         acquired.append(got)
         if got:
-            repo.store.lock.release()
+            repo.store.writer_lock.release()
 
     def run_tx() -> None:
         result.update(
@@ -1164,7 +1165,7 @@ def test_planning_holds_repo_lock(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
         rival = threading.Thread(target=contender)
         rival.start()
         rival.join(timeout=5)
-        assert acquired == [False]
+        assert acquired == [True]
         release.set()
         worker.join(timeout=5)
         assert result["ok"] is True and result["applied"] is False

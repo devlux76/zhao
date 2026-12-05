@@ -22,7 +22,10 @@ from zhao.sdk import (
 from zhao.store import (
     RESOLVABLE_REF_KINDS,
     GraphStore,
+    Snapshot,
     analyze_cached,
+    current_conn,
+    current_snapshot,
     defs_map,
     file_map,
     file_meta_map,
@@ -30,6 +33,7 @@ from zhao.store import (
     rows,
     set_resolved,
     source_for_file,
+    write_tx,
 )
 
 _MODULE_ROWS = (
@@ -74,10 +78,36 @@ def _mapped_module(
     return pack.map_module(file, module, exists)
 
 
+def _snap_mapped_module(
+    store: GraphStore, snap: Snapshot, pack: BaseLanguagePack, file: str, module: str
+) -> str | None:
+    """graph_mapped_module against a read snapshot: memos live in ``snap.memo``."""
+    files = file_map(store)  # takes snap.lock itself; must run before we hold it
+    with snap.lock:
+        memo = snap.memo.setdefault("map_memo", {}).setdefault((file, pack.language_id), {})
+        if module not in memo:
+            paths = None
+            if pack.uses_indexed_modules:
+                module_paths = snap.memo.setdefault("module_paths", {})
+                paths = module_paths.get(pack.language_id)
+                if paths is None:
+                    paths = indexed_module_paths(
+                        rows(store, _MODULE_ROWS, {"lang": pack.language_id})
+                    )
+                    module_paths[pack.language_id] = paths
+            memo[module] = _mapped_module(
+                pack, file, module, lambda cand: cand in files, paths
+            )
+        return memo[module]
+
+
 def graph_mapped_module(
     store: GraphStore, pack: BaseLanguagePack, file: str, module: str
 ) -> str | None:
-    with store.lock:
+    snap = current_snapshot(store)
+    if snap is not None:
+        return _snap_mapped_module(store, snap, pack, file, module)
+    with store.writer_lock:
         if store._files_gen != store._map_memo_gen or store._map_memo is None:
             store._map_memo_gen = store._files_gen
             store._map_memo = {}
@@ -262,48 +292,54 @@ def resolve_ref(
     pack_registry: PackRegistry | None = None,
 ) -> int | None:
     """Graph-backed conservative resolution of one ``ExtractedRef``."""
-    with store.lock:
-        if ref.kind not in RESOLVABLE_REF_KINDS:
-            return None
-        t = ref.target_name
-        if not t or "." in t:
-            return None
-        meta = file_meta_map(store).get(file)
-        if meta is None:
-            return None
-        lang, digest = meta
-        pack = get_pack(lang, pack_registry)
-        if pack is None:
-            return None
-        analysis = _graph_analysis_for(store, file, lang, digest, pack_registry)
-        if analysis is None:
-            return None
-        syms = defs_map(store).get(file, [])
+    if ref.kind not in RESOLVABLE_REF_KINDS:
+        return None
+    t = ref.target_name
+    if not t or "." in t:
+        return None
+    meta = file_meta_map(store).get(file)
+    if meta is None:
+        return None
+    lang, digest = meta
+    pack = get_pack(lang, pack_registry)
+    if pack is None:
+        return None
+    analysis = _graph_analysis_for(store, file, lang, digest, pack_registry)
+    if analysis is None:
+        return None
+    syms = defs_map(store).get(file, [])
 
-        def plain_ids(f: str, name: str) -> list[int]:
-            return [sid for sid, np in defs_map(store).get(f, []) if np == name]
+    def plain_ids(f: str, name: str) -> list[int]:
+        return [sid for sid, np in defs_map(store).get(f, []) if np == name]
 
-        def analysis_for(f: str) -> Analysis | None:
-            m = file_meta_map(store).get(f)
-            if m is None or m[0] != pack.language_id:
-                return None
-            return _graph_analysis_for(store, f, m[0], m[1], pack_registry)
+    def analysis_for(f: str) -> Analysis | None:
+        m = file_meta_map(store).get(f)
+        if m is None or m[0] != pack.language_id:
+            return None
+        return _graph_analysis_for(store, f, m[0], m[1], pack_registry)
 
-        def target_ids(f: str, name: str) -> Sequence[int]:
-            return pack.target_ids(
-                f, name, plain_ids, analysis_for, lambda m: graph_mapped_module(store, pack, f, m)
-            )
-
-        if store._vcache is None:
-            store._vcache = {}
-        return resolve_core(
-            ref,
-            analysis,
-            syms,
-            lambda m: graph_mapped_module(store, pack, file, m),
-            target_ids,
-            store._vcache,
+    def target_ids(f: str, name: str) -> Sequence[int]:
+        return pack.target_ids(
+            f, name, plain_ids, analysis_for, lambda m: graph_mapped_module(store, pack, f, m)
         )
+
+    snap = current_snapshot(store)
+    if snap is not None:
+        with snap.lock:
+            vcache = snap.memo.setdefault("vcache", {})
+    else:
+        with store.writer_lock:
+            if store._vcache is None:
+                store._vcache = {}
+            vcache = store._vcache
+    return resolve_core(
+        ref,
+        analysis,
+        syms,
+        lambda m: graph_mapped_module(store, pack, file, m),
+        target_ids,
+        vcache,
+    )
 
 
 def analysis_key(lang: str, file: str, digest: str) -> tuple[str, str, str]:
@@ -408,8 +444,7 @@ def refresh_resolution(
     current: dict[int, int | None] | None = None,
 ) -> int:
     """Re-resolve stored refs for ``path`` and diff-update USES & IMPORTS edges."""
-    with store.lock:
-        conn = store.conn
+    with store.writer_lock:
         if ref_rows is None:
             ref_rows = rows(
                 store,
@@ -451,8 +486,8 @@ def refresh_resolution(
         if not flips and not add and not drop:
             return unresolved
 
-        conn.execute("BEGIN TRANSACTION")
-        try:
+        with write_tx(store):
+            conn = current_conn(store)
             for rid, target in flips:
                 set_resolved(store, rid, target)
             for t in sorted(drop):
@@ -465,11 +500,4 @@ def refresh_resolution(
                     "MATCH (a:File {path: $p}), (b:File {path: $t}) MERGE (a)-[:IMPORTS]->(b)",
                     {"p": path, "t": t},
                 )
-            conn.execute("COMMIT")
-            return unresolved
-        except BaseException:
-            try:
-                conn.execute("ROLLBACK")
-            except Exception:
-                pass
-            raise
+        return unresolved

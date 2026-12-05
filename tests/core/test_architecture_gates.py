@@ -299,3 +299,28 @@ def test_target_file_reads_go_through_fsio():
             if isinstance(node, ast.Attribute) and node.attr == "read_bytes":
                 violations.append(f"{name}:{node.lineno}: Path.read_bytes")
     assert violations == [], "uncontained target reads: " + "; ".join(violations)
+
+
+# --- 6. no global store lock ----------------------------------------------
+
+
+def test_no_store_lock_in_core():
+    """#199 phase 5: no store-wide lock; writers serialize on ``store.writer_lock``."""
+    violations: list[str] = []
+    for path in sorted(SRC.glob("*.py")):
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            if (
+                isinstance(node, ast.Attribute)
+                and node.attr == "lock"
+                and ast.unparse(node.value).endswith("store")
+            ):
+                violations.append(f"{path.name}:{node.lineno}: store.lock")
+            name = None
+            if isinstance(node, ast.Name):
+                name = node.id
+            elif isinstance(node, ast.Attribute):
+                name = node.attr
+            if name == "repo_lock":
+                violations.append(f"{path.name}:{node.lineno}: repo_lock")
+    assert violations == [], "global store lock still in use: " + "; ".join(violations)

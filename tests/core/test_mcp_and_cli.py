@@ -29,6 +29,7 @@ TOOLS = {
     "activate_repo", "status", "outline", "inspect", "where", "uses", "impact", "search",
     "diagnostics", "check", "reindex", "create_file", "replace_body", "insert_adjacent",
     "delete", "text_edit", "apply_batch", "rename", "undo",
+    "begin_transaction", "transaction_status", "commit_transaction", "abort_transaction",
 }
 S = mcp_server
 
@@ -143,7 +144,7 @@ def test_cli_images_refresh(monkeypatch, capsys):
 
 def test_cold_boot_status_and_tool_inventory(ctxs):
     body = ok(S.status(ctxs()))
-    assert body["surface"] == 1 and body["repo"] is None and body["roots"] == []
+    assert body["surface"] == 2 and body["repo"] is None and body["roots"] == []
     assert body["packs"] == [] and body["pack_errors"] == [] and body["files"] == 0
     assert {t.name for t in asyncio.run(S.server.list_tools())} == TOOLS
 
@@ -324,24 +325,59 @@ def test_refcounted_shared_handle(tmp_path):
     c2.close()
     assert str(a.resolve()) not in mcp_session._shared
 
-def test_release_closes_under_registry_lock(tmp_path, monkeypatch):
+def test_release_closes_outside_registry_lock_but_blocks_reopen(tmp_path, monkeypatch):
+    """The last release closes without the registry lock (a slow drain must not stall other
+    roots), while the root is marked closing so a re-activation waits for the close."""
     a = mkrepo(tmp_path, "a", {"n.txt": "x\n"})
+    key = str(a.resolve())
     c = Ctx()
     ok(S.activate_repo(c, str(a)))
-    observed: list[bool] = []
+    observed: list[tuple[bool, bool]] = []
     real_close = nav.Repo.close
 
     def probe(self):
-        observed.append(mcp_session._LOCK._is_owned())
+        observed.append((mcp_session._LOCK._is_owned(), key in mcp_session._closing))
         return real_close(self)
 
     monkeypatch.setattr(nav.Repo, "close", probe)
     c.close()
-    assert observed == [True]
-    assert str(a.resolve()) not in mcp_session._shared
+    assert observed == [(False, True)]
+    assert key not in mcp_session._shared and key not in mcp_session._closing
 
 
-# --- all 19 tools with synthetic packs ------------------------------------------------
+def test_reactivate_waits_for_close_of_same_root(tmp_path, monkeypatch):
+    import threading
+
+    a = mkrepo(tmp_path, "a", {"n.txt": "x\n"})
+    c1 = Ctx()
+    ok(S.activate_repo(c1, str(a)))
+    in_close, finish = threading.Event(), threading.Event()
+    real_close = nav.Repo.close
+
+    def slow_close(self):
+        in_close.set()
+        finish.wait(5)
+        return real_close(self)
+
+    monkeypatch.setattr(nav.Repo, "close", slow_close)
+    closer = threading.Thread(target=c1.close)
+    closer.start()
+    assert in_close.wait(5)
+    results: list = []
+    c2 = Ctx()
+    opener = threading.Thread(target=lambda: results.append(S.activate_repo(c2, str(a))))
+    opener.start()
+    opener.join(0.3)
+    assert opener.is_alive() and not results  # waiting for the close, not racing it
+    finish.set()
+    closer.join(5)
+    opener.join(10)
+    ok(results[0])
+    monkeypatch.undo()
+    c2.close()
+
+
+# --- all tools with synthetic packs ------------------------------------------------
 
 
 def test_all_tools_with_synthetic_packs(tmp_path, ctxs, monkeypatch):

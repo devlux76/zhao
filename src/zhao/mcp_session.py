@@ -4,7 +4,8 @@ The MCP server may serve several clients in one process, so the active repo
 lives on the CONNECTION (the SDK's per-connection ``state`` dict), never in a
 process global. Repos are shared by canonical root with a refcount: one store
 never has two live Ladybug handles, yet two sessions can work on one repo; the
-shared handle's ``store.lock`` (an ``RLock``) serialises every tool call.
+reads run on snapshots; writes serialize on the shared handle's
+``store.writer_lock`` (an ``RLock``).
 
 ``activate`` atomically records each canonical root in
 ``<state_dir>/activated_roots.json`` so ephemeral stdio clients (one short-lived
@@ -104,6 +105,28 @@ class _SharedRepo:
 
 
 _shared: dict[str, _SharedRepo] = {}
+# Roots whose last handle is being closed (outside _LOCK); set when the close finished.
+_closing: dict[str, threading.Event] = {}
+
+
+def _wait_closed(key: str) -> None:
+    """Wait for an in-flight close of ``key`` to finish before (re)opening it.
+
+    Call this WITHOUT ``_LOCK``: a close drains readers for up to 30 s, and holding
+    the process-global registry lock that long would stall every session and every
+    other root. The wait is bounded so a stuck close degrades to ``busy`` instead
+    of wedging the server.
+    """
+    ev = _closing.get(key)
+    if ev is not None and not ev.wait(store.read_wait_s()):
+        raise nav.NavError(
+            "busy", f"a close of {key!r} is still draining; retry shortly"
+        )
+
+
+def _shared_get(key: str) -> _SharedRepo | None:
+    with _LOCK:
+        return _shared.get(key)
 
 
 def conn_state(ctx: Context) -> dict[str, Any]:
@@ -179,40 +202,46 @@ def _reattach(
 ) -> nav.Repo:
     """Warm-open a persisted root: recover, and reindex only if rebuilt/stale langs."""
     state = conn_state(ctx)
-    with _LOCK:
-        entry = _shared.get(key)
-        if entry is not None:
-            if key not in (state.get(_HELD_KEY) or []):
-                entry.refs += 1
-                _bind_connection(ctx, state, key)
-            state[_ACTIVE_KEY] = key
-            return entry.repo
-        reg = plugins.registry() if pack_registry is None else pack_registry
-        root = paths.canonical_root(key)
-        store_path = nav.store_path_for(root, state_dir)
-        try:
-            graph, rebuilt = store.open_store(store_path, pack_registry=reg)
-        except store.StoreLockedError as exc:
-            raise nav.NavError(
-                "store_locked", str(exc), store_path=str(store_path)
-            ) from exc
-        graph.root = root
-        journal_path = journal.repo_journal_path(store_path)
-        try:
-            recovered = journal.recover_on_activate(
-                journal_path, root, store=graph, pack_registry=reg
+    while True:
+        _wait_closed(key)
+        with _LOCK:
+            entry = _shared.get(key)
+            if entry is not None:
+                if key not in (state.get(_HELD_KEY) or []):
+                    entry.refs += 1
+                    _bind_connection(ctx, state, key)
+                state[_ACTIVE_KEY] = key
+                return entry.repo
+            if key in _closing:
+                # A close began after our wait: release the registry lock, then wait it out.
+                continue
+            reg = plugins.registry() if pack_registry is None else pack_registry
+            root = paths.canonical_root(key)
+            store_path = nav.store_path_for(root, state_dir)
+            try:
+                graph, rebuilt = store.open_store(store_path, pack_registry=reg)
+            except store.StoreLockedError as exc:
+                raise nav.NavError(
+                    "store_locked", str(exc), store_path=str(store_path)
+                ) from exc
+            graph.root = root
+            journal_path = journal.repo_journal_path(store_path)
+            try:
+                recovered = journal.recover_on_activate(
+                    journal_path, root, store=graph, pack_registry=reg
+                )
+                report = None
+                if rebuilt or graph.needs_resolve_langs:
+                    report = indexer.index_repo(root, graph, pack_registry=reg)
+            except BaseException:
+                store.close_store(graph)
+                raise
+            repo = nav.Repo(
+                store=graph, root=root, store_path=store_path, journal_path=journal_path,
+                rebuilt=rebuilt, recovered=recovered, index=report,
             )
-            report = None
-            if rebuilt or graph.needs_resolve_langs:
-                report = indexer.index_repo(root, graph, pack_registry=reg)
-        except BaseException:
-            store.close_store(graph)
-            raise
-        repo = nav.Repo(
-            store=graph, root=root, store_path=store_path, journal_path=journal_path,
-            rebuilt=rebuilt, recovered=recovered, index=report,
-        )
-        _shared[key] = _SharedRepo(repo)
+            _shared[key] = _SharedRepo(repo)
+            break
     _bind_connection(ctx, state, key)
     return repo
 
@@ -230,7 +259,7 @@ def get_active(
         except paths.OutsideRepoError:
             return None
         if key in held:
-            entry = _shared.get(key)
+            entry = _shared_get(key)
             return entry.repo if entry is not None else None
         if state_dir is not None and key in _persisted_roots(state_dir):
             return _reattach(ctx, key, state_dir, pack_registry=pack_registry)
@@ -245,7 +274,7 @@ def get_active(
         return None
     if len(held) > 1:
         raise AmbiguousRootError(sorted(held))
-    entry = _shared.get(held[0])
+    entry = _shared_get(held[0])
     return entry.repo if entry is not None else None
 
 
@@ -263,7 +292,7 @@ def current_active(
 ) -> nav.Repo | None:
     """The most recently activated root on this connection (status display)."""
     key = conn_state(ctx).get(_ACTIVE_KEY)
-    entry = _shared.get(key) if key is not None else None
+    entry = _shared_get(key) if key is not None else None
     if entry is not None:
         return entry.repo
     if not _http_mode and state_dir is not None:
@@ -285,11 +314,6 @@ def status_repo(
     return repo, active_roots(state_dir)
 
 
-def repo_lock(repo: nav.Repo) -> threading.RLock:  # type: ignore[valid-type]
-    """The per-repo ``RLock`` serialising every tool call on a shared handle."""
-    return repo.store.lock  # type: ignore[return-value]
-
-
 def _release(key: str) -> None:
     """Drop one session's claim on a shared repo; close it at refcount zero."""
     with _LOCK:
@@ -300,7 +324,17 @@ def _release(key: str) -> None:
         if entry.refs > 0:
             return
         del _shared[key]
+        done = _closing[key] = threading.Event()
+    # Close outside the registry lock: draining readers can take seconds and must not stall
+    # activate/get_active for every other session and root. A re-activation of this root
+    # waits on ``done`` (see _wait_closed).
+    try:
         entry.repo.close()
+    finally:
+        done.set()
+        with _LOCK:
+            if _closing.get(key) is done:
+                del _closing[key]
 
 
 def _release_connection(state: dict[str, Any]) -> None:
@@ -334,21 +368,26 @@ def activate(
     state = conn_state(ctx)
     if key in (state.get(_HELD_KEY) or []):
         state[_ACTIVE_KEY] = key
-        entry = _shared.get(key)
+        entry = _shared_get(key)
         if entry is not None:
             _record_activated_root(key, resolved_state)
             return entry.repo
-    with _LOCK:
-        entry = _shared.get(key)
-        if entry is not None:
-            entry.refs += 1
-        else:
+    while True:
+        _wait_closed(key)
+        with _LOCK:
+            entry = _shared.get(key)
+            if entry is not None:
+                entry.refs += 1
+                repo = entry.repo
+                break
+            if key in _closing:
+                # A close began after our wait: release the registry lock, then wait it out.
+                continue
             repo = nav.activate_repo(
                 root, state_dir=resolved_state, pack_registry=pack_registry
             )
-            entry = _SharedRepo(repo)
-            _shared[key] = entry
-        repo = entry.repo
+            _shared[key] = _SharedRepo(repo)
+            break
     _bind_connection(ctx, state, key)
     _record_activated_root(key, resolved_state)
     return repo
@@ -357,5 +396,5 @@ def activate(
 __all__ = [
     "AmbiguousRootError", "activate", "active_roots", "conn_state", "current_active",
     "deactivate", "error_result", "get_active", "nav_error_result", "ok_result",
-    "repo_lock", "set_transport_mode", "status_repo", "tx_result",
+    "set_transport_mode", "status_repo", "tx_result",
 ]

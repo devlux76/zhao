@@ -1,0 +1,103 @@
+{
+  "config": {
+    "clients": [
+      1,
+      4,
+      16,
+      64
+    ],
+    "ops": 200,
+    "files": 64,
+    "write_ratio": 0.1,
+    "check_delay": 0.5
+  },
+  "environment": {
+    "cpu_count": 4,
+    "platform": "Linux-6.18.44-fc-v1252-x86_64-with-glibc2.39",
+    "python": "3.14.6",
+    "git_commit": "52bdd24-dirty",
+    "timestamp": "2026-12-04T11:00:43+0000"
+  },
+  "results": [
+    {
+      "clients": 1,
+      "ops": 200,
+      "wall_s": 12.601,
+      "ops_per_s": 15.9,
+      "p50_ms": 6.12,
+      "p95_ms": 521.49,
+      "p99_ms": 524.56,
+      "mean_ms": 63.0,
+      "ok": 200,
+      "errors": 0,
+      "stale_revision": 0,
+      "by_tool": {
+        "inspect": 43,
+        "uses": 50,
+        "where": 38,
+        "outline": 47,
+        "replace_body": 22
+      }
+    },
+    {
+      "clients": 4,
+      "ops": 200,
+      "wall_s": 3.283,
+      "ops_per_s": 60.9,
+      "p50_ms": 10.91,
+      "p95_ms": 530.32,
+      "p99_ms": 569.02,
+      "mean_ms": 49.45,
+      "ok": 199,
+      "errors": 0,
+      "stale_revision": 1,
+      "by_tool": {
+        "inspect": 43,
+        "where": 55,
+        "outline": 47,
+        "uses": 41,
+        "replace_body": 14
+      }
+    },
+    {
+      "clients": 16,
+      "ops": 200,
+      "wall_s": 3.555,
+      "ops_per_s": 56.3,
+      "p50_ms": 49.63,
+      "p95_ms": 586.92,
+      "p99_ms": 741.08,
+      "mean_ms": 104.41,
+      "ok": 198,
+      "errors": 0,
+      "stale_revision": 2,
+      "by_tool": {
+        "where": 52,
+        "inspect": 46,
+        "outline": 41,
+        "uses": 40,
+        "replace_body": 21
+      }
+    },
+    {
+      "clients": 64,
+      "ops": 200,
+      "wall_s": 1.983,
+      "ops_per_s": 100.9,
+      "p50_ms": 356.21,
+      "p95_ms": 1126.26,
+      "p99_ms": 1331.09,
+      "mean_ms": 394.74,
+      "ok": 200,
+      "errors": 0,
+      "stale_revision": 0,
+      "by_tool": {
+        "inspect": 37,
+        "outline": 48,
+        "where": 44,
+        "uses": 50,
+        "replace_body": 21
+      }
+    }
+  ]
+}

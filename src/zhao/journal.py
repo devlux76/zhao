@@ -23,6 +23,7 @@ from pathlib import Path
 from typing import Any, Iterable, Mapping, Sequence
 
 from zhao import fsio, paths
+from zhao import store as zstore
 from zhao.indexer import index_paths
 from zhao.plugins import PackRegistry
 
@@ -359,6 +360,12 @@ def _check_from_row(row: sqlite3.Row) -> dict[str, Any] | None:
     return parsed if isinstance(parsed, dict) else None
 
 
+def _retain_disk(store: Any, data: bytes | None) -> None:
+    """Keep bytes about to be overwritten while a live reader may still index them."""
+    if store is not None and data is not None:
+        zstore.retain_version(store, data)
+
+
 def _check_row(row: sqlite3.Row, root: Path) -> tuple[Path, bytes] | None:
     target = root / row["path"]
     disk = _read_image(root, row["path"])
@@ -418,6 +425,7 @@ def undo_last(
     if checked is None:
         return UndoResult(ok=False, error_code="stale_revision")
     target, _post = checked
+    _retain_disk(store, _post)
     pre_image = row["pre_image"]
     try:
         if pre_image is None:
@@ -462,6 +470,7 @@ def undo_batch(
             if _read_image(root_path, row["path"]) != post:
                 error_code = "stale_revision"
                 break
+            _retain_disk(store, post)
             if row["pre_image"] is None:
                 atomic_remove(target, root=root_path)
             else:
@@ -493,7 +502,7 @@ def undo_batch(
 
 
 def _rollback_uncommitted(
-    j: Journal, rows: Sequence[sqlite3.Row], root: Path
+    j: Journal, rows: Sequence[sqlite3.Row], root: Path, store: Any = None
 ) -> tuple[list[int], list[int], list[int]]:
     rolled_ids: list[int] = []
     failed_ids: list[int] = []
@@ -519,6 +528,7 @@ def _rollback_uncommitted(
         if sha256_bytes(disk) != row["post_sha256"]:
             unknown_ids.append(row["id"])
             continue
+        _retain_disk(store, disk)
         try:
             if pre_image is None:
                 atomic_remove(target, root=root)
@@ -558,7 +568,7 @@ def recover_on_activate(
         flagged: set[str] = set()
         unknown = 0
         for batch_id, rows in pending.items():
-            rolled_ids, failed_ids, unknown_ids = _rollback_uncommitted(j, rows, root_path)
+            rolled_ids, failed_ids, unknown_ids = _rollback_uncommitted(j, rows, root_path, store=store)
             rolled_set = set(rolled_ids)
             summary["recovered"] += len(rolled_ids)
             drop_ids.extend(rolled_ids)

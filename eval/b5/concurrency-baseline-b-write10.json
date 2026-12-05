@@ -1,0 +1,103 @@
+{
+  "config": {
+    "clients": [
+      1,
+      4,
+      16,
+      64
+    ],
+    "ops": 400,
+    "files": 64,
+    "write_ratio": 0.1,
+    "check_delay": 0.0
+  },
+  "environment": {
+    "cpu_count": 4,
+    "platform": "Linux-6.18.44-fc-v1252-x86_64-with-glibc2.39",
+    "python": "3.14.6",
+    "git_commit": "82002a7",
+    "timestamp": "2026-12-04T09:28:32+0000"
+  },
+  "results": [
+    {
+      "clients": 1,
+      "ops": 400,
+      "wall_s": 3.707,
+      "ops_per_s": 107.9,
+      "p50_ms": 9.0,
+      "p95_ms": 13.78,
+      "p99_ms": 17.56,
+      "mean_ms": 9.26,
+      "ok": 360,
+      "errors": 40,
+      "stale_revision": 0,
+      "by_tool": {
+        "inspect": 92,
+        "uses": 96,
+        "where": 80,
+        "outline": 92,
+        "replace_body": 40
+      }
+    },
+    {
+      "clients": 4,
+      "ops": 400,
+      "wall_s": 2.499,
+      "ops_per_s": 160.0,
+      "p50_ms": 24.41,
+      "p95_ms": 33.37,
+      "p99_ms": 37.31,
+      "mean_ms": 24.82,
+      "ok": 363,
+      "errors": 37,
+      "stale_revision": 0,
+      "by_tool": {
+        "where": 90,
+        "inspect": 95,
+        "outline": 94,
+        "replace_body": 37,
+        "uses": 84
+      }
+    },
+    {
+      "clients": 16,
+      "ops": 400,
+      "wall_s": 2.644,
+      "ops_per_s": 151.3,
+      "p50_ms": 105.46,
+      "p95_ms": 124.57,
+      "p99_ms": 134.34,
+      "mean_ms": 104.77,
+      "ok": 358,
+      "errors": 42,
+      "stale_revision": 0,
+      "by_tool": {
+        "inspect": 96,
+        "outline": 83,
+        "replace_body": 42,
+        "where": 102,
+        "uses": 77
+      }
+    },
+    {
+      "clients": 64,
+      "ops": 400,
+      "wall_s": 3.053,
+      "ops_per_s": 131.0,
+      "p50_ms": 449.75,
+      "p95_ms": 596.04,
+      "p99_ms": 608.42,
+      "mean_ms": 464.42,
+      "ok": 352,
+      "errors": 48,
+      "stale_revision": 0,
+      "by_tool": {
+        "inspect": 78,
+        "outline": 97,
+        "replace_body": 48,
+        "where": 86,
+        "uses": 91
+      }
+    }
+  ]
+}

@@ -10,6 +10,7 @@ import csv
 import hashlib
 import json
 import os
+import secrets
 import stat as stat_mod
 import subprocess
 import tempfile
@@ -42,11 +43,13 @@ from zhao.sdk import EXTERNAL_REF_KIND, ExtractedRef
 from zhao.store import (
     GraphStore,
     analyze_cached,
+    current_conn,
     enclosing_for,
     extract_cached,
     file_map,
     mark_pack_resolved,
     parse_cached,
+    publish_snapshot,
     ref_id,
     remove_file,
     replace_file,
@@ -55,6 +58,7 @@ from zhao.store import (
     symbol_id,
     symbol_signature,
     sync_pack_stamps,
+    write_tx,
 )
 
 _EXCLUDE_DIRS = frozenset(
@@ -285,7 +289,7 @@ def _bulk_index(
             if target_file is not None:
                 imports_edges.add((rel, target_file))
 
-    conn = store.conn
+    conn = current_conn(store)
     with tempfile.TemporaryDirectory(prefix="zhao-bulk-") as td:
         csv_dir = Path(td)
 
@@ -377,17 +381,9 @@ def _refresh_stored_files(
             flips.append((rid, target))
 
     if flips:
-        store.conn.execute("BEGIN TRANSACTION")
-        try:
+        with write_tx(store):
             for rid, target in flips:
                 set_resolved(store, rid, target)
-            store.conn.execute("COMMIT")
-        except BaseException:
-            try:
-                store.conn.execute("ROLLBACK")
-            except Exception:
-                pass
-            raise
 
 
 def _count_unresolved(store: GraphStore) -> int:
@@ -427,7 +423,7 @@ def index_repo(
     """Index ``repo_root`` into ``store`` (cold bulk on empty store, else incremental)."""
     reg = default_registry() if pack_registry is None else pack_registry
     root = canonical_root(repo_root)
-    with store.lock:
+    with store.writer_lock:
         store.root = root
         sync_pack_stamps(store, reg)
         walked = walk_repo_stats(root, reg)
@@ -441,8 +437,17 @@ def index_repo(
             indexed, n_sym, n_ref, unres = _bulk_index(store, root, rels, reg)
             for pack in reg.packs.values():
                 mark_pack_resolved(store, pack.language_id, pack.resolution_version)
-            return IndexReport(indexed, 0, 0, n_sym, n_ref, unres)
-        return _index_per_file(root, store, walked, stored, reg)
+            report = IndexReport(indexed, 0, 0, n_sym, n_ref, unres)
+        else:
+            with write_tx(store):
+                report = _index_per_file(root, store, walked, stored, reg)
+        # The bulk path bypasses write_tx, so publish explicitly on every path.
+        publish_snapshot(store)
+        # A reindex can surface new callers that no CommitRecord describes. Retire the
+        # store epoch so open transactions planned before it refuse (history_truncated)
+        # instead of committing against a graph that changed under them.
+        store.epoch = secrets.token_hex(8)
+        return report
 
 
 def _index_per_file(
@@ -577,7 +582,7 @@ def index_paths(
     """Targeted incremental reindex for Zhao self-writes (no full-repo disk scan)."""
     reg = default_registry() if pack_registry is None else pack_registry
     root = canonical_root(repo_root)
-    with store.lock:
+    with write_tx(store):
         store.root = root
         sync_pack_stamps(store, reg)
         stored = file_map(store)
@@ -686,17 +691,16 @@ def stale_files(
     """Repo-relative paths whose on-disk state differs from ``store``."""
     reg = default_registry() if pack_registry is None else pack_registry
     root = canonical_root(repo_root)
-    with store.lock:
-        walked = walk_repo_stats(root, reg)
-        stored = file_map(store)
-        walk_map = {rel: (mt, sz) for rel, mt, sz in walked}
-        stale = set(stored) ^ set(walk_map)
-        for rel in set(stored) & set(walk_map):
-            try:
-                digest = hashlib.sha256(fsio.contained_read(root, rel)).hexdigest()
-            except OSError:
-                stale.add(rel)
-                continue
-            if digest != stored[rel][0]:
-                stale.add(rel)
-        return sorted(stale)
+    walked = walk_repo_stats(root, reg)
+    stored = file_map(store)
+    walk_map = {rel: (mt, sz) for rel, mt, sz in walked}
+    stale = set(stored) ^ set(walk_map)
+    for rel in set(stored) & set(walk_map):
+        try:
+            digest = hashlib.sha256(fsio.contained_read(root, rel)).hexdigest()
+        except OSError:
+            stale.add(rel)
+            continue
+        if digest != stored[rel][0]:
+            stale.add(rel)
+    return sorted(stale)
