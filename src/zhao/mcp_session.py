@@ -110,12 +110,18 @@ _closing: dict[str, threading.Event] = {}
 
 
 def _wait_closed(key: str) -> None:
-    """Before (re)opening ``key`` under _LOCK: let a close of the same root finish first,
-    so the store is never opened while its previous handle still holds the files.
-    The closer sets the event without taking _LOCK, so this cannot deadlock."""
+    """Wait for an in-flight close of ``key`` to finish before (re)opening it.
+
+    Call this WITHOUT ``_LOCK``: a close drains readers for up to 30 s, and holding
+    the process-global registry lock that long would stall every session and every
+    other root. The wait is bounded so a stuck close degrades to ``busy`` instead
+    of wedging the server.
+    """
     ev = _closing.get(key)
-    if ev is not None:
-        ev.wait()
+    if ev is not None and not ev.wait(store.read_wait_s()):
+        raise nav.NavError(
+            "busy", f"a close of {key!r} is still draining; retry shortly"
+        )
 
 
 def _shared_get(key: str) -> _SharedRepo | None:
@@ -196,41 +202,46 @@ def _reattach(
 ) -> nav.Repo:
     """Warm-open a persisted root: recover, and reindex only if rebuilt/stale langs."""
     state = conn_state(ctx)
-    with _LOCK:
-        entry = _shared.get(key)
-        if entry is not None:
-            if key not in (state.get(_HELD_KEY) or []):
-                entry.refs += 1
-                _bind_connection(ctx, state, key)
-            state[_ACTIVE_KEY] = key
-            return entry.repo
+    while True:
         _wait_closed(key)
-        reg = plugins.registry() if pack_registry is None else pack_registry
-        root = paths.canonical_root(key)
-        store_path = nav.store_path_for(root, state_dir)
-        try:
-            graph, rebuilt = store.open_store(store_path, pack_registry=reg)
-        except store.StoreLockedError as exc:
-            raise nav.NavError(
-                "store_locked", str(exc), store_path=str(store_path)
-            ) from exc
-        graph.root = root
-        journal_path = journal.repo_journal_path(store_path)
-        try:
-            recovered = journal.recover_on_activate(
-                journal_path, root, store=graph, pack_registry=reg
+        with _LOCK:
+            entry = _shared.get(key)
+            if entry is not None:
+                if key not in (state.get(_HELD_KEY) or []):
+                    entry.refs += 1
+                    _bind_connection(ctx, state, key)
+                state[_ACTIVE_KEY] = key
+                return entry.repo
+            if key in _closing:
+                # A close began after our wait: release the registry lock, then wait it out.
+                continue
+            reg = plugins.registry() if pack_registry is None else pack_registry
+            root = paths.canonical_root(key)
+            store_path = nav.store_path_for(root, state_dir)
+            try:
+                graph, rebuilt = store.open_store(store_path, pack_registry=reg)
+            except store.StoreLockedError as exc:
+                raise nav.NavError(
+                    "store_locked", str(exc), store_path=str(store_path)
+                ) from exc
+            graph.root = root
+            journal_path = journal.repo_journal_path(store_path)
+            try:
+                recovered = journal.recover_on_activate(
+                    journal_path, root, store=graph, pack_registry=reg
+                )
+                report = None
+                if rebuilt or graph.needs_resolve_langs:
+                    report = indexer.index_repo(root, graph, pack_registry=reg)
+            except BaseException:
+                store.close_store(graph)
+                raise
+            repo = nav.Repo(
+                store=graph, root=root, store_path=store_path, journal_path=journal_path,
+                rebuilt=rebuilt, recovered=recovered, index=report,
             )
-            report = None
-            if rebuilt or graph.needs_resolve_langs:
-                report = indexer.index_repo(root, graph, pack_registry=reg)
-        except BaseException:
-            store.close_store(graph)
-            raise
-        repo = nav.Repo(
-            store=graph, root=root, store_path=store_path, journal_path=journal_path,
-            rebuilt=rebuilt, recovered=recovered, index=report,
-        )
-        _shared[key] = _SharedRepo(repo)
+            _shared[key] = _SharedRepo(repo)
+            break
     _bind_connection(ctx, state, key)
     return repo
 
@@ -361,18 +372,22 @@ def activate(
         if entry is not None:
             _record_activated_root(key, resolved_state)
             return entry.repo
-    with _LOCK:
-        entry = _shared.get(key)
-        if entry is not None:
-            entry.refs += 1
-        else:
-            _wait_closed(key)
+    while True:
+        _wait_closed(key)
+        with _LOCK:
+            entry = _shared.get(key)
+            if entry is not None:
+                entry.refs += 1
+                repo = entry.repo
+                break
+            if key in _closing:
+                # A close began after our wait: release the registry lock, then wait it out.
+                continue
             repo = nav.activate_repo(
                 root, state_dir=resolved_state, pack_registry=pack_registry
             )
-            entry = _SharedRepo(repo)
-            _shared[key] = entry
-        repo = entry.repo
+            _shared[key] = _SharedRepo(repo)
+            break
     _bind_connection(ctx, state, key)
     _record_activated_root(key, resolved_state)
     return repo

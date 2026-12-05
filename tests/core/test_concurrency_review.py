@@ -89,6 +89,38 @@ def test_release_closes_repo_outside_registry_lock(tmp_path: Path, ctxs, monkeyp
     assert held == [False]
 
 
+def test_activate_waits_for_close_outside_registry_lock(tmp_path, ctxs, monkeypatch):
+    from zhao import mcp_session as ms
+
+    plugins.reset_registry(PackRegistry(packs={"txdemo": TxDemoPack()}))
+    root = mkrepo(tmp_path, "r", {"a.demo": A_SRC})
+    c = ctxs()
+    seen: list[bool] = []
+    real = ms._wait_closed
+
+    def spy(key):
+        seen.append(ms._LOCK.locked())
+        real(key)
+
+    monkeypatch.setattr(ms, "_wait_closed", spy)
+    ok(S.activate_repo(c, str(root)))
+    assert seen and all(not locked for locked in seen)
+
+
+def test_wait_closed_times_out_busy(monkeypatch):
+    from zhao import mcp_session as ms
+
+    monkeypatch.setattr(store, "read_wait_s", lambda: 0.01)
+    ev = threading.Event()
+    ms._closing["/stuck-root"] = ev
+    try:
+        with pytest.raises(nav.NavError) as excinfo:
+            ms._wait_closed("/stuck-root")
+        assert excinfo.value.code == "busy"
+    finally:
+        ms._closing.pop("/stuck-root", None)
+
+
 # --- 3. the writer never waits on the reader pool; the pool wait is bounded --------------
 
 
