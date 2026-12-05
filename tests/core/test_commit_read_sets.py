@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import threading
 
-from zhao import committer, mcp_server, rename, tx, tx_commit
+from zhao import committer, indexer, mcp_server, rename, tx, tx_commit
 
 from tests.core.test_rename import RenameDemoPack, _reg, _setup
 from tests.core.test_tx_and_checks import TxDemoPack, _activate, _registry
@@ -51,6 +51,26 @@ def test_rename_refused_when_new_caller_lands_during_planning(tmp_path, monkeypa
     assert res["error"]["code"] == "stale_revision"
     assert res["error"]["reason"] == "read_set_changed"
     assert "foo" in res["error"]["names"]
+    assert (repo.root / "a.rpack").read_bytes() == b"def foo(): return 1\n"
+
+
+def test_rename_refused_when_reindex_lands_in_commit_gap(tmp_path, monkeypatch):
+    # A reindex (not a commit) publishes a new caller after the rename was planned. It leaves
+    # no commit record, so only the plan's epoch can catch it inside the locked commit.
+    reg = _reg(RenameDemoPack())
+    repo = _setup(tmp_path, {"a.rpack": "def foo(): return 1\n", "b.rpack": "def bar(): return 2\n"}, reg)
+    real_prepare = tx_commit.prepare_commit
+
+    def caller_then_reindex(*args, **kwargs):
+        (repo.root / "b.rpack").write_bytes(b"def bar(): call(foo)\n")
+        indexer.index_repo(repo.root, repo.store, pack_registry=reg)
+        return real_prepare(*args, **kwargs)
+
+    monkeypatch.setattr(tx_commit, "prepare_commit", caller_then_reindex)
+    res = rename.apply_rename(repo, "a.rpack", "foo", "baz", pack_registry=reg)
+    assert res["ok"] is False and res["applied"] is False
+    assert res["error"]["code"] == "stale_revision"
+    assert res["error"]["reason"] == "history_truncated"
     assert (repo.root / "a.rpack").read_bytes() == b"def foo(): return 1\n"
 
 
