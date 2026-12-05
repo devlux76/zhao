@@ -114,17 +114,34 @@ def _validate(body: object, count: int) -> list[list[float]]:
         raise EmbeddingError(
             "embedding_contract", f"endpoint served {body.get('model')!r}, not {MODEL_FAMILY}"
         )
-    rows = sorted(body["data"], key=lambda row: row.get("index", 0))
+    data = body["data"]
+    for row in data:
+        if not isinstance(row, dict):
+            raise EmbeddingError(
+                "embedding_contract",
+                f"response data row is {type(row).__name__}, not an object",
+            )
+    rows = sorted(data, key=_row_index)
     if len(rows) != count:
         raise EmbeddingError("embedding_contract", f"asked for {count} vectors, got {len(rows)}")
     return [_vector(row.get("embedding")) for row in rows]
+
+
+def _row_index(row: dict[str, object]) -> int:
+    value = row.get("index", 0)
+    return value if isinstance(value, int) else 0
 
 
 def _vector(raw: object) -> list[float]:
     if not isinstance(raw, list) or len(raw) != DIMS:
         size = len(raw) if isinstance(raw, list) else type(raw).__name__
         raise EmbeddingError("embedding_contract", f"vector has {size} dims, contract is {DIMS}")
-    vector = [float(x) for x in raw]
+    try:
+        vector = [float(x) for x in raw]
+    except (TypeError, ValueError):
+        raise EmbeddingError(
+            "embedding_contract", "vector contains a non-numeric component"
+        ) from None
     norm = math.sqrt(sum(x * x for x in vector))
     if abs(norm - 1.0) > _NORM_TOLERANCE:
         raise EmbeddingError("embedding_contract", f"vector norm {norm:.4f} is not 1")

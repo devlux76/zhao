@@ -131,6 +131,25 @@ def test_http_error_is_unavailable_and_not_retried(endpoint: Endpoint) -> None:
     assert len(endpoint.requests) == 1
 
 
+def test_non_object_data_row_is_a_contract_error() -> None:
+    """``data: [null]`` must not crash with AttributeError inside the client (Q5)."""
+    with pytest.raises(embedder.EmbeddingError) as raised:
+        embedder._validate({"model": "embeddinggemma-2", "data": [None]}, 1)
+    assert raised.value.code == "embedding_contract"
+    assert "not an object" in str(raised.value)
+
+
+def test_non_numeric_vector_component_is_a_contract_error() -> None:
+    body = {
+        "model": "embeddinggemma-2",
+        "data": [{"index": 0, "embedding": ["x"] * embedder.DIMS}],
+    }
+    with pytest.raises(embedder.EmbeddingError) as raised:
+        embedder._validate(body, 1)
+    assert raised.value.code == "embedding_contract"
+    assert "non-numeric" in str(raised.value)
+
+
 def test_from_env_is_none_without_an_endpoint(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv(embedder.URL_ENV, raising=False)
     assert embedder.from_env() is None
