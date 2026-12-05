@@ -377,6 +377,7 @@ def _commit_locked(
         base_gen=base_gen,
         read_paths=sorted(read_paths),
         read_names=sorted(read_names),
+        expected_epoch=info.epoch,
     )
     if res.get("applied") is True:
         # Bytes landed even when ok is False (reindex_failed, journal_commit_failed).

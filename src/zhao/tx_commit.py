@@ -228,6 +228,7 @@ class PreparedCommit:
     base_gen: int | None = None
     read_paths: frozenset[str] = frozenset()
     read_names: frozenset[str] = frozenset()
+    expected_epoch: str | None = None
 
 
 def prepare_commit(
@@ -240,6 +241,7 @@ def prepare_commit(
     base_gen: int | None = None,
     read_paths: Sequence[str] = (),
     read_names: Sequence[str] = (),
+    expected_epoch: str | None = None,
 ) -> tuple[PreparedCommit | None, dict[str, Any] | None]:
     """Resolve, validate and container-check a plan without holding the store lock.
 
@@ -352,6 +354,7 @@ def prepare_commit(
             base_gen=base_gen,
             read_paths=frozenset(read_paths),
             read_names=frozenset(read_names),
+            expected_epoch=expected_epoch,
         ),
         None,
     )
@@ -384,6 +387,15 @@ def _execute_commit_locked(
     pre_err = _verify_pre_images(resolved, repo.root)
     if pre_err is not None:
         return pre_err
+
+    # The caller's early epoch check ran before this lock. A reindex since then retires the
+    # epoch without a CommitRecord, so refuse the same way the early check does.
+    if prepared.expected_epoch not in (None, repo.store.epoch) and (prepared.read_paths or prepared.read_names):
+        return error_envelope(
+            "stale_revision",
+            "the store was reindexed since this edit was planned",
+            reason="history_truncated",
+        )
 
     conflict = c.conflicts(prepared.base_gen, prepared.read_paths, prepared.read_names)
     if conflict is not None:
@@ -585,6 +597,7 @@ def commit_plan(
     base_gen: int | None = None,
     read_paths: Sequence[str] = (),
     read_names: Sequence[str] = (),
+    expected_epoch: str | None = None,
 ) -> dict[str, Any]:
     """Validate, preview, or atomically commit a multi-file transaction plan."""
     prepared, refusal = prepare_commit(
@@ -596,6 +609,7 @@ def commit_plan(
         base_gen=base_gen,
         read_paths=read_paths,
         read_names=read_names,
+        expected_epoch=expected_epoch,
     )
     if prepared is None:
         assert refusal is not None

@@ -191,6 +191,31 @@ def test_reindex_reports_history_truncated(tmp_path: Path):
         repo.close()
 
 
+def test_reindex_inside_commit_gap_refuses_commit(tmp_path: Path, monkeypatch):
+    repo, reg = _open(tmp_path)
+    try:
+        tx_id = txn.begin(repo)["tx"]
+        assert txn.stage(repo, tx_id, "delete", [
+            {"op": "delete", "path": "a.demo", "name_path": "foo", "force": False},
+        ], pack_registry=reg)["ok"] is True
+        real_prepare = tx_commit.prepare_commit
+
+        def reindex_after_early_check(*args, **kwargs):
+            # The early epoch check in txn has passed; a reindex lands before the locked write.
+            indexer.index_repo(tmp_path / "repo", repo.store, pack_registry=reg)
+            return real_prepare(*args, **kwargs)
+
+        monkeypatch.setattr(tx_commit, "prepare_commit", reindex_after_early_check)
+        res = txn.commit(repo, tx_id, pack_registry=reg)
+        assert res["ok"] is False and res["applied"] is False
+        assert res["error"]["code"] == "tx_conflict"
+        assert res["conflicts"] == [{"kind": "history_truncated", "ops": [0]}]
+        assert res["tx_state"] == "open"
+        assert _disk(tmp_path, "a.demo") == A_SRC
+    finally:
+        repo.close()
+
+
 def test_refused_multi_file_stage_writes_nothing(tmp_path: Path, monkeypatch):
     monkeypatch.setenv("ZHAO_TX_MAX_BYTES", "40")
     repo, reg = _open(tmp_path)
