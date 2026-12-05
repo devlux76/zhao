@@ -13,17 +13,22 @@ import hashlib
 import os
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Mapping, Sequence
+from typing import TYPE_CHECKING, Any, Mapping, Sequence
 
 import platformdirs
 
-from zhao import fsio, indexer, journal, paths, plugins, store
+from zhao import embedder, fsio, indexer, journal, paths, plugins, store, vectors
 from zhao.indexer import IndexReport
 from zhao.plugins import PackRegistry
 from zhao.sdk import BODY_OK, CALL_REF_KIND, EXTERNAL_REF_KIND
 
+if TYPE_CHECKING:
+    from zhao.embed_worker import EmbedWorker
+
 STATE_DIR_ENV = "ZHAO_STATE_DIR"
 SIGNATURE_LIMIT = 240
+_RRF_K = 60
+_VECTOR_K = 20
 _FTS_QUERY = "CALL QUERY_FTS_INDEX('Symbol', 'symbol_fts', $q, top := 20) RETURN *"
 _SYMBOL_COLS = ("s.id, s.file, s.name_path, s.kind, s.start_byte, s.end_byte, "
                 "s.body_start, s.body_end, s.body_status, coalesce(s.signature, '')")
@@ -54,9 +59,12 @@ class Repo:
     rebuilt: dict[str, Any] | None = None
     recovered: dict[str, Any] = field(default_factory=dict)
     index: IndexReport | None = None
+    embed: EmbedWorker | None = None
 
     def close(self) -> None:
-        """Close the graph store (SQLite undo handles are per-operation)."""
+        """Stop the embedding worker, then close the graph store."""
+        if self.embed is not None:
+            self.embed.close()
         store.close_store(self.store)
 
     def open_journal(self) -> journal.Journal:
@@ -481,7 +489,44 @@ def search(
             found = found or _graph_hits(repo, token, prefix=True)
         for hit in found:
             add(hit)
-    return sorted(hits.values(), key=lambda hit: -hit["score"])
+    name_hits = sorted(hits.values(), key=lambda hit: -hit["score"])
+    if repo.embed is None or not _semantic_query(query):
+        return name_hits
+    return _fuse_hits(repo.store, repo.embed.client, name_hits, query)
+
+
+def _semantic_query(query: str) -> bool:
+    """Plain-language queries get vector hits; a single identifier (or its prefix ``foo*``) stays name-only."""
+    stem = query.strip().removesuffix("*")
+    return len(stem.split()) >= 2 or not stem.isidentifier()
+
+
+def _fuse_hits(
+    s: store.GraphStore, client: embedder.Embedder, name_hits: list[dict[str, Any]], query: str
+) -> list[dict[str, Any]]:
+    """Reciprocal rank fusion of name hits with the nearest vector hits."""
+    try:
+        vector = client.query(query)
+    except embedder.EmbeddingError:
+        return name_hits
+    nearest = vectors.nearest(s, embedder.CONTRACT, vector, _VECTOR_K)
+    rows = store.rows(
+        s, f"MATCH (s:Symbol) WHERE s.id IN $ids RETURN {_SYMBOL_COLS}",
+        {"ids": [sid for sid, _ in nearest]},
+    )
+    records = {rec["id"]: rec for rec in (_record(row) for row in rows)}
+    fused: dict[Any, dict[str, Any]] = {}
+    for rank, hit in enumerate(name_hits, start=1):
+        fused[hit["id"]] = {**hit, "source": "name", "score": 1 / (_RRF_K + rank)}
+    for rank, (sid, distance) in enumerate(nearest, start=1):
+        share = 1 / (_RRF_K + rank)
+        if sid in fused:
+            fused[sid]["score"] += share
+            fused[sid]["source"] = "both"
+            fused[sid]["distance"] = distance
+        else:
+            fused[sid] = {**records[sid], "source": "vector", "distance": distance, "score": share}
+    return sorted(fused.values(), key=lambda hit: -hit["score"])
 
 def diagnostics(
     repo: Repo, path: str, *, source: bytes | None = None,

@@ -1,4 +1,4 @@
-"""Zhao MCP server: 23 language-neutral tools over stdio (default) or ``--http``.
+"""Zhao MCP server: 24 language-neutral tools over stdio (default) or ``--http``.
 
 Imports strictly downward (``mcp_session`` -> core modules). Every repo-scoped
 call runs under the shared repo's ``RLock`` so concurrent HTTP sessions never
@@ -17,11 +17,12 @@ from mcp.server.mcpserver import Context, MCPServer
 from mcp.types import CallToolResult, ToolAnnotations
 
 from zhao import (
-    __version__, checks, committer, indexer, journal, limits, nav, paths, plugins, store, tx,
-    tx_commit, txn, txstore,
+    __version__, checks, committer, embedder, indexer, journal, limits, nav, paths, plugins,
+    store, tx, tx_commit, txn, txstore, vectors,
 )
 from zhao import mcp_session as ms
 from zhao import rename as rename_lib
+from zhao import trail as trail_lib
 from zhao import tx as tx_engine
 
 SURFACE = 2
@@ -245,6 +246,22 @@ def search(ctx: Context, query: str, root: str | None = None, tx: str | None = N
 
 
 @server.tool(
+    name="trail", annotations=_READ_ONLY, structured_output=False,
+    description=(
+        "Ranked reading list for a task: the definitions where it lands and what they call, "
+        "packed under a token budget. Call this first for any task."
+    ),
+)
+def trail(
+    ctx: Context, task: str, budget: int = 4000, files: list[str] | None = None,
+    names: list[str] | None = None, root: str | None = None,
+) -> CallToolResult:
+    def go(r: nav.Repo) -> Any:
+        return trail_lib.trail(r, task, budget=budget, files=files, names=names)
+    return _run(ctx, root, go, read=True)
+
+
+@server.tool(
     name="diagnostics", annotations=_READ_ONLY, structured_output=False,
     description="Parse errors plus unresolved/external references for one file.",
 )
@@ -271,9 +288,28 @@ def check(repo_path: str, files: list[str] | None = None) -> CallToolResult:
 def reindex(ctx: Context, root: str | None = None) -> CallToolResult:
     def go(r: nav.Repo) -> dict[str, Any]:
         indexer.index_repo(r.root, r.store)
+        if r.embed is not None:
+            r.embed.poke()
         return nav.status(r)
 
     return _run(ctx, root, go)
+
+
+@server.tool(
+    name="embedding_status", annotations=_READ_ONLY, structured_output=False,
+    description="Embedding worker state and vector counts for the active repo.",
+)
+def embedding_status(ctx: Context, root: str | None = None) -> CallToolResult:
+    def go(r: nav.Repo) -> dict[str, Any]:
+        counts = vectors.counts(r.store, embedder.CONTRACT)
+        if r.embed is None:
+            return {"configured": False, "counts": counts}
+        return {
+            "configured": True, "url": r.embed.client.url, "model": r.embed.client.model,
+            "contract": embedder.CONTRACT, "counts": counts, "worker": r.embed.state(),
+        }
+
+    return _run(ctx, root, go, read=True)
 
 
 # --- write & undo tools ------------------------------------------------------

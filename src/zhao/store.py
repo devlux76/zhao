@@ -23,7 +23,7 @@ from typing import Any, Callable, Iterator, Sequence
 
 import ladybug
 
-from zhao import fsio, paths
+from zhao import embedder, fsio, paths
 from zhao.plugins import PackRegistry, registry as default_registry
 from zhao.sdk import (
     CALL_REF_KIND,
@@ -47,6 +47,9 @@ _LOCK_WAIT_BUDGET = 5.0
 _LOCK_WAIT_INITIAL = 0.05
 _LOCK_WAIT_MAX_DELAY = 1.0
 
+EMBED_DIMS = embedder.DIMS
+VECTOR_INDEX = "embedding_vec"
+
 _SCHEMA = (
     "CREATE NODE TABLE IF NOT EXISTS File(path STRING, lang STRING, sha256 STRING, "
     "mtime_ns INT64, size INT64, indexed_at INT64, imports_json STRING, PRIMARY KEY(path))",
@@ -62,6 +65,10 @@ _SCHEMA = (
     "CREATE REL TABLE IF NOT EXISTS USES(FROM Ref TO Symbol)",
     "CREATE REL TABLE IF NOT EXISTS IN_SYMBOL(FROM Ref TO Symbol)",
     "CREATE REL TABLE IF NOT EXISTS IMPORTS(FROM File TO File)",
+    # One vector per definition, keyed by Symbol.id (docs/specs/vector-trail.md section 3).
+    # A table of its own so re-indexing a file keeps vectors whose text is unchanged.
+    "CREATE NODE TABLE IF NOT EXISTS Embedding(symbol_id INT64, contract STRING, "
+    f"text_hash STRING, vec FLOAT[{EMBED_DIMS}], PRIMARY KEY(symbol_id))",
 )
 
 
@@ -579,16 +586,7 @@ def _init_schema(store: GraphStore) -> None:
             "CREATE (m:Meta {k: $k, v: $v})",
             {"k": SCHEMA_VERSION_KEY, "v": STORE_SCHEMA_VERSION},
         )
-    try:
-        store.conn.execute("LOAD EXTENSION FTS")
-    except Exception:
-        try:
-            store.conn.execute("INSTALL FTS")
-            store.conn.execute("LOAD EXTENSION FTS")
-        except Exception as exc:
-            raise RuntimeError(
-                f"Ladybug FTS extension unavailable (offline or load failure): {exc}"
-            ) from exc
+    _load_extension(store, "FTS")
     try:
         store.conn.execute(
             "CALL CREATE_FTS_INDEX('Symbol', 'symbol_fts', ['name_path'])"
@@ -596,6 +594,28 @@ def _init_schema(store: GraphStore) -> None:
     except Exception as exc:
         if "already exists" not in str(exc).lower():
             raise
+    _load_extension(store, "vector")
+    try:
+        store.conn.execute(
+            f"CALL CREATE_VECTOR_INDEX('Embedding', '{VECTOR_INDEX}', 'vec', metric := 'cosine')"
+        )
+    except Exception as exc:
+        if "already exists" not in str(exc).lower():
+            raise
+
+
+def _load_extension(store: GraphStore, name: str) -> None:
+    """LOAD a Ladybug extension, installing it once from the official repository."""
+    try:
+        store.conn.execute(f"LOAD EXTENSION {name}")
+    except Exception:
+        try:
+            store.conn.execute(f"INSTALL {name}")
+            store.conn.execute(f"LOAD EXTENSION {name}")
+        except Exception as exc:
+            raise RuntimeError(
+                f"Ladybug {name} extension unavailable (offline or load failure): {exc}"
+            ) from exc
 
 
 def _quarantine(store_path: Path, reason: str, exc: BaseException, previous: str | None) -> dict[str, Any]:

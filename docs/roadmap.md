@@ -41,7 +41,9 @@ payload only, chars/4 estimate — see eval/b2/results.md).
 
 ### M4 — Semantic layer + published evidence
 Embeddings contract + setup flow + verify + `reembed`, exercised against the
-**dockerized embedder**. `trail` (deterministic ranking; optional rerank).
+**dockerized embedder** or a local OpenAI-compatible server (oMLX). Vector
+search in Ladybug; `trail` = vector seeds + graph walk + budgeted pack
+([specs/vector-trail.md](specs/vector-trail.md)).
 Design-node indexing. Isolated-checkout task-run mode with check gates. B3
 evaluation published.
 **Exit:** M4 gate. Hosted service NOT yet built.
@@ -68,7 +70,7 @@ plan reusing the B0 corpus against a TS surface.
 | Risk | Sev | Mitigation |
 |---|---|---|
 | Model can't drive the surface | high | M0 spike tests this first, before graph investment (B0). |
-| Ladybug youth / churn | med | Vectors on Qdrant, Ladybug for graph+FTS only; pin version; repository interface + export/import escape; B5 + smoke test. |
+| Ladybug youth / churn | med | Pin version; `VectorStore` + repository interfaces (Qdrant can back vectors as scale-out) + export/import escape; B5 + smoke test. |
 | Scope accuracy (dynamic langs) | high | Conservative resolution + explicit uncertainty; strict refusal; optional LSP backend (M3). |
 | Grammar coverage gaps | med | ERROR-node reporting; text_edit escape; per-pack fixtures. |
 | Agent mis-use (skip nav, force apply) | med | Tool descriptions encode the loop; actionable refusals; B3 measures real behavior. |

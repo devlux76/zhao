@@ -65,7 +65,8 @@ the repo's own check command. Mechanics: [edit-engine.md](edit-engine.md).
 
 ### Goals (v1)
 1. Standalone Python engine; one MCP server. Structural editing runs embedded
-   (Ladybug graph); the semantic layer adds Qdrant (vectors) + an embedder.
+   (Ladybug graph + FTS + vectors); the semantic layer adds an embedder
+   endpoint. Vector search and `trail` are core ([specs/vector-trail.md](specs/vector-trail.md)).
    See [architecture.md](architecture.md).
 2. Read surface: outline, inspect, where, uses, impact, structural search over
    a persistent, incrementally updated cross-file graph. [tool-surface.md](tool-surface.md).
