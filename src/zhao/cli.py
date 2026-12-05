@@ -29,7 +29,7 @@ def _cmd_packs_list(as_json: bool) -> int:
 def _cmd_images_refresh() -> int:
     try:
         refreshed = checks.refresh_images()
-    except (checks.DockerError, OSError) as exc:
+    except (checks.DockerError, OSError, ValueError) as exc:
         print(f"image refresh failed: {exc}", file=sys.stderr)
         return 1
     if not refreshed:

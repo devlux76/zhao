@@ -12,6 +12,7 @@ import stat
 import subprocess
 import tempfile
 import uuid
+import warnings
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from http.client import HTTPException, HTTPResponse
@@ -22,7 +23,7 @@ from typing import Any, BinaryIO
 
 from zhao import fsio, plugins
 from zhao.plugins import PackRegistry
-from zhao.sdk import CheckSpec, Diagnostic
+from zhao.sdk import CheckSpec, CheckTargetError, Diagnostic
 
 CPU_IDLE_SECONDS = 120
 CPU_POLL_SECONDS = 2
@@ -63,6 +64,7 @@ class CheckResult:
     ok: bool
     checks: list[ImageCheck] = field(default_factory=list)
     error: str | None = None
+    metadata: dict[str, Any] = field(default_factory=dict)
 
     @property
     def digests(self) -> dict[str, str]:
@@ -73,6 +75,7 @@ class CheckResult:
             "ok": self.ok,
             "checks": [run.as_dict() for run in self.checks],
             "error": self.error,
+            **({"metadata": self.metadata} if self.metadata else {}),
         }
 
 
@@ -193,7 +196,15 @@ def refresh_images(
     client = Docker() if docker is None else docker
     seen: set[str] = set()
     refreshed: list[ImageRefresh] = []
+    skipped: list[CheckTargetError] = []
     for spec in specs:
+        if spec.for_repo:
+            try:
+                spec, _metadata = spec.for_repo(spec, str(Path.cwd()))
+            except CheckTargetError as exc:
+                warnings.warn(f"Skipping check image {spec.image}: {exc}", RuntimeWarning, stacklevel=2)
+                skipped.append(exc)
+                continue
         if spec.image in seen:
             continue
         seen.add(spec.image)
@@ -210,6 +221,8 @@ def refresh_images(
         if new is None:
             raise DockerError(f"check image {spec.image} missing after refresh")
         refreshed.append(ImageRefresh(spec.image, old.digest if old else None, new.digest))
+    if not refreshed and skipped:
+        raise skipped[-1]
     return refreshed
 
 
@@ -385,6 +398,7 @@ def check_repo(
     specs = active_check_specs(pack_registry)
     client: Docker | None = docker
     runs: list[ImageCheck] = []
+    metadata: dict[str, Any] = {}
     try:
         root = Path(repo_path).resolve(strict=True)
         if not root.is_dir():
@@ -407,6 +421,9 @@ def check_repo(
         for spec, paths in groups:
             if not paths:
                 continue
+            if spec.for_repo:
+                spec, resolved_metadata = spec.for_repo(spec, str(root))
+                metadata.update(resolved_metadata)
             if client is None:
                 client = Docker()
             with tempfile.TemporaryDirectory(prefix="zhao-check-") as temp:
@@ -422,11 +439,13 @@ def check_repo(
                         manifest.write(os.fsencode(f"/src/{path}") + b"\0")
                     manifest.seek(0)
                     runs.append(_check_image(client, spec, source, manifest))
+    except CheckTargetError as exc:
+        return CheckResult(False, runs, str(exc), {**metadata, **exc.metadata})
     except (OSError, ValueError) as exc:
-        return CheckResult(False, runs, str(exc))
+        return CheckResult(False, runs, str(exc), metadata)
     if not runs:
         return CheckResult(False, error="no files matched a container check")
-    return CheckResult(all(run.ok for run in runs), runs)
+    return CheckResult(all(run.ok for run in runs), runs, metadata=metadata)
 
 
 __all__ = [
