@@ -109,10 +109,28 @@ def activate_repo(
     except BaseException:
         store.close_store(graph)
         raise
-    return Repo(
-        store=graph, root=root, store_path=store_path, journal_path=journal_path,
-        rebuilt=rebuilt, recovered=recovered, index=report,
+    return attach_embedder(
+        Repo(
+            store=graph, root=root, store_path=store_path, journal_path=journal_path,
+            rebuilt=rebuilt, recovered=recovered, index=report,
+        )
     )
+
+
+def attach_embedder(repo: Repo) -> Repo:
+    """Start the background vector worker when an endpoint is configured.
+
+    One helper for every repo construction path (fresh activation and reattach),
+    so a configured endpoint is never silently dropped.
+    """
+    if repo.embed is None:
+        client = embedder.from_env()
+        if client is not None:
+            from zhao.embed_worker import EmbedWorker
+
+            repo.embed = EmbedWorker(repo.store, repo.root, client)
+            repo.embed.poke()
+    return repo
 
 # --- shared helpers --------------------------------------------------------
 

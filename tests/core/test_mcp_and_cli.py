@@ -22,7 +22,9 @@ from mcp.types import CallToolResult, TextContent
 
 from tests.core.test_rename import RenameDemoPack
 from tests.core.test_tx_and_checks import TxDemoPack
-from zhao import checks, cli, journal, mcp_server, mcp_session, nav, plugins, store
+from zhao import (
+    checks, cli, embed_worker, embedder, journal, mcp_server, mcp_session, nav, plugins, store,
+)
 from zhao.plugins import PackError, PackRegistry
 
 TOOLS = {
@@ -328,6 +330,37 @@ def test_persisted_root_reattach_stdio_and_http(tmp_path, ctxs):
     assert ok(S.status(h))["repo"] is None
     refused(S.text_edit(h, "n.txt", "alpha", "x"), "no_active_repo")
     assert ok(S.text_edit(h, "n.txt", "alpha", "x", root=str(a)))["ok"] is True
+
+
+def test_reattach_attaches_the_embed_worker(tmp_path, ctxs, monkeypatch):
+    """A warm-open on a fresh connection must start the worker like a fresh activation (Q4)."""
+    a = mkrepo(tmp_path, "a", {"n.txt": "x\n"})
+    first = ctxs()
+    ok(S.activate_repo(first, str(a)))
+    first.close()
+
+    made: list[Any] = []
+
+    class FakeWorker:
+        def __init__(self, s, root, client):
+            self.pokes = 0
+            made.append(self)
+
+        def poke(self) -> None:
+            self.pokes += 1
+
+        def close(self) -> None:
+            pass
+
+    monkeypatch.setattr(embedder, "from_env", lambda: object())
+    monkeypatch.setattr(embed_worker, "EmbedWorker", FakeWorker)
+
+    fresh = ctxs()
+    assert ok(S.status(fresh))["repo"] == str(a.resolve())
+    entry = mcp_session._shared[str(a.resolve())]
+    assert isinstance(entry.repo.embed, FakeWorker)
+    assert entry.repo.embed.pokes == 1
+    assert len(made) == 1
 
 
 def test_stale_persisted_root_pruned(tmp_path, ctxs):

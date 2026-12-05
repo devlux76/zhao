@@ -27,7 +27,7 @@ from typing import Any
 from mcp.server.mcpserver import Context
 from mcp.types import CallToolResult, TextContent
 
-from zhao import embed_worker, embedder, indexer, journal, nav, paths, plugins, store
+from zhao import indexer, journal, nav, paths, plugins, store
 from zhao.plugins import PackRegistry
 
 _ACTIVE_KEY = "zhao_active"
@@ -214,9 +214,11 @@ def _reattach(
         except BaseException:
             store.close_store(graph)
             raise
-        repo = nav.Repo(
-            store=graph, root=root, store_path=store_path, journal_path=journal_path,
-            rebuilt=rebuilt, recovered=recovered, index=report,
+        repo = nav.attach_embedder(
+            nav.Repo(
+                store=graph, root=root, store_path=store_path, journal_path=journal_path,
+                rebuilt=rebuilt, recovered=recovered, index=report,
+            )
         )
         _shared[key] = _SharedRepo(repo)
     _bind_connection(ctx, state, key)
@@ -351,10 +353,6 @@ def activate(
             repo = nav.activate_repo(
                 root, state_dir=resolved_state, pack_registry=pack_registry
             )
-            client = embedder.from_env()
-            if client is not None:
-                repo.embed = embed_worker.EmbedWorker(repo.store, repo.root, client)
-                repo.embed.poke()
             entry = _SharedRepo(repo)
             _shared[key] = entry
         repo = entry.repo
