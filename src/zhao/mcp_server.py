@@ -1,4 +1,4 @@
-"""Zhao MCP server: 24 language-neutral tools over stdio (default) or ``--http``.
+"""Zhao MCP server: 25 language-neutral tools over stdio (default) or ``--http``.
 
 Imports strictly downward (``mcp_session`` -> core modules). Every repo-scoped
 call runs under the shared repo's ``RLock`` so concurrent HTTP sessions never
