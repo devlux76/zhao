@@ -35,6 +35,7 @@ from zhao.indexer import index_paths, index_repo, stale_files, walk_repo_stats
 from zhao.store import (
     STORE_SCHEMA_VERSION,
     StoreLockedError,
+    _rebuild_reason,
     close_store,
     open_store,
     rows,
@@ -565,6 +566,15 @@ def test_store_schema_mismatch_and_corrupt_rebuild_preserve_journal(tmp_path: Pa
         assert journal_path.read_bytes() == journal_bytes
     finally:
         close_store(recovered)
+
+
+def test_extension_unavailable_is_not_a_corrupt_store() -> None:
+    """An offline/missing extension must not quarantine a healthy existing store (Q1)."""
+    for name in ("FTS", "vector"):
+        exc = RuntimeError(
+            f"Ladybug {name} extension unavailable (offline or load failure): boom"
+        )
+        assert _rebuild_reason(exc, True) == (None, None)
 
 
 def test_store_lock_timeout_carries_diagnostic_detail(tmp_path: Path):

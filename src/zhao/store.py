@@ -650,7 +650,7 @@ def _rebuild_reason(exc: BaseException, existed_before: bool) -> tuple[str | Non
         return "storage_version_mismatch", None
     if "wal" in msg and "corrupt" in msg:
         return "corrupted_wal", None
-    if existed_before and isinstance(exc, RuntimeError) and "fts extension unavailable" not in msg:
+    if existed_before and isinstance(exc, RuntimeError) and "extension unavailable" not in msg:
         return "corrupted_store", None
     return None, None
 
