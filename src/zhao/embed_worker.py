@@ -58,7 +58,7 @@ class EmbedWorker:
                 self._wake.clear()
                 self._pending = False
                 self._running = True
-            outcome = _run_sync(self._s, self._root, self.client)
+            outcome = _run_sync(self._s, self._root, self.client, self._stop)
             with self._lock:
                 self._running = False
                 self._last = outcome
@@ -67,9 +67,11 @@ class EmbedWorker:
                     self._idle.set()
 
 
-def _run_sync(s: store.GraphStore, root: Path, client: embedder.Embedder) -> dict[str, Any]:
+def _run_sync(
+    s: store.GraphStore, root: Path, client: embedder.Embedder, stop: threading.Event
+) -> dict[str, Any]:
     try:
-        return {"result": embed_index.sync(s, root, client)}
+        return {"result": embed_index.sync(s, root, client, stop=stop)}
     except embedder.EmbeddingError as exc:
         return {"error": {"code": exc.code, "message": str(exc)}}
     except Exception as exc:  # the worker thread must survive any sync failure

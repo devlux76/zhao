@@ -292,7 +292,11 @@ def status_repo(
 
 
 def _release(key: str) -> None:
-    """Drop one session's claim on a shared repo; close it at refcount zero."""
+    """Drop one session's claim on a shared repo; close it at refcount zero.
+
+    The repo closes outside ``_LOCK``: closing stops the worker thread, which can
+    wait for an in-flight embed batch, and must not block every other session.
+    """
     with _LOCK:
         entry = _shared.get(key)
         if entry is None:
@@ -301,7 +305,7 @@ def _release(key: str) -> None:
         if entry.refs > 0:
             return
         del _shared[key]
-        entry.repo.close()
+    entry.repo.close()
 
 
 def _release_connection(state: dict[str, Any]) -> None:

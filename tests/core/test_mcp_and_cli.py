@@ -355,7 +355,7 @@ def test_refcounted_shared_handle(tmp_path):
     c2.close()
     assert str(a.resolve()) not in mcp_session._shared
 
-def test_release_closes_under_registry_lock(tmp_path, monkeypatch):
+def test_release_closes_outside_registry_lock(tmp_path, monkeypatch):
     a = mkrepo(tmp_path, "a", {"n.txt": "x\n"})
     c = Ctx()
     ok(S.activate_repo(c, str(a)))
@@ -368,7 +368,7 @@ def test_release_closes_under_registry_lock(tmp_path, monkeypatch):
 
     monkeypatch.setattr(nav.Repo, "close", probe)
     c.close()
-    assert observed == [True]
+    assert observed == [False]
     assert str(a.resolve()) not in mcp_session._shared
 
 

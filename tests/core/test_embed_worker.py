@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import threading
 from collections.abc import Iterator
 
 import pytest
@@ -68,3 +69,41 @@ def test_close_stops_the_thread(tmp_path, endpoint) -> None:
     worker.close()
 
     assert not worker._thread.is_alive()
+
+
+def test_close_interrupts_a_slow_sync_between_batches(tmp_path) -> None:
+    """close() must stop after the in-flight batch, not run every remaining one (Q3)."""
+    s, _ = store.open_store(tmp_path / "g")
+    root = tmp_path / "repo"
+    root.mkdir()
+    names = [f"f{i}" for i in range(embedder.BATCH + 1)]
+    source = b"".join(f"function {name}() {{ return 1 }}\n".encode() for name in names)
+    index(s, root, source, names)
+
+    class SlowFirstBatch:
+        def __init__(self) -> None:
+            self.started = threading.Event()
+            self.release = threading.Event()
+            self.calls = 0
+
+        def documents(self, items):
+            self.calls += 1
+            if self.calls == 1:
+                self.started.set()
+                self.release.wait(10)
+            return [[1.0, 0.0, 0.0] for _ in items]
+
+    slow = SlowFirstBatch()
+    worker = embed_worker.EmbedWorker(s, root, slow)  # type: ignore[arg-type]
+    try:
+        worker.poke()
+        assert slow.started.wait(10)
+        closer = threading.Thread(target=worker.close)
+        closer.start()
+        assert worker._stop.wait(10)
+        slow.release.set()
+        closer.join(10)
+        assert not closer.is_alive()
+        assert slow.calls == 1
+    finally:
+        worker.close()
