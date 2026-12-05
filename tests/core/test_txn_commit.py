@@ -216,6 +216,50 @@ def test_reindex_inside_commit_gap_refuses_commit(tmp_path: Path, monkeypatch):
         repo.close()
 
 
+def test_apply_batch_delete_reindex_inside_commit_gap_refuses_commit(tmp_path: Path, monkeypatch):
+    repo, reg = _open(tmp_path)
+    try:
+        real_prepare = tx_commit.prepare_commit
+
+        def caller_then_reindex(*args, **kwargs):
+            # A new caller lands in another file and a reindex publishes it after the batch is planned.
+            (tmp_path / "repo" / "b.demo").write_text("def bar():\n    call(foo)\n    return 0\n", encoding="utf-8")
+            indexer.index_repo(tmp_path / "repo", repo.store, pack_registry=reg)
+            return real_prepare(*args, **kwargs)
+
+        monkeypatch.setattr(tx_commit, "prepare_commit", caller_then_reindex)
+        res = tx.apply_batch(repo, [
+            {"op": "delete", "path": "a.demo", "name_path": "foo", "force": False},
+        ], apply=True, pack_registry=reg)
+        assert res["ok"] is False and res["applied"] is False
+        assert res["error"]["code"] == "stale_revision"
+        assert res["error"]["reason"] == "history_truncated"
+        assert _disk(tmp_path, "a.demo") == A_SRC
+    finally:
+        repo.close()
+
+
+def test_delete_reindex_inside_commit_gap_refuses_commit(tmp_path: Path, monkeypatch):
+    repo, reg = _open(tmp_path)
+    try:
+        real_prepare = tx_commit.prepare_commit
+
+        def caller_then_reindex(*args, **kwargs):
+            # A new caller lands in another file and a reindex publishes it after the delete is planned.
+            (tmp_path / "repo" / "b.demo").write_text("def bar():\n    call(foo)\n    return 0\n", encoding="utf-8")
+            indexer.index_repo(tmp_path / "repo", repo.store, pack_registry=reg)
+            return real_prepare(*args, **kwargs)
+
+        monkeypatch.setattr(tx_commit, "prepare_commit", caller_then_reindex)
+        res = tx.delete(repo, "a.demo", "foo", apply=True, pack_registry=reg)
+        assert res["ok"] is False and res["applied"] is False
+        assert res["error"]["code"] == "stale_revision"
+        assert res["error"]["reason"] == "history_truncated"
+        assert _disk(tmp_path, "a.demo") == A_SRC
+    finally:
+        repo.close()
+
+
 def test_refused_multi_file_stage_writes_nothing(tmp_path: Path, monkeypatch):
     monkeypatch.setenv("ZHAO_TX_MAX_BYTES", "40")
     repo, reg = _open(tmp_path)

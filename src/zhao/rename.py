@@ -620,6 +620,7 @@ def apply_rename(
     """Apply a graph-checked cross-file symbol rename atomically."""
     reg = plugins.registry() if pack_registry is None else pack_registry
     base_gen = repo.store._gen
+    epoch = repo.store.epoch
     plan, err = _plan_rename(repo, path, name_path, new_name, revision, strict, reg, applied_key=True)
     if err is not None or plan is None:
         return err  # type: ignore[return-value]
@@ -631,6 +632,7 @@ def apply_rename(
         repo, plans, apply=True, check=check, pack_registry=reg,
         extra={"sites": plan.sites, "warnings": plan.uncertainty, "uncertainty": plan.uncertainty, "candidates": []},
         base_gen=base_gen,
+        expected_epoch=epoch,
         read_paths=sorted(plan.sources),
         read_names={committer.leaf(name_path), new_name},
     )

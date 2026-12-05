@@ -493,6 +493,7 @@ def _run_structural(
         reg = plugins.registry() if pack_registry is None else pack_registry
         snap = store.current_snapshot(repo.store)
         base_gen = ((snap.gen if snap is not None else repo.store._gen) if read_names else None)
+        epoch = repo.store.epoch
         try:
             rel, disk_path = paths.resolve_target(repo.root, path)
         except paths.OutsideRepoError as exc:
@@ -510,7 +511,7 @@ def _run_structural(
         plan = PlannedWrite(rel, source, post, expected_revision=live_rev)
     return tx_commit.commit_plan(
         repo, [plan], apply=apply, check=check, pack_registry=reg, extra={"revision": live_rev},
-        base_gen=base_gen, read_names=read_names,
+        base_gen=base_gen, read_names=read_names, expected_epoch=epoch,
     )
 
 
@@ -766,10 +767,11 @@ def apply_batch(
         base_gen = (
             (snap.gen if snap is not None else repo.store._gen) if deleted else None
         )
+        epoch = repo.store.epoch
     reg = plugins.registry() if pack_registry is None else pack_registry
     return tx_commit.commit_plan(
         repo, plans, apply=apply, check=check, pack_registry=reg,
-        base_gen=base_gen, read_names=deleted,
+        base_gen=base_gen, read_names=deleted, expected_epoch=epoch,
     )
 
 
