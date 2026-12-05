@@ -24,7 +24,7 @@ from tests.core.test_architecture_gates import REPO, _build_wheel
 
 pytestmark = pytest.mark.skipif(shutil.which("uv") is None, reason="uv required")
 
-TOOL_COUNT = 23
+TOOL_COUNT = 24
 
 
 @pytest.fixture(scope="module")

@@ -1,0 +1,225 @@
+"""Task-scoped reading list: seeds, personalized PageRank walk, budgeted pack (spec section 5)."""
+
+from __future__ import annotations
+
+import re
+from typing import Any
+
+from zhao import embedder, nav, plugins, store, vectors
+
+_IDENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]{2,}")
+_MAX_IDENTIFIERS = 20
+_DAMPING = 0.85
+_ITERATIONS = 20
+_HOPS = 3
+_MIN_SIMILARITY = 0.25
+_UNRESOLVED_WEIGHT = 0.5
+_FULL_SHARE = 0.6
+_EDGE_QUERY = (
+    "MATCH (caller:Symbol)<-[:IN_SYMBOL]-(r:Ref)-[:USES]->(callee:Symbol) "
+    "WHERE caller.id IN $ids OR callee.id IN $ids "
+    "RETURN caller.id, callee.id, coalesce(r.resolved, true)"
+)
+
+
+def trail(
+    repo: nav.Repo, task: str, *, budget: int = 4000, files: list[str] | None = None,
+    names: list[str] | None = None, client: embedder.Embedder | None = None, k: int = 12,
+    pack_registry: plugins.PackRegistry | None = None,
+) -> dict[str, Any]:
+    """Rank the definitions relevant to ``task`` and pack them into ``budget`` tokens."""
+    reg = plugins.registry() if pack_registry is None else pack_registry
+    client = client if client is not None else (repo.embed.client if repo.embed else None)
+    with store.read_view(repo.store):
+        vector = _query_vector(client, task)
+        seeds = {
+            "files": _file_seeds(repo, files or []),
+            "names": _name_seeds(repo, names or [], reg),
+            "identifiers": _name_seeds(repo, _identifiers(task), reg),
+            "vector": _vector_seeds(repo, vector, k),
+        }
+        seed_ids = {sid for group in seeds.values() for sid in group}
+        scores = _walk(repo, seed_ids, vector) if seed_ids else {}
+        ranked = sorted(scores.items(), key=lambda pair: -pair[1])
+        text, items = _pack(repo, ranked, budget)
+        counts = vectors.counts(repo.store, embedder.CONTRACT)
+    return {
+        "trail": text,
+        "items": items,
+        "seeds": seeds,
+        "embedded": {"done": counts["embedded"], "total": counts["total"]},
+        "mode": "hybrid" if vector is not None else "names-only",
+    }
+
+
+def _query_vector(client: embedder.Embedder | None, task: str) -> list[float] | None:
+    if client is None:
+        return None
+    try:
+        return client.query(task)
+    except embedder.EmbeddingError:
+        return None
+
+
+def _identifiers(task: str) -> list[str]:
+    return list(dict.fromkeys(_IDENT.findall(task)))[:_MAX_IDENTIFIERS]
+
+
+def _file_seeds(repo: nav.Repo, files: list[str]) -> list[int]:
+    paths = [nav._resolve(repo, path)[0] for path in files]
+    if not paths:
+        return []
+    rows = store.rows(
+        repo.store,
+        "MATCH (f:File)-[:DEFINES]->(s:Symbol) WHERE f.path IN $paths RETURN s.id ORDER BY s.id",
+        {"paths": paths},
+    )
+    return [int(row[0]) for row in rows]
+
+
+def _name_seeds(repo: nav.Repo, names: list[str], reg: plugins.PackRegistry) -> list[int]:
+    return list(dict.fromkeys(sid for name in names for sid in nav._matching_ids(repo, name, reg)))
+
+
+def _vector_seeds(repo: nav.Repo, vector: list[float] | None, k: int) -> list[int]:
+    if vector is None:
+        return []
+    return [sid for sid, _ in vectors.nearest(repo.store, embedder.CONTRACT, vector, k)]
+
+
+def _walk(repo: nav.Repo, seed_ids: set[int], vector: list[float] | None) -> dict[int, float]:
+    adj = _neighbourhood(repo, seed_ids)
+    scores = _ppr(adj, seed_ids)
+    if vector is None:
+        return scores
+    return _weigh_by_similarity(repo, scores, seed_ids, vector)
+
+
+def _neighbourhood(repo: nav.Repo, seed_ids: set[int]) -> dict[int, dict[int, float]]:
+    """Undirected call-edge graph within ``_HOPS`` hops of the seeds."""
+    adj: dict[int, dict[int, float]] = {sid: {} for sid in seed_ids}
+    frontier = set(seed_ids)
+    for _ in range(_HOPS):
+        rows = store.rows(repo.store, _EDGE_QUERY, {"ids": sorted(frontier)})
+        fresh: set[int] = set()
+        for caller, callee, resolved in rows:
+            weight = 1.0 if resolved else _UNRESOLVED_WEIGHT
+            for a, b in ((caller, callee), (callee, caller)):
+                if b not in adj:
+                    fresh.add(b)
+                adj.setdefault(a, {})[b] = max(adj.get(a, {}).get(b, 0.0), weight)
+                adj.setdefault(b, {})
+        frontier = fresh
+    return adj
+
+
+def _ppr(adj: dict[int, dict[int, float]], seed_ids: set[int]) -> dict[int, float]:
+    """Personalized PageRank with a uniform restart over the seeds."""
+    restart = {n: (1 / len(seed_ids) if n in seed_ids else 0.0) for n in adj}
+    out = {n: sum(nbrs.values()) for n, nbrs in adj.items()}
+    score = dict(restart)
+    for _ in range(_ITERATIONS):
+        dangling = sum(score[n] for n in adj if out[n] == 0)
+        nxt = {n: (1 - _DAMPING + _DAMPING * dangling) * restart[n] for n in adj}
+        for n, nbrs in adj.items():
+            if out[n] == 0:
+                continue
+            for m, weight in nbrs.items():
+                nxt[m] += _DAMPING * score[n] * weight / out[n]
+        score = nxt
+    return score
+
+
+def _weigh_by_similarity(
+    repo: nav.Repo, scores: dict[int, float], seed_ids: set[int], vector: list[float]
+) -> dict[int, float]:
+    """Scale non-seed scores by cosine similarity; drop those below the cutoff.
+
+    Non-seeds without a stored vector are kept unweighted.
+    """
+    others = [sid for sid in scores if sid not in seed_ids]
+    sims = _similarities(repo, others, vector)
+    weighed: dict[int, float] = {}
+    for sid, score in scores.items():
+        sim = None if sid in seed_ids else sims.get(sid)
+        if sim is None:
+            weighed[sid] = score
+        elif sim >= _MIN_SIMILARITY:
+            weighed[sid] = score * sim
+    return weighed
+
+
+def _similarities(repo: nav.Repo, ids: list[int], vector: list[float]) -> dict[int, float]:
+    if not ids:
+        return {}
+    rows = store.rows(
+        repo.store,
+        "MATCH (e:Embedding) WHERE e.symbol_id IN $ids AND e.contract = $c "
+        "RETURN e.symbol_id, e.vec",
+        {"ids": ids, "c": embedder.CONTRACT},
+    )
+    return {int(sid): sum(a * b for a, b in zip(vec, vector)) for sid, vec in rows}
+
+
+def _pack(
+    repo: nav.Repo, ranked: list[tuple[int, float]], budget: int
+) -> tuple[str, list[dict[str, Any]]]:
+    """Full bodies up to 60% of the char budget, then signatures; no line emitted twice."""
+    limit = budget * 4
+    full_cut = limit * _FULL_SHARE
+    records = _records(repo, [sid for sid, _ in ranked])
+    parts: list[str] = []
+    items: list[dict[str, Any]] = []
+    full_ranges: dict[str, list[tuple[int, int]]] = {}
+    used = 0
+    for rank, (sid, _) in enumerate(ranked, start=1):
+        if sid not in records:
+            continue
+        rec, source = records[sid]
+        start, end = _line(source, rec["start_byte"]), _line(source, rec["end_byte"])
+        if _overlaps(full_ranges.get(rec["file"], []), start, end):
+            continue
+        forms = [("full", _body(source, rec))] if used < full_cut else []
+        entries = [(form, f"{rec['file']}:{start}-{end}\n{body}\n")
+                   for form, body in [*forms, ("signature", rec["signature"])] if body]
+        fitting = [(form, entry) for form, entry in entries if used + len(entry) <= limit]
+        if not fitting:
+            continue
+        form, entry = fitting[0]
+        if form == "full":
+            full_ranges.setdefault(rec["file"], []).append((start, end))
+        parts.append(entry)
+        used += len(entry)
+        items.append({
+            "name_path": rec["name_path"], "file": rec["file"], "start": start,
+            "end": end, "form": form, "rank": rank,
+        })
+    return "".join(parts), items
+
+
+def _records(repo: nav.Repo, ids: list[int]) -> dict[int, tuple[dict[str, Any], bytes | None]]:
+    rows = store.rows(
+        repo.store, f"MATCH (s:Symbol) WHERE s.id IN $ids RETURN {nav._SYMBOL_COLS}", {"ids": ids}
+    )
+    sources: dict[str, bytes | None] = {}
+    found: dict[int, tuple[dict[str, Any], bytes | None]] = {}
+    for row in rows:
+        if row[1] not in sources:
+            sources[row[1]] = nav._read_source_or_none(repo, row[1])
+        rec = nav._record(row, sources[row[1]])
+        found[rec["id"]] = (rec, sources[row[1]])
+    return found
+
+
+def _body(source: bytes | None, rec: dict[str, Any]) -> str:
+    if source is None:
+        return ""
+    return source[rec["start_byte"]:rec["end_byte"]].decode("utf-8", "replace")
+
+
+def _line(source: bytes | None, offset: int) -> int:
+    return 1 if source is None else source.count(b"\n", 0, offset) + 1
+
+
+def _overlaps(ranges: list[tuple[int, int]], start: int, end: int) -> bool:
+    return any(lo <= end and start <= hi for lo, hi in ranges)
