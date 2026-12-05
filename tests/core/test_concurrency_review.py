@@ -140,6 +140,17 @@ def test_rows_under_writer_lock_do_not_use_reader_pool(tmp_path: Path, monkeypat
         repo.close()
 
 
+def test_rows_tolerates_a_lock_without_is_owned(tmp_path, monkeypatch):
+    reg = _registry(TxDemoPack())
+    repo = _activate(tmp_path, {"a.demo": A_SRC}, reg)
+    monkeypatch.setattr(repo.store, "writer_lock", threading.Lock())
+    try:
+        got = store.rows(repo.store, "MATCH (s:Symbol) RETURN s.name_path")
+        assert sorted(r[0] for r in got) == ["bar", "foo"]
+    finally:
+        repo.close()
+
+
 def test_reader_pool_get_times_out_busy(tmp_path: Path):
     reg = _registry(TxDemoPack())
     repo = _activate(tmp_path, {"a.demo": A_SRC}, reg)

@@ -439,10 +439,14 @@ def rows(store: GraphStore, query: str, params: dict[str, Any] | None = None) ->
     without the writer lock), so it reads the latest committed state there instead of
     waiting for a pooled reader while every other writer queues behind it.
     """
+    # ``_is_owned`` is a CPython RLock detail: an injected lock may not expose it.
+    # Without the probe we cannot know this thread holds the section, so take the
+    # pooled reader (safe, just potentially slower) instead of raising for every call.
+    owns = getattr(store.writer_lock, "_is_owned", None)
     if (
         getattr(store._tls, "mode", None) is None
         and store.readers is not None
-        and not store.writer_lock._is_owned()  # type: ignore[attr-defined]
+        and not (owns() if callable(owns) else False)
     ):
         with read_view(store):
             return _collect_rows(current_conn(store), query, params)
