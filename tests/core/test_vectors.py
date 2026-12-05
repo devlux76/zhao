@@ -70,6 +70,29 @@ def test_adopt_reuses_vectors_of_moved_definitions(tmp_path) -> None:
     assert vectors.adopt(s, C, {after["f"]: "hash-f"}) == []
 
 
+def test_index_write_deletes_vectors_of_removed_definitions(tmp_path) -> None:
+    s, _ = store.open_store(tmp_path / "g")
+    ids = put(s, "a.ts", ["keep", "gone"])
+    vectors.upsert(s, C, [(sid, name, unit(name)) for name, sid in ids.items()])
+    assert vectors.counts(s, C) == {"total": 2, "embedded": 2}
+
+    kept = put(s, "a.ts", ["keep"])
+
+    assert kept["keep"] == ids["keep"]
+    assert vectors.counts(s, C) == {"total": 1, "embedded": 1}
+    assert [sid for sid, _ in vectors.nearest(s, C, unit("gone"), 5)] == [ids["keep"]]
+
+
+def test_remove_file_deletes_its_vectors(tmp_path) -> None:
+    s, _ = store.open_store(tmp_path / "g")
+    ids = put(s, "a.ts", ["f", "g"])
+    vectors.upsert(s, C, [(sid, name, unit(name)) for name, sid in ids.items()])
+
+    store.remove_file(s, "a.ts")
+
+    assert vectors.counts(s, C) == {"total": 0, "embedded": 0}
+
+
 def test_counts_and_prune(tmp_path) -> None:
     s, _ = store.open_store(tmp_path / "g")
     ids = put(s, "a.ts", ["a", "b", "c"])
@@ -80,8 +103,13 @@ def test_counts_and_prune(tmp_path) -> None:
         s, C, expected={ids["a"]: "a", ids["b"]: "stale", ids["c"]: "c"}
     ) == {"total": 3, "embedded": 2, "current": 1}
 
+    # Rewriting the file deletes the vectors of the definitions it drops.
     put(s, "a.ts", ["c"])
-    assert vectors.prune(s) == 2
+    assert vectors.counts(s, C) == {"total": 1, "embedded": 0}
+    # ``prune`` remains the backstop for a vector orphaned some other way (a
+    # store written before eager deletion, or an interrupted sync).
+    vectors.upsert(s, C, [(2**62, "ghost", unit("ghost"))])
+    assert vectors.prune(s) == 1
     assert vectors.counts(s, C) == {"total": 1, "embedded": 0}
 
 

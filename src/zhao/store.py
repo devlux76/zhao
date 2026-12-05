@@ -975,6 +975,12 @@ def replace_file(
             for cache in (store._file_cache, store._ref_cache, store._meta_cache, store._defs_cache):
                 if cache is not None:
                     cache.pop(path, None)
+            old_symbols = rows(
+                store,
+                "MATCH (f:File {path: $p})-[:DEFINES]->(s:Symbol) "
+                "RETURN s.id, s.name_path, coalesce(s.sig_hash, '')",
+                {"p": path},
+            )
             conn.execute(
                 "MATCH (f:File {path: $p})-[:DEFINES]->(s:Symbol)<-[:USES]-(r:Ref) "
                 "WHERE r.file <> $p SET r.resolved = false",
@@ -1033,6 +1039,26 @@ def replace_file(
                         "MATCH (f:File {path: $p}), (s:Symbol {id: $id}) CREATE (f)-[:DEFINES]->(s)",
                         {"p": path, "id": sid},
                     )
+            # Deleted definitions take their vectors with them. A definition that
+            # merely moved keeps its name and header hash, so `adopt` can still copy
+            # its vector before the next sync re-embeds anything.
+            keep = {
+                (
+                    s.name_path,
+                    hashlib.sha256(source[s.start_byte : s.body_start]).hexdigest()
+                    if source is not None
+                    else "",
+                )
+                for s in symbols
+            }
+            gone = [
+                int(old_id) for old_id, name_path, sig_hash in old_symbols
+                if (name_path, sig_hash) not in keep
+            ]
+            if gone:
+                conn.execute(
+                    "MATCH (e:Embedding) WHERE e.symbol_id IN $ids DELETE e", {"ids": gone}
+                )
             rids = [ref_id(path, r) for r in refs]
             if refs:
                 conn.execute(
@@ -1099,6 +1125,14 @@ def remove_file(store: GraphStore, path: str) -> None:
         for cache in (store._file_cache, store._ref_cache, store._meta_cache, store._defs_cache):
             if cache is not None:
                 cache.pop(path, None)
+        old_ids = [
+            int(row[0])
+            for row in rows(
+                store,
+                "MATCH (f:File {path: $p})-[:DEFINES]->(s:Symbol) RETURN s.id",
+                {"p": path},
+            )
+        ]
         conn.execute(
             "MATCH (f:File {path: $p})-[:DEFINES]->(s:Symbol)<-[:USES]-(r:Ref) "
             "WHERE r.file <> $p SET r.resolved = false",
@@ -1107,6 +1141,10 @@ def remove_file(store: GraphStore, path: str) -> None:
         conn.execute(
             "MATCH (f:File {path: $p})-[:DEFINES]->(s:Symbol) DETACH DELETE s", {"p": path}
         )
+        if old_ids:
+            conn.execute(
+                "MATCH (e:Embedding) WHERE e.symbol_id IN $ids DELETE e", {"ids": old_ids}
+            )
         conn.execute("MATCH (r:Ref {file: $f}) DETACH DELETE r", {"f": path})
         conn.execute("MATCH (f:File {path: $p})-[e:IMPORTS]->() DELETE e", {"p": path})
         conn.execute("MATCH (f:File {path: $p}) DETACH DELETE f", {"p": path})

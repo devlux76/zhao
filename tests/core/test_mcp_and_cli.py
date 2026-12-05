@@ -167,6 +167,65 @@ def test_embedding_status_is_unconfigured_without_embed_url(tmp_path, ctxs, monk
     assert "worker" not in body
 
 
+def test_embedding_status_probes_health_without_holding_the_read_view(tmp_path, ctxs):
+    """embedding_status reports the contract probe, healthy or broken (Q8)."""
+    root = mkrepo(tmp_path, "r", {"a.txt": "x\n"})
+    c = ctxs()
+    ok(S.activate_repo(c, str(root)))
+    repo = mcp_session._shared[str(root.resolve())].repo
+
+    class FakeClient:
+        url = "http://embed"
+        model = "m"
+
+        def __init__(self, healthy: bool) -> None:
+            self.healthy = healthy
+
+        def check(self) -> dict[str, object]:
+            if not self.healthy:
+                raise embedder.EmbeddingError("contract", "bad dims")
+            return {
+                "url": self.url, "model": self.model, "contract": embedder.CONTRACT,
+                "dims": embedder.DIMS,
+            }
+
+    class FakeEmbed:
+        def __init__(self, client: FakeClient) -> None:
+            self.client = client
+
+        def state(self) -> dict[str, object]:
+            return {"running": False}
+
+        def close(self) -> None:
+            pass
+
+    repo.embed = FakeEmbed(FakeClient(True))  # type: ignore[assignment]
+    try:
+        healthy = ok(S.embedding_status(c))
+        assert healthy["health"] == {
+            "ok": True, "url": "http://embed", "model": "m",
+            "contract": embedder.CONTRACT, "dims": embedder.DIMS,
+        }
+
+        repo.embed = FakeEmbed(FakeClient(False))  # type: ignore[assignment]
+        broken = ok(S.embedding_status(c))
+        assert broken["health"] == {"ok": False, "code": "contract", "message": "bad dims"}
+    finally:
+        repo.embed = None
+
+
+def test_status_reports_embedding_counts(tmp_path, ctxs, monkeypatch):
+    monkeypatch.delenv("ZHAO_EMBED_URL", raising=False)
+    plugins.reset_registry(PackRegistry(packs={"txdemo": TxDemoPack()}))
+    root = mkrepo(tmp_path, "repo", {"a.demo": "def f():\n    return 1\n"})
+    c = ctxs()
+    ok(S.activate_repo(c, str(root)))
+
+    body = ok(S.status(c))
+
+    assert body["embeddings"] == {"total": 1, "embedded": 0}
+
+
 def test_trail_tool_is_names_only_without_embedder(tmp_path, ctxs, monkeypatch):
     monkeypatch.delenv("ZHAO_EMBED_URL", raising=False)
     root = tmp_path / "repo"

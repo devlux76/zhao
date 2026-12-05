@@ -314,7 +314,15 @@ def reindex(ctx: Context, root: str | None = None) -> CallToolResult:
     description="Embedding worker state and vector counts for the active repo.",
 )
 def embedding_status(ctx: Context, root: str | None = None) -> CallToolResult:
-    def go(r: nav.Repo) -> dict[str, Any]:
+    def prepare(r: nav.Repo) -> dict[str, Any] | None:
+        if r.embed is None:
+            return None
+        try:
+            return {"ok": True, **r.embed.client.check()}
+        except embedder.EmbeddingError as exc:
+            return {"ok": False, "code": exc.code, "message": str(exc)}
+
+    def go(r: nav.Repo, health: dict[str, Any] | None) -> dict[str, Any]:
         _, expected, _ = embed_index.wanted(r.store, r.root)
         counts = vectors.counts(r.store, embedder.CONTRACT, expected=expected)
         if r.embed is None:
@@ -322,9 +330,10 @@ def embedding_status(ctx: Context, root: str | None = None) -> CallToolResult:
         return {
             "configured": True, "url": r.embed.client.url, "model": r.embed.client.model,
             "contract": embedder.CONTRACT, "counts": counts, "worker": r.embed.state(),
+            "health": health,
         }
 
-    return _run(ctx, root, go, read=True)
+    return _run(ctx, root, go, read=True, prepare=prepare)
 
 
 # --- write & undo tools ------------------------------------------------------

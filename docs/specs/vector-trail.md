@@ -93,7 +93,7 @@ class VectorStore(Protocol):
 Ladybug implementation (default):
 
 - Node table `Embedding(symbol_id INT64 PRIMARY KEY, contract STRING,
-  text_hash STRING, vec FLOAT[768])` and rel `EMBEDS(FROM Embedding TO Symbol)`.
+  text_hash STRING, vec FLOAT[768])`, joined to `Symbol` by `symbol_id`.
   A separate table, not a `Symbol` column, so re-indexing a file does not throw
   away vectors whose text did not change, and graph-only stores stay small.
 - Index `CREATE_VECTOR_INDEX('Embedding', 'embedding_vec', 'vec', metric := 'cosine')`.
@@ -124,9 +124,12 @@ Ladybug implementation (default):
 1. **Seeds:** symbols in named files and names; identifiers found in the task
    text (error output, stack traces, test names) resolved through FTS; then the
    `k` nearest definitions to the task by vector search.
-2. **Walk:** personalized PageRank from the seeds over `USES`/`CALLS`/
-   `DEFINES`/`IMPORTS` edges within 3 hops; each non-seed node is weighted by
-   its similarity to the task and dropped below 0.25; unresolved edges count 0.5.
+2. **Walk:** personalized PageRank from the seeds over resolved symbol→symbol
+   `USES` edges (a `Ref` inside a caller's body pointing at the callee) within
+   3 hops. File-level `IMPORTS` are not walked as separate edges, so a file
+   that merely imports a module without referencing a definition is not
+   reached. Each non-seed node is weighted by its similarity to the task and
+   dropped below 0.25; unresolved edges count 0.5.
 3. **Pack:** highest-ranked definitions in full (up to 60% of the budget), the
    next as signatures, never the same line twice, each as
    `path:start-end` + source. Budget in tokens (chars/4 until a tokenizer).

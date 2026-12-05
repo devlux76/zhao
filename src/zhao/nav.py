@@ -255,6 +255,7 @@ def status(
         "unresolved": unresolved, "external": external,
         "stale": indexer.stale_files(repo.root, repo.store, pack_registry=reg),
         "packs": pack_view["packs"], "pack_errors": pack_view["pack_errors"],
+        "embeddings": vectors.counts(repo.store, embedder.CONTRACT),
     }
 
 

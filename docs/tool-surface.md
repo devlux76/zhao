@@ -186,9 +186,12 @@ tools: `ZHAO_READ_CONCURRENCY`, `ZHAO_WRITE_CONCURRENCY`,
   See [embeddings.md](embeddings.md).
 - **`reembed`** `{to_contract?, apply}` → resumable background re-embed for a
   model-contract migration ([embeddings.md](embeddings.md)).
-- **`embedding_status`** `{}` → provider, endpoint, contract version, health.
+- **`embedding_status`** `{}` → provider, endpoint, contract version, counts
+  `{total, embedded, current}`, worker state, and `health` from a contract probe
+  (`{ok: true, url, model, contract, dims}` or `{ok: false, code, message}`).
+  The probe runs before the read view, so a slow endpoint holds no reader slot.
 - **`activate_repo`** `{path}` / **`status`** `{}` → indexed files, langs,
-  freshness, last check, embedding state.
+  freshness, last check, and embedding counts (`embeddings: {total, embedded}`).
 
 ## 5. Worked session
 
