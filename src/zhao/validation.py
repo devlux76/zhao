@@ -49,5 +49,3 @@ def validate_bytes(
     extra_ok = extra.pop("ok", True)
     errors.extend(extra_errors)
     return {**extra, "ok": not errors and bool(extra_ok), "skipped": False, "errors": errors}
-
-
