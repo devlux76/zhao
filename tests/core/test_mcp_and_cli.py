@@ -30,6 +30,7 @@ TOOLS = {
     "diagnostics", "check", "reindex", "create_file", "replace_body", "insert_adjacent",
     "delete", "text_edit", "apply_batch", "rename", "undo",
     "begin_transaction", "transaction_status", "commit_transaction", "abort_transaction",
+    "embedding_status",
 }
 S = mcp_server
 
@@ -147,6 +148,21 @@ def test_cold_boot_status_and_tool_inventory(ctxs):
     assert body["surface"] == 2 and body["repo"] is None and body["roots"] == []
     assert body["packs"] == [] and body["pack_errors"] == [] and body["files"] == 0
     assert {t.name for t in asyncio.run(S.server.list_tools())} == TOOLS
+
+
+def test_embedding_status_is_unconfigured_without_embed_url(tmp_path, ctxs, monkeypatch):
+    monkeypatch.delenv("ZHAO_EMBED_URL", raising=False)
+    root = tmp_path / "repo"
+    root.mkdir()
+    (root / "a.txt").write_text("hello\n")
+    c = ctxs()
+    ok(S.activate_repo(c, str(root)))
+
+    body = ok(S.embedding_status(c))
+
+    assert body["configured"] is False
+    assert set(body["counts"]) == {"total", "embedded"}
+    assert "worker" not in body
 
 
 def test_activate_zero_packs_git_and_non_git(tmp_path, ctxs):

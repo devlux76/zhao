@@ -13,7 +13,7 @@ import hashlib
 import os
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Mapping, Sequence
+from typing import TYPE_CHECKING, Any, Mapping, Sequence
 
 import platformdirs
 
@@ -21,6 +21,9 @@ from zhao import fsio, indexer, journal, paths, plugins, store
 from zhao.indexer import IndexReport
 from zhao.plugins import PackRegistry
 from zhao.sdk import BODY_OK, CALL_REF_KIND, EXTERNAL_REF_KIND
+
+if TYPE_CHECKING:
+    from zhao.embed_worker import EmbedWorker
 
 STATE_DIR_ENV = "ZHAO_STATE_DIR"
 SIGNATURE_LIMIT = 240
@@ -54,9 +57,12 @@ class Repo:
     rebuilt: dict[str, Any] | None = None
     recovered: dict[str, Any] = field(default_factory=dict)
     index: IndexReport | None = None
+    embed: EmbedWorker | None = None
 
     def close(self) -> None:
-        """Close the graph store (SQLite undo handles are per-operation)."""
+        """Stop the embedding worker, then close the graph store."""
+        if self.embed is not None:
+            self.embed.close()
         store.close_store(self.store)
 
     def open_journal(self) -> journal.Journal:
