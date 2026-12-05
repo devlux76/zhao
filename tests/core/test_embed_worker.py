@@ -110,3 +110,36 @@ def test_close_interrupts_a_slow_sync_between_batches(tmp_path, monkeypatch) -> 
         assert slow.calls == 1
     finally:
         worker.close()
+
+
+class BlockedEmbedder:
+    """Holds one document call open until the test releases it."""
+
+    def __init__(self) -> None:
+        self.started = threading.Event()
+        self.release = threading.Event()
+
+    def documents(self, items):
+        self.started.set()
+        self.release.wait(10)
+        return [[1.0, 0.0, 0.0] for _ in items]
+
+
+def test_close_keeps_the_store_open_until_a_blocked_worker_exits(tmp_path) -> None:
+    """A join timeout must not close the store under a live worker; the worker closes it (M2)."""
+    s, root = make_repo(tmp_path)
+    client = BlockedEmbedder()
+    worker = embed_worker.EmbedWorker(s, root, client, close_timeout=0.1)  # type: ignore[arg-type]
+    worker.poke()
+    assert client.started.wait(10)
+
+    assert worker.close() is False
+    assert vectors.counts(s, embedder.CONTRACT) == {"total": 2, "embedded": 0}
+
+    client.release.set()
+    worker._thread.join(10)
+
+    assert not worker._thread.is_alive()
+    assert worker.state()["last"]["result"]["embedded"] == 0
+    with pytest.raises(RuntimeError):
+        store.rows(s, "MATCH (sym:Symbol) RETURN sym.id")

@@ -62,10 +62,9 @@ class Repo:
     embed: EmbedWorker | None = None
 
     def close(self) -> None:
-        """Stop the embedding worker, then close the graph store."""
-        if self.embed is not None:
-            self.embed.close()
-        store.close_store(self.store)
+        """Stop the embedding worker, then close the graph store unless the worker still owns it."""
+        if self.embed is None or self.embed.close():
+            store.close_store(self.store)
 
     def open_journal(self) -> journal.Journal:
         """Open this repo's undo journal for a write transaction."""
