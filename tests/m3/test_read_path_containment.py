@@ -27,7 +27,7 @@ def _read_forms(name: str) -> dict:
     return {"name_path": "add"} if name == "inspect" else {}
 
 
-_READS = ("outline", "inspect", "diagnostics")
+_READS = ("outline", "inspect", "diagnostics", "read")
 
 
 def test_write_output_round_trips_into_read_tools(tmp_path):

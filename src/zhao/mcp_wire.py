@@ -16,6 +16,9 @@ def _ok(payload) -> CallToolResult:
 
 
 _MESSAGES = {
+    "missing_file": "The file does not exist under the active root (read never consults the index).",
+    "not_a_file": "The path is a directory, not a regular file.",
+    "binary_file": "The file contains NUL bytes, so it is treated as binary and not read as text.",
     "no_active_repo": "No repo is active on this connection. Call activate_repo with the ABSOLUTE repo path first.",
     "unknown_target": "Target not found; error.detail says exactly what is missing. name_path is exact ('func', 'Class', 'Class/method'); text_edit find must match exactly. Re-read (outline/inspect/where) and retry.",
     "ambiguous_target": "name_path matches more than one symbol. Pick one of error.candidates.",

@@ -41,7 +41,8 @@ from zhao.journal import _read_image as _read_pre_image
 from zhao.packs import BODY_AMBIGUOUS, BODY_EMPTY, BODY_OK, pack_for_path, parse_source
 from zhao.diffs import _bytes_changed, _unified_diff  # noqa: F401 (re-exported)
 from zhao.edit_guard import (
-    compile_reason, is_python, new_compile_errors, prepare_replace, symbol_revision,
+    braced_splice_indent, compile_reason, is_python, new_compile_errors,
+    prepare_replace, symbol_revision,
 )
 from zhao.read import Repo, indexed_outline
 
@@ -354,8 +355,13 @@ def replace_splice(
     prep = prepare_replace(path, source, sym, code)
     if isinstance(prep, str):
         return source, _refusal(source, prep, candidates=_candidates(path, [sym]))
-    start, end, text, _mode = prep
-    return _splice(source, start, end, text, indent), None
+    start, end, text, mode = prep
+    ind = indent
+    if mode in ("body", "definition"):
+        derived = braced_splice_indent(path, source, sym, start, mode)
+        if derived is not None:
+            ind = derived
+    return _splice(source, start, end, text, ind), None
 
 
 def _store_dir(repo: Repo) -> Path:

@@ -15,6 +15,7 @@ from zhao.read import (
     impact,
     inspect_symbol,
     outline,
+    read_file,
     search,
     status,
     uses,
@@ -292,3 +293,65 @@ def test_diagnostics_clean(repo):
     d = diagnostics(repo, "pkg/core.py")
 
     assert d["parse_errors"] == []
+
+
+def test_read_file_returns_plain_content_and_revision(repo):
+    data = (repo.root / "pkg/core.py").read_bytes()
+    out = read_file(repo, "pkg/core.py")
+
+    assert out["path"] == "pkg/core.py"
+    assert out["content"] == data.decode()
+    assert out["revision"] == hashlib.sha256(data).hexdigest()
+    assert out["offset"] == 1
+    assert out["limit"] == 200
+    assert out["total_lines"] == len(data.decode().split("\n"))
+    assert out["returned_lines"] == out["total_lines"]
+    assert out["truncated"] is False
+    assert out["next_offset"] is None
+    assert out["size"] == len(data)
+
+
+def test_read_file_pages_with_offset_and_limit(repo):
+    lines = (repo.root / "pkg/core.py").read_bytes().decode().split("\n")
+
+    first = read_file(repo, "pkg/core.py", offset=1, limit=2)
+    assert first["returned_lines"] == 2
+    assert first["truncated"] is True
+    assert first["next_offset"] == 3
+    assert first["content"] == "\n".join(lines[:2])
+
+    second = read_file(repo, "pkg/core.py", offset=first["next_offset"], limit=2)
+    assert second["offset"] == 3
+    assert second["content"] == "\n".join(lines[2:4])
+    assert second["content"].startswith(lines[2])
+
+
+def test_read_file_reads_unindexed_text(repo):
+    note = repo.root / "README.md"
+    note.write_text("# Notes\n\nPlain text.\n", encoding="utf-8")
+
+    out = read_file(repo, "README.md")
+
+    # Not indexed (and not even git-tracked): read never consults the index.
+    assert out["content"] == "# Notes\n\nPlain text.\n"
+    assert out["revision"] == hashlib.sha256(note.read_bytes()).hexdigest()
+
+
+def test_read_file_refuses_missing_directory_and_binary(repo):
+    assert read_file(repo, "missing.py") == "missing_file"
+    assert read_file(repo, "pkg") == "not_a_file"
+
+    blob = repo.root / "blob.bin"
+    blob.write_bytes(b"abc\x00def")
+    assert read_file(repo, "blob.bin") == "binary_file"
+
+
+def test_read_file_keeps_crlf_bytes(repo):
+    data = b"alpha\r\nbeta\r\n"
+    (repo.root / "crlf.txt").write_bytes(data)
+
+    out = read_file(repo, "crlf.txt")
+
+    assert out["content"] == data.decode()
+    assert "\r" in out["content"]
+    assert out["revision"] == hashlib.sha256(data).hexdigest()
