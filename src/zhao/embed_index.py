@@ -2,9 +2,40 @@
 
 from __future__ import annotations
 
+import concurrent.futures
 import hashlib
+import os
 
 from zhao import embedder, fsio, paths, store, vectors
+
+CONCURRENCY_ENV = "ZHAO_EMBED_CONCURRENCY"
+BATCH_ENV = "ZHAO_EMBED_BATCH"
+
+
+def _env_positive_int(name: str, default: int) -> int:
+    """Positive integer from ``name``; unset, invalid or <= 0 gives ``default``."""
+    try:
+        value = int(os.environ.get(name, ""))
+    except ValueError:
+        return default
+    return value if value > 0 else default
+
+
+def concurrency() -> int:
+    """Embedding calls kept in flight: ``ZHAO_EMBED_CONCURRENCY`` or cpu - 1."""
+    return _env_positive_int(CONCURRENCY_ENV, max(1, (os.cpu_count() or 2) - 1))
+
+
+def batch_size(default: int = embedder.BATCH) -> int:
+    """Definitions per embedder call: ``ZHAO_EMBED_BATCH`` when positive."""
+    return _env_positive_int(BATCH_ENV, default)
+
+
+def _embed(
+    client: embedder.Embedder, texts: dict[int, tuple[str, str]], chunk: list[int]
+) -> list[list[float]]:
+    """Worker-thread half of ``sync``: call the embedder, never the store."""
+    return client.documents([texts[sid] for sid in chunk])
 
 
 def embed_text(file: str, name_path: str, signature: str, body: str) -> str:
@@ -21,23 +52,77 @@ def sync(
     vector with the same text hash, so it needed no embedder call. Text is sliced from the
     indexed revision's bytes; a file that changed on disk without reindexing is skipped
     rather than embedded at stale offsets.
+
+    Batches are submitted greedily to a pool of ``concurrency()`` threads; only this
+    thread touches the store, collecting finished batches from ``as_completed`` and
+    upserting each group as it arrives. With ``stop`` set, no further batch is submitted,
+    batches that have not started are cancelled, and results arriving after that are
+    discarded instead of written.
     """
     texts, hashes, total = wanted(s, root)
     todo = vectors.adopt(s, embedder.CONTRACT, hashes)
-    written: list[tuple[int, str, list[float]]] = []
-    for start in range(0, len(todo), batch):
-        if stop is not None and stop.is_set():
-            break
-        chunk = todo[start : start + batch]
-        vecs = client.documents([texts[sid] for sid in chunk])
-        written.extend((sid, hashes[sid], vec) for sid, vec in zip(chunk, vecs))
-    if written:
-        vectors.upsert(s, embedder.CONTRACT, written)
+    size = batch_size(batch)
+    workers = concurrency()
+    chunks = [todo[start : start + size] for start in range(0, len(todo), size)]
+    pending = iter(chunks)
+    embedded = 0
+    failure: Exception | None = None
+    stopped = False
 
+    def is_stopped() -> bool:
+        return stop is not None and stop.is_set()
+
+    # Worker threads call only the embedder; every store write happens on this thread.
+    with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
+        in_flight: dict[concurrent.futures.Future, list[int]] = {}
+
+        def submit_more() -> None:
+            nonlocal stopped
+            while len(in_flight) < workers:
+                if is_stopped():
+                    stopped = True
+                    return
+                try:
+                    chunk = next(pending)
+                except StopIteration:
+                    return
+                in_flight[pool.submit(_embed, client, texts, chunk)] = chunk
+
+        submit_more()
+        while in_flight:
+            # Collect one finished batch at a time and immediately refill its slot,
+            # so the queue stays greedy and progress is visible as it happens.
+            for done in concurrent.futures.as_completed(set(in_flight)):
+                chunk = in_flight.pop(done)
+                if is_stopped():
+                    stopped = True
+                else:
+                    try:
+                        vecs = done.result()
+                    except Exception as exc:
+                        # Keep the vectors other batches already produced; the
+                        # failure is re-raised below, as before.
+                        if failure is None:
+                            failure = exc
+                    else:
+                        rows = [(sid, hashes[sid], vec) for sid, vec in zip(chunk, vecs)]
+                        if rows:
+                            vectors.upsert(s, embedder.CONTRACT, rows)
+                            embedded += len(rows)
+                if stopped:
+                    for future in in_flight:
+                        future.cancel()
+                elif failure is None:
+                    submit_more()
+                break
+
+    if failure is not None:
+        raise failure
+    pruned = 0 if stopped or is_stopped() else vectors.prune(s)
     return {
         "adopted": len(hashes) - len(todo),
-        "embedded": len(written),
-        "pruned": vectors.prune(s),
+        "embedded": embedded,
+        "pruned": pruned,
         "total": total,
     }
 

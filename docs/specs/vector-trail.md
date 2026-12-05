@@ -69,8 +69,11 @@ with EmbeddingGemma2 through oMLX, ranks the buggy function first.
 - **Truncation:** the client cuts document text to the contract's 8K tokens
   (approximated by characters until a tokenizer is wired); servers may accept
   far more (oMLX: 262,144) and must not be relied on.
-- **Batching:** up to 32 inputs per request; bounded retries with backoff on
-  connection errors only.
+- **Batching:** up to 32 inputs per request (`ZHAO_EMBED_BATCH` overrides the
+  size when positive). The background sync keeps up to
+  `ZHAO_EMBED_CONCURRENCY` requests in flight (default `max(1, cpu - 1)`),
+  starting the next batch as each finishes; results are written by the sync
+  thread only. Bounded retries with backoff on connection errors only.
 
 Verified local endpoint: oMLX serves `mlx-community--embeddinggemma-2-4bit`
 (multimodal checkpoint loaded through mlx-vlm; text embedding works; about

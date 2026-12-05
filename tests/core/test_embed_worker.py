@@ -9,7 +9,7 @@ import pytest
 
 from tests.core.test_embed_index import index
 from tests.core.test_embedder import Endpoint
-from zhao import embed_worker, embedder, store, vectors
+from zhao import embed_index, embed_worker, embedder, store, vectors
 
 
 @pytest.fixture
@@ -71,8 +71,11 @@ def test_close_stops_the_thread(tmp_path, endpoint) -> None:
     assert not worker._thread.is_alive()
 
 
-def test_close_interrupts_a_slow_sync_between_batches(tmp_path) -> None:
+def test_close_interrupts_a_slow_sync_between_batches(tmp_path, monkeypatch) -> None:
     """close() must stop after the in-flight batch, not run every remaining one (Q3)."""
+    # Pin one call in flight so "the in-flight batch" is unambiguous; the parallel
+    # stop path has its own coverage in test_embed_parallel.py.
+    monkeypatch.setenv(embed_index.CONCURRENCY_ENV, "1")
     s, _ = store.open_store(tmp_path / "g")
     root = tmp_path / "repo"
     root.mkdir()
