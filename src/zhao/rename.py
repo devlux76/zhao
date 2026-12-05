@@ -67,6 +67,7 @@ class _RenamePlan:
     sources: dict[str, bytes]
     new_sources: dict[str, bytes]
     source_revisions: dict[str, str]
+    validation: dict[str, Any]
 
 
 def _refusal(
@@ -388,9 +389,11 @@ def _plan_rename(
         ]
 
         new_sources: dict[str, bytes] = {}
+        per_file_validation: dict[str, dict[str, Any]] = {}
         for f in sorted(affected):
             updated = _splice_sites(sources[f], [s for s in sites if s["file"] == f], new_b)
             vres = tx_commit.validate_bytes(f, updated, pack_registry=reg, root=repo.root)
+            per_file_validation[f] = vres
             if not vres["ok"]:
                 return fail(vres.get("error_code", "syntax_rejected"), f"renaming {canonical_np!r} to {new_name!r} produced syntax errors in {f!r}", path=f, validation=vres)
             new_sources[f] = updated
@@ -575,6 +578,7 @@ def _plan_rename(
             rel, sites, uncertainty, diff, changed,
             {f: sources[f] for f in new_sources}, new_sources,
             {f: source_revisions[f] for f in new_sources},
+            {"ok": True, "errors": [], "files": per_file_validation},
         ), None
 
 
@@ -598,6 +602,7 @@ def preview_rename(
         "uncertainty": plan.uncertainty, "diff": plan.diff,
         "bytes_changed": plan.bytes_changed, "candidates": [],
         "revisions": dict(plan.source_revisions),
+        "validation": plan.validation,
     }
 
 

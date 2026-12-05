@@ -41,6 +41,12 @@ def test_target_hook_shared_by_diagnostics_preview_apply_and_rename(tmp_path):
             assert refused['validation']['files']['a.demo']['metadata'] == diagnostics['metadata']
         renamed = rename.preview_rename(repo, 'a.demo', 'f', 'blocked', pack_registry=reg)
         assert renamed['error']['code'] == 'syntax_rejected'
+        preview = rename.preview_rename(repo, 'a.demo', 'f', 'g', pack_registry=reg)
+        assert preview['ok'] and preview['validation']['ok']
+        assert preview['validation']['files']['a.demo']['metadata'] == diagnostics['metadata']
+        applied = rename.apply_rename(repo, 'a.demo', 'f', 'g', pack_registry=reg)
+        assert applied['applied']
+        assert applied['validation'] == preview['validation']
         for apply in (False, True):
             result = tx.text_edit(repo, 'a.demo', '1', '2', apply=apply, pack_registry=reg)
             assert result['validation']['ok']
