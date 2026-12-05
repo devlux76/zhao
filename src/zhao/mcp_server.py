@@ -1,8 +1,9 @@
 """Zhao MCP server: 23 language-neutral tools over stdio (default) or ``--http``.
 
-Imports strictly downward (``mcp_session`` -> core modules). Every repo-scoped
-call runs under the shared repo's ``RLock`` so concurrent HTTP sessions never
-race on the store.
+Imports strictly downward (``mcp_session`` -> core modules). Read tools run on a
+pooled reader connection bound to an immutable snapshot and never wait for a
+writer; writes plan inside a snapshot and commit under the store's one
+``writer_lock``, refused when what they read has changed since (docs/architecture.md §4).
 """
 
 from __future__ import annotations
@@ -59,7 +60,7 @@ def _active(ctx: Context, root: str | None) -> tuple[nav.Repo | None, CallToolRe
 
 def _run(
     ctx: Context, root: str | None, fn: Callable[[nav.Repo], Any], *, write: bool = False,
-    read: bool = False,
+    read: bool = False, envelope: bool = False,
 ) -> CallToolResult:
     repo, err = _active(ctx, root)
     if repo is None:
@@ -77,7 +78,14 @@ def _run(
         return ms.nav_error_result(exc)
     except store.StoreLockedError as exc:
         return _locked(exc)
-    return ms.tx_result(res) if write else ms.ok_result(res)
+    except (limits.LimitBusy, store.PoolBusyError) as exc:
+        return _busy(exc)
+    return ms.tx_result(res) if (write or envelope) else ms.ok_result(res)
+
+
+def _busy(exc: Exception) -> CallToolResult:
+    """Server at capacity (queue full or no slot in time): retryable, nothing was done."""
+    return ms.error_result("busy", f"server busy, nothing was done; retry shortly ({exc})")
 
 
 def _tx_overlay(repo: nav.Repo, tx_id: str | None) -> dict[str, bytes] | None:
@@ -131,12 +139,14 @@ def _stage(
 def activate_repo(ctx: Context, path: str) -> CallToolResult:
     try:
         repo = ms.activate(ctx, path, nav.state_dir_default())
-        with store.read_view(repo.store):
+        with limits.reads(), store.read_view(repo.store):
             payload: dict[str, Any] = {"repo": str(repo.root), **nav.status(repo)}
     except nav.NavError as exc:
         return ms.nav_error_result(exc)
     except store.StoreLockedError as exc:
         return _locked(exc)
+    except (limits.LimitBusy, store.PoolBusyError) as exc:
+        return _busy(exc)
     if repo.rebuilt:
         payload["rebuilt"] = repo.rebuilt
     return ms.ok_result(payload)
@@ -161,8 +171,11 @@ def status(ctx: Context, root: str | None = None) -> CallToolResult:
             {**empty, **plugins.registry().status(), "surface": SURFACE, "repo": None, "roots": roots,
              "limits": limits.status()}
         )
-    with store.read_view(repo.store):
-        body = nav.status(repo)
+    try:
+        with limits.reads(), store.read_view(repo.store):
+            body = nav.status(repo)
+    except (limits.LimitBusy, store.PoolBusyError) as exc:
+        return _busy(exc)
     return ms.ok_result(
         {**body, "surface": SURFACE, "repo": str(repo.root), "roots": roots, "limits": limits.status()}
     )
@@ -461,7 +474,7 @@ def begin_transaction(
     description="Staged ops, combined diff, validation and current conflicts of a tx.",
 )
 def transaction_status(ctx: Context, tx: str, root: str | None = None) -> CallToolResult:
-    return _run(ctx, root, lambda r: txn.status(r, tx), write=True)
+    return _run(ctx, root, lambda r: txn.status(r, tx), read=True, envelope=True)
 
 
 @server.tool(

@@ -38,13 +38,13 @@ def test_read_and_write_defaults_match_spec(monkeypatch):
 
 def test_in_use_counts_while_held():
     lim = limits.Limit("t", 2)
-    assert lim.snapshot() == {"limit": 2, "in_use": 0}
+    assert lim.snapshot() == {"limit": 2, "in_use": 0, "waiting": 0}
     with lim:
-        assert lim.snapshot() == {"limit": 2, "in_use": 1}
+        assert lim.snapshot() == {"limit": 2, "in_use": 1, "waiting": 0}
         with lim:
-            assert lim.snapshot() == {"limit": 2, "in_use": 2}
-        assert lim.snapshot() == {"limit": 2, "in_use": 1}
-    assert lim.snapshot() == {"limit": 2, "in_use": 0}
+            assert lim.snapshot() == {"limit": 2, "in_use": 2, "waiting": 0}
+        assert lim.snapshot() == {"limit": 2, "in_use": 1, "waiting": 0}
+    assert lim.snapshot() == {"limit": 2, "in_use": 0, "waiting": 0}
 
 
 def test_third_holder_blocks_until_one_releases():
@@ -60,12 +60,12 @@ def test_third_holder_blocks_until_one_releases():
     worker = threading.Thread(target=third, daemon=True)
     worker.start()
     assert not entered.wait(0.2)
-    assert lim.snapshot() == {"limit": 2, "in_use": 2}
+    assert lim.snapshot() == {"limit": 2, "in_use": 2, "waiting": 1}
     lim.__exit__(None, None, None)
     assert entered.wait(5)
     worker.join(5)
     lim.__exit__(None, None, None)
-    assert lim.snapshot() == {"limit": 2, "in_use": 0}
+    assert lim.snapshot() == {"limit": 2, "in_use": 0, "waiting": 0}
 
 
 def test_status_shape(monkeypatch):
@@ -73,7 +73,7 @@ def test_status_shape(monkeypatch):
     monkeypatch.setenv("ZHAO_WRITE_CONCURRENCY", "3")
     monkeypatch.setenv("ZHAO_CHECK_CONCURRENCY", "1")
     assert limits.status() == {
-        "reads": {"limit": 5, "in_use": 0},
-        "writes": {"limit": 3, "in_use": 0},
-        "checks": {"limit": 1, "in_use": 0},
+        "reads": {"limit": 5, "in_use": 0, "waiting": 0},
+        "writes": {"limit": 3, "in_use": 0, "waiting": 0},
+        "checks": {"limit": 1, "in_use": 0, "waiting": 0},
     }

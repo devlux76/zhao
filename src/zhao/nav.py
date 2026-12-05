@@ -146,7 +146,7 @@ def _read_verified(repo: Repo, rel: str, disk_path: Path) -> tuple[bytes, str]:
         raise NavError("missing_file", f"{rel!r} is not readable", path=rel) from exc
     digest = hashlib.sha256(source).hexdigest()
     if digest != meta[0]:
-        retained = store.version_bytes(repo.store, meta[0])
+        retained = store.snapshot_bytes(repo.store, meta[0])
         if retained is not None:
             return retained, meta[0]
         raise NavError(
@@ -181,7 +181,7 @@ def _read_source_or_none(repo: Repo, rel: str) -> bytes | None:
         return None
     if hashlib.sha256(source).hexdigest() == meta[0]:
         return source
-    return store.version_bytes(repo.store, meta[0])
+    return store.snapshot_bytes(repo.store, meta[0])
 
 def _matching_rows(repo: Repo, name: str, reg: PackRegistry) -> list[Sequence[Any]]:
     rows = store.rows(

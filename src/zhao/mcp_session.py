@@ -105,6 +105,17 @@ class _SharedRepo:
 
 
 _shared: dict[str, _SharedRepo] = {}
+# Roots whose last handle is being closed (outside _LOCK); set when the close finished.
+_closing: dict[str, threading.Event] = {}
+
+
+def _wait_closed(key: str) -> None:
+    """Before (re)opening ``key`` under _LOCK: let a close of the same root finish first,
+    so the store is never opened while its previous handle still holds the files.
+    The closer sets the event without taking _LOCK, so this cannot deadlock."""
+    ev = _closing.get(key)
+    if ev is not None:
+        ev.wait()
 
 
 def _shared_get(key: str) -> _SharedRepo | None:
@@ -193,6 +204,7 @@ def _reattach(
                 _bind_connection(ctx, state, key)
             state[_ACTIVE_KEY] = key
             return entry.repo
+        _wait_closed(key)
         reg = plugins.registry() if pack_registry is None else pack_registry
         root = paths.canonical_root(key)
         store_path = nav.store_path_for(root, state_dir)
@@ -301,7 +313,17 @@ def _release(key: str) -> None:
         if entry.refs > 0:
             return
         del _shared[key]
+        done = _closing[key] = threading.Event()
+    # Close outside the registry lock: draining readers can take seconds and must not stall
+    # activate/get_active for every other session and root. A re-activation of this root
+    # waits on ``done`` (see _wait_closed).
+    try:
         entry.repo.close()
+    finally:
+        done.set()
+        with _LOCK:
+            if _closing.get(key) is done:
+                del _closing[key]
 
 
 def _release_connection(state: dict[str, Any]) -> None:
@@ -344,6 +366,7 @@ def activate(
         if entry is not None:
             entry.refs += 1
         else:
+            _wait_closed(key)
             repo = nav.activate_repo(
                 root, state_dir=resolved_state, pack_registry=pack_registry
             )

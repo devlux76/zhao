@@ -7,7 +7,7 @@ import threading
 import weakref
 from typing import Any, Mapping, Sequence
 
-from zhao import fsio, journal, plugins, store, tx, tx_commit, txstore
+from zhao import committer, fsio, journal, plugins, store, tx, tx_commit, txstore
 from zhao.plugins import PackRegistry
 
 __all__ = [
@@ -165,7 +165,7 @@ def _stage_locked(
 def _disk_bytes(repo: Any, rel: str) -> bytes | None:
     try:
         return fsio.contained_read(repo.root, rel)
-    except (FileNotFoundError, NotADirectoryError):
+    except OSError:  # gone, now a directory, unreadable: a write conflict, never a raw error
         return None
 
 
@@ -233,7 +233,9 @@ def record_reads(
     ts = txstore_for(repo)
     info = txstore.get(ts, tx_id)
     if info.isolation == "serializable" and (paths or names):
-        txstore.add_reads(ts, tx_id, paths, names)
+        # Commit records carry leaf names (committer.names_for); a qualified read must match them.
+        leaves = sorted({committer.leaf(n) for n in names if n})
+        txstore.add_reads(ts, tx_id, paths, leaves)
 
 
 def abort(repo: Any, tx_id: str) -> dict[str, Any]:

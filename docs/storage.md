@@ -52,15 +52,20 @@ FTS works on extra connections.
 - `store.readers` is a LIFO `ReaderPool` (`ZHAO_READ_CONCURRENCY`
   connections). `read_view(store)` checks one out, opens
   `BEGIN TRANSACTION READ ONLY`, and binds it and the current `Snapshot` to the
-  thread; `rows()` called outside any view opens a short one itself. Closing
-  the store drains checked-out readers (bounded).
+  thread; `rows()` called outside any view opens a short one itself, except in
+  the committer section, which reads on the writer connection. A checkout waits
+  at most `ZHAO_READ_WAIT_S` (default 30 s), then refuses `busy`. Closing the
+  store drains checked-out readers (bounded); if a reader is still running when
+  the drain times out, the database is closed when it returns its connection.
 - `Snapshot` is immutable: generation, file/meta/def/name maps (lazily built
   once per generation under `snap.lock`) and a memo for resolver caches.
   Store-level caches belong to the writer only.
 - `VersionStore` keeps file bytes that a commit overwrote while a reader at an
   older generation may still read them; it prunes to the oldest live reader's
   generation (never past the published one) under a byte cap
-  (`ZHAO_VERSION_BYTES`).
+  (`ZHAO_VERSION_BYTES`, integer bytes; anything else means the 256 MiB default).
+  Reads fall back to these bytes only for a snapshot older than the commit that
+  retired them; disk drift no commit explains is `stale_revision`.
 - The committer (`zhao.committer`) records a `CommitRecord(gen, batch_id,
   paths, names)` per commit in a bounded ring (`ZHAO_COMMIT_HISTORY`, default
   4096); plans made at an older generation are validated against it.

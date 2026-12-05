@@ -44,7 +44,7 @@ over MCP stdio and streamable-HTTP. Mechanics: [edit-engine.md](edit-engine.md).
 | `unknown_tx` / `tx_committed` / `tx_aborted` | no such transaction, or it already ended | begin a new one |
 | `tx_too_large` | staged bytes exceed `ZHAO_TX_MAX_BYTES` | commit or split |
 | `unsupported_in_tx` | the tool cannot stage yet (`rename`) | commit or abort first, then call it without `tx` |
-| `busy` | open-transaction cap (`ZHAO_MAX_OPEN_TX`) reached | back off and retry |
+| `busy` | server at capacity: open-transaction cap (`ZHAO_MAX_OPEN_TX`), write queue full (`ZHAO_MAX_QUEUED_COMMITS`), or no slot / reader connection free in time (`ZHAO_LIMIT_WAIT_S`, `ZHAO_READ_WAIT_S`); nothing was done | back off and retry |
 
 ## 2. Read tools
 
@@ -170,7 +170,10 @@ Knobs: `ZHAO_TX_IDLE_TTL` (s, default 1800), `ZHAO_TX_MAX_BYTES` (default
 64 MiB), `ZHAO_MAX_OPEN_TX` (per repo, default 256), `ZHAO_COMMIT_HISTORY`
 (default 4096 commits kept for read-set checks). Concurrency limits for all
 tools: `ZHAO_READ_CONCURRENCY`, `ZHAO_WRITE_CONCURRENCY`,
-`ZHAO_CHECK_CONCURRENCY`; `status` reports their occupancy under `limits`.
+`ZHAO_CHECK_CONCURRENCY`; at most `ZHAO_MAX_QUEUED_COMMITS` (default 256) callers wait
+for a write slot, and no caller waits longer than `ZHAO_LIMIT_WAIT_S` (default 120 s) for
+a slot or `ZHAO_READ_WAIT_S` (default 30 s) for a reader connection: beyond that the tool
+refuses `busy`. `status` reports `limit`, `in_use` and `waiting` under `limits`.
 
 ## 4. Embeddings & repo tools
 

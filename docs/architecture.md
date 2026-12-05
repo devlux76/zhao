@@ -135,8 +135,11 @@ wait for readers, and writes are optimistic.** Design and rationale:
   same committer. A failed commit leaves the transaction open with typed
   conflicts. See [tool-surface.md](tool-surface.md) §3.1.
 - **Limits.** `ZHAO_READ_CONCURRENCY` (reads, and the reader-pool size),
-  `ZHAO_WRITE_CONCURRENCY`, `ZHAO_CHECK_CONCURRENCY` cap concurrent work;
-  `status` reports their occupancy.
+  `ZHAO_WRITE_CONCURRENCY`, `ZHAO_CHECK_CONCURRENCY` cap concurrent work.
+  Waits are bounded (`ZHAO_MAX_QUEUED_COMMITS` queued writers, `ZHAO_LIMIT_WAIT_S`,
+  `ZHAO_READ_WAIT_S`); beyond them a tool refuses `busy` instead of hanging. `status`
+  reports occupancy and waiters. A thread in the committer section reads on the writer
+  connection, so a commit never waits for a pooled reader.
 
 Measured effect: [eval/b5/results-concurrency.md](../eval/b5/results-concurrency.md).
 

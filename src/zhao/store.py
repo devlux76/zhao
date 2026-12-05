@@ -126,6 +126,11 @@ class VersionStore:
             item = self._items.get(sha)
         return None if item is None else item[1]
 
+    def get_item(self, sha: str) -> tuple[int, bytes] | None:
+        """``(retired_at_gen, bytes)`` for ``sha``, or None."""
+        with self._lock:
+            return self._items.get(sha)
+
     def prune(self, min_active_gen: int | None) -> int:
         """Drop versions with ``retired_at_gen <= min_active_gen`` (all if None)."""
         with self._lock:
@@ -153,8 +158,13 @@ class VersionStore:
 
 
 def _version_cap_bytes() -> int:
-    raw = os.environ.get("ZHAO_VERSION_BYTES")
-    return int(raw) if raw else 256 * 1024 * 1024
+    """``ZHAO_VERSION_BYTES`` if a positive integer, else 256 MiB (never raises mid-commit)."""
+    default = 256 * 1024 * 1024
+    try:
+        value = int(os.environ.get("ZHAO_VERSION_BYTES", ""))
+    except ValueError:
+        return default
+    return value if value > 0 else default
 
 
 @dataclass
@@ -203,6 +213,19 @@ def read_pool_size() -> int:
     return min(32, 4 * (os.cpu_count() or 1))
 
 
+class PoolBusyError(RuntimeError):
+    """No reader connection came free within ``ZHAO_READ_WAIT_S``: a retryable ``busy``."""
+
+
+def read_wait_s() -> float:
+    """Longest wait for a pooled reader: ``ZHAO_READ_WAIT_S`` if positive, else 30 s."""
+    try:
+        value = float(os.environ.get("ZHAO_READ_WAIT_S", ""))
+    except ValueError:
+        return 30.0
+    return value if value > 0 else 30.0
+
+
 class ReaderPool:
     """Bounded LIFO pool of extra Ladybug connections to one Database."""
 
@@ -214,8 +237,12 @@ class ReaderPool:
         self._all: list[ladybug.Connection] = []
         self._closed = False
         self._out = 0  # checked-out connections (drained by close)
+        self._on_drained: Callable[[], None] | None = None
 
-    def get(self) -> ladybug.Connection:
+    def get(self, timeout: float | None = None) -> ladybug.Connection:
+        """A reader connection; :class:`PoolBusyError` if none frees up within ``timeout``."""
+        wait = read_wait_s() if timeout is None else timeout
+        deadline = time.monotonic() + wait
         with self._cond:
             while True:
                 if self._closed:
@@ -228,9 +255,13 @@ class ReaderPool:
                     self._all.append(conn)
                     self._out += 1
                     return conn
-                self._cond.wait()
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise PoolBusyError(f"no reader connection free within {wait:g}s")
+                self._cond.wait(remaining)
 
     def put(self, conn: ladybug.Connection) -> None:
+        last: Callable[[], None] | None = None
         with self._cond:
             self._out -= 1
             if not self._closed:
@@ -240,10 +271,19 @@ class ReaderPool:
             # Pool closed (or closing): a late returner closes its own connection.
             if conn in self._all:
                 self._all.remove(conn)
+            if self._out == 0 and self._on_drained is not None:
+                last, self._on_drained = self._on_drained, None
             self._cond.notify_all()
         conn.close()
+        if last is not None:
+            last()  # the store close deferred by a timed-out drain
 
-    def close(self, drain_s: float = 30.0) -> None:
+    def close(self, drain_s: float = 30.0, on_drained: Callable[[], None] | None = None) -> bool:
+        """Close the pool; True if every reader came back within ``drain_s``.
+
+        If the drain times out, ``on_drained`` runs when the last checked-out reader is put
+        back, so the caller can defer closing the database underneath it.
+        """
         deadline = time.monotonic() + drain_s
         with self._cond:
             self._closed = True
@@ -258,9 +298,13 @@ class ReaderPool:
             self._idle.clear()
             for conn in idle:
                 self._all.remove(conn)
+            drained = self._out == 0
+            if not drained:
+                self._on_drained = on_drained
         # Connections still checked out after a timed-out drain stay in _all; their put() closes them.
         for conn in idle:
             conn.close()
+        return drained
 
 
 # --- Core-owned bounded LRU parse/extract/analyze caches -------------------
@@ -371,8 +415,17 @@ def source_for_file(store: GraphStore, file: str, digest: str) -> bytes | None:
 
 
 def rows(store: GraphStore, query: str, params: dict[str, Any] | None = None) -> list[list[Any]]:
-    """Run a query without the writer lock: a short read_view unless this thread is bound."""
-    if getattr(store._tls, "mode", None) is None and store.readers is not None:
+    """Run a query: a short read_view unless this thread is bound or holds the writer lock.
+
+    A thread inside the committer section already owns ``store.conn`` (nobody else uses it
+    without the writer lock), so it reads the latest committed state there instead of
+    waiting for a pooled reader while every other writer queues behind it.
+    """
+    if (
+        getattr(store._tls, "mode", None) is None
+        and store.readers is not None
+        and not store.writer_lock._is_owned()  # type: ignore[attr-defined]
+    ):
         with read_view(store):
             return _collect_rows(current_conn(store), query, params)
     return _collect_rows(current_conn(store), query, params)
@@ -495,16 +548,22 @@ def _release_reader_gen(store: GraphStore, gen: int) -> None:
 
 
 def close_store(store: GraphStore) -> None:
-    with store.writer_lock:
-        if store._txstore is not None:
-            store._txstore.conn.close()
-            store._txstore = None
-        if store.readers is not None:
-            store.readers.close()
+    """Close the store; a reader still running after the drain keeps the database open
+    until it returns its connection (the database is never closed underneath a query)."""
+
+    def close_db() -> None:
         try:
             store.conn.close()
         finally:
             store.db.close()
+
+    with store.writer_lock:
+        if store._txstore is not None:
+            store._txstore.conn.close()
+            store._txstore = None
+        if store.readers is not None and not store.readers.close(on_drained=close_db):
+            return
+        close_db()
 
 
 def _is_lock_error(exc: BaseException) -> bool:
@@ -760,6 +819,19 @@ def retain_version(store: GraphStore, data: bytes) -> str:
 def version_bytes(store: GraphStore, sha: str) -> bytes | None:
     """Retained bytes for ``sha`` if a live reader may still need them."""
     return store.versions.get(sha)
+
+
+def snapshot_bytes(store: GraphStore, sha: str) -> bytes | None:
+    """Retained bytes for ``sha`` only when this thread's snapshot predates the commit that
+    retired them. Disk drift that no zhao commit explains (a formatter, ``git checkout``) is
+    not covered: the reader must see ``stale_revision``, not old bytes."""
+    snap = current_snapshot(store)
+    if snap is None:
+        return None
+    item = store.versions.get_item(sha)
+    if item is None or item[0] <= snap.gen:
+        return None
+    return item[1]
 
 
 def current_snapshot(store: GraphStore) -> Snapshot | None:
