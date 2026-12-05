@@ -28,6 +28,7 @@ def index(s, root, source: bytes, names: list[str]) -> None:
         end = source.index(b"}", start) + 1
         syms.append(ExtractedSymbol(name, "function", start, end, start, end))
     sha = hashlib.sha256(source).hexdigest()
+    store.remember_source(source)
     store.replace_file(s, "a.ts", "toy", sha, 1, syms, [], [], lambda p, r: None, lambda m: None)
 
 
@@ -93,3 +94,21 @@ def test_sent_text_carries_the_file_and_name_header(tmp_path, endpoint) -> None:
 
     sent = endpoint.requests[0]["input"][0]
     assert sent.startswith("title: a.ts:a | text: a.ts a\n")
+
+
+def test_sync_slices_the_indexed_revision_not_a_changed_live_file(tmp_path, endpoint) -> None:
+    s, _ = store.open_store(tmp_path / "g")
+    root = tmp_path / "repo"
+    root.mkdir()
+    original = b"function a() { return 1 }\n"
+    index(s, root, original, ["a"])
+    # Change the file on disk without reindexing: the stored offsets still refer
+    # to `original`, so reading the live bytes would embed the comment instead.
+    (root / "a.ts").write_bytes(b"// comment above\n" + original)
+
+    embed_index.sync(s, root, client(endpoint))
+
+    sent = [text for request in endpoint.requests for text in request["input"]]
+    assert len(sent) == 1
+    assert "comment above" not in sent[0]
+    assert "return 1" in sent[0]
